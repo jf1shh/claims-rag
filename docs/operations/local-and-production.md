@@ -244,6 +244,7 @@ Defaults are in `.env.example`; values are read once at startup.
 - **Backups**: the application role cannot take one (row-level security hides other tenants from it). See [backup-restore.md](backup-restore.md) for the backup role, the restore drill and the storage reconciliation.
 - **Audit retention**: old events leave through `scripts/archive_audit_log.py` (export to a file, verify, prune with a checkpoint), and the chain stays verifiable across the archives and the table. See [audit-retention.md](audit-retention.md). The application itself never deletes audit events.
 - **Document retention and legal holds**: `scripts/expire_documents.py --older-than-days N` removes the documents of claims past the retention period (a dry run unless `--apply`), and `LEGAL_HOLDS_FILE` names claims that nothing may delete, purge, expire or replace. See [retention-schedule.md](../governance/retention-schedule.md).
+- **Document currency**: a superseded SOP or endorsement is retired, not deleted. `POST /api/documents/currency` sets the dates a document is in force; one that is not in force today is kept, listed and downloadable, and never retrieved. Run `alembic upgrade head` (revision `0006`) before starting a version that has it. See [document-currency.md](../governance/document-currency.md).
 - **Existing local state is not migrated.** Job rows expire after `JOB_RETENTION_DAYS` anyway; keep the old `audit.log.jsonl` as its own archived record.
 - **Still per node, by design**: the chat and upload concurrency caps (`MAX_CONCURRENT_*`) protect one node's CPU and LLM slots; the reranker batch queue; the JWKS and model-list caches. The in-process ingestion queue is per node too, which is why production async ingestion requires SQS.
 - **Still one tenant per process**: `TENANT_ID` is fixed at startup. Serving several tenants means one deployment (or one set of replicas) per tenant against the same database; row-level security keeps them apart.
@@ -321,6 +322,7 @@ FastAPI 0.165 and later ship their own OpenTelemetry integration. The app switch
 - [incident-runbook.md](incident-runbook.md): severities, evidence to preserve first, and a section per alert.
 - [audit-retention.md](audit-retention.md): archiving and expiring old audit events without breaking the chain.
 - [retention-schedule.md](../governance/retention-schedule.md): what is kept where, the retention run for claim documents, and legal holds.
+- [document-currency.md](../governance/document-currency.md): effective dates, retiring a superseded document, and what retrieval does with them.
 - [model-register.md](../governance/model-register.md): each model's source, licence and pinned version (`EMBEDDING_MODEL_REVISION`, `RERANKER_MODEL_REVISION`), and how to replace or retire one.
 
 ## Runtime data

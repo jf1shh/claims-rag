@@ -69,7 +69,7 @@ to a consumer without a person deciding to send it.
 | Item | Asks for | Status | Evidence |
 |---|---|---|---|
 | 3.1 | Approval process; constraints and controls on automation | **Partial** | Automation limits are in code. `decision_status` defaults to `not_a_decision` (2.0 table above), and the review modes compute and cite but never decide. Production refuses to start with simulation answers or with the development sign-in ([`config.py` `SIMULATION_MODE must be false in production`](../../config.py), [`config.py` `AUTH_PROVIDERS must not include development in production`](../../config.py)). The approval process for adopting the system is **Insurer**. |
-| 3.2 | Data practices: currency, lineage, quality, integrity, bias, suitability | **Partial** | Lineage: answers cite source documents, and the provenance and figure checks tie answer content back to them (1.1). Integrity: uploads are size-limited and filenames sanitised ([.claude/rules/backend-constraints.md](../../.claude/rules/backend-constraints.md)). Not covered: document currency (effective dates and superseded SOP versions aren't tracked) and bias analysis. Both are **Gaps**. |
+| 3.2 | Data practices: currency, lineage, quality, integrity, bias, suitability | **Partial** | Lineage: answers cite source documents, and the provenance and figure checks tie answer content back to them (1.1). Integrity: uploads are size-limited and filenames sanitised ([.claude/rules/backend-constraints.md](../../.claude/rules/backend-constraints.md)). Currency: a document can carry the dates it is in force and the document that replaced it, and one that is not in force today is left out of retrieval, so it cannot be cited ([document-currency.md](document-currency.md), [`backend/rag_engine.py` `def currency_status(`](../../backend/rag_engine.py)). A person sets the dates, and every question is answered from what is in force today, not on the claim's loss date. Not covered: bias analysis, a **Gap**. |
 | 3.3 a | Model inventory | **Built** | [Model inventory](#model-inventory) below. |
 | 3.3 b | Development and use documentation | **Built** | [docs/architecture.md](../architecture.md), [docs/build-history.md](../build-history.md) (every phase, including failed attempts and why), [docs/current-state.md](../current-state.md). |
 | 3.3 c | Interpretability, repeatability, robustness, reproducibility, traceability, drift | **Partial** | Robustness: adversarial suite (3.4). Reproducibility: a pinned-retrieval rerun of the golden set ([results-2026-10-20-34row-pinned.json](../../eval/results-2026-10-20-34row-pinned.json)). Traceability: citations plus the audit log. Drift: [`eval/drift_monitor.py` `RETRIEVAL_TOL = 0.03`](../../eval/drift_monitor.py) compares each golden, adversarial or retrieval-probe run with the last accepted baseline in [eval/drift_baselines.json](../../eval/drift_baselines.json), and a change of generation, judge or embedding model reports [`eval/drift_monitor.py` `not_comparable`](../../eval/drift_monitor.py) instead of a drift verdict ([docs/operations/drift-monitoring.md](../operations/drift-monitoring.md)), scheduled weekly via `.github/workflows/drift-monitor.yml` since 2026-10-22. |
@@ -106,7 +106,7 @@ Where the documents a regulator may request (Section 4) would come from:
 |---|---|
 | 1.1 a–d The written AIS Program, its adoption, scope and proportionality | **Insurer**. This map supplies the system description, scope (1.6) and risk profile. |
 | 1.1 e i (1) Constraints and controls on automation | 3.1 above. |
-| 1.1 e i (2), 1.3 b Data governance: lineage, quality, integrity, bias, currency | 3.2 above (lineage and integrity built; bias and currency are gaps). |
+| 1.1 e i (2), 1.3 b Data governance: lineage, quality, integrity, bias, currency | 3.2 above (lineage, integrity and currency built; bias is a gap). |
 | 1.1 e ii, 1.3 c ii (3) Measurements, thresholds and controls | Answer-guard, conflict and provenance modes and their measured effect ([docs/adversarial-evaluation.md](../adversarial-evaluation.md)); retrieval and answer metrics ([README Results](../../README.md#results)). |
 | 1.1 e iii Protection of non-public information | 3.5 above. |
 | 1.2, 2.1–2.3 Third-party diligence, contracts, audits | **Insurer**; integration points in 4.0 above. |
@@ -144,8 +144,10 @@ In rough order of value for a deployment:
    the gap stays **Partial**. Next: widen the probe (more claims, names and runs). Address was ruled out of scope —
    the seeded claims have no claimant address separate from the loss location, and varying the loss
    location would change the facts under test.
-4. **Document currency** (3.2). Track effective dates and superseded SOP and endorsement versions so an
-   answer can't cite a retired rule.
+4. **Document currency** (3.2) — **done 2026-12-04**: effective dates and a superseded-by note per document, and a
+   retired or not-yet-effective document is never retrieved ([document-currency.md](document-currency.md)). Left open: answering
+   an older claim from the rules in force on its loss date (the stores accept a date; which documents should follow it is
+   the insurer's decision), and reading the dates from the document instead of having a person set them.
 5. **Retention schedule** for the audit log and stored documents (3.6) — **mechanisms done 2026-12-04**: a retention run for claim
    documents, an archive for the audit log, and legal holds ([retention-schedule.md](retention-schedule.md)). What remains is the
    insurer's: the periods, and scheduling the commands.

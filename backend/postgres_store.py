@@ -309,19 +309,24 @@ class PostgresVectorStore:
                 DELETE FROM documents
                 WHERE tenant_id = %s AND filename = %s
                   AND claim_id IS NOT DISTINCT FROM %s
-                RETURNING storage_key
+                RETURNING storage_key, effective_from, effective_to, superseded_by
                 """,
                 (self.tenant_id, filename, claim_id),
             ).fetchone()
             replaced_storage_key = replaced[0] if replaced else None
+            # A re-upload replaces the content, not the decision about when the document is in
+            # force: a retired document stays retired until someone clears its dates.
+            currency = tuple(replaced[1:]) if replaced else (None, None, None)
 
             row = conn.execute(
                 """
-                INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key,
+                                       document_version, effective_from, effective_to, superseded_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (self.tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version),
+                (self.tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version,
+                 *currency),
             ).fetchone()
             doc_id = row[0]
 
@@ -401,7 +406,7 @@ class PostgresVectorStore:
         try:
             rows = conn.execute(
                 """
-                SELECT filename, file_type, file_size, uploaded_at
+                SELECT filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by
                 FROM documents
                 WHERE tenant_id = %s AND claim_id IS NULL
                 ORDER BY uploaded_at DESC
@@ -410,10 +415,9 @@ class PostgresVectorStore:
             ).fetchall()
         finally:
             conn.close()
-        return [
-            {"filename": r[0], "file_type": r[1], "file_size": r[2], "uploaded_at": r[3]}
-            for r in rows
-        ]
+        from backend.rag_engine import document_row
+
+        return [document_row(*r) for r in rows]
 
     def claim_document_summary(self):
         conn = self._connect()
@@ -437,7 +441,7 @@ class PostgresVectorStore:
         try:
             rows = conn.execute(
                 """
-                SELECT filename, file_type, file_size, uploaded_at
+                SELECT filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by
                 FROM documents
                 WHERE tenant_id = %s AND claim_id = %s
                 ORDER BY uploaded_at DESC
@@ -446,10 +450,9 @@ class PostgresVectorStore:
             ).fetchall()
         finally:
             conn.close()
-        return [
-            {"filename": r[0], "file_type": r[1], "file_size": r[2], "uploaded_at": r[3]}
-            for r in rows
-        ]
+        from backend.rag_engine import document_row
+
+        return [document_row(*r) for r in rows]
 
     def get_claim_chunks(self, claim_id):
         """Every parent chunk of this tenant's claim-scoped documents, unranked
@@ -513,7 +516,29 @@ class PostgresVectorStore:
         return metadata["storage_key"] or _blob_key(metadata["claim_id"], filename)
 
 
-    def _claim_ranked(self, conn, query, claim_id) -> List[dict]:
+    def set_document_currency(self, filename, claim_id=None, *, effective_from=None, effective_to=None,
+                              superseded_by=None):
+        from backend.rag_engine import document_row, safe_filename
+
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                UPDATE documents SET effective_from = %s::date, effective_to = %s::date, superseded_by = %s
+                WHERE tenant_id = %s AND filename = %s AND claim_id IS NOT DISTINCT FROM %s
+                RETURNING filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by
+                """,
+                (effective_from, effective_to, superseded_by, self.tenant_id, safe_filename(filename), claim_id),
+            ).fetchone()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return document_row(*row) if row else None
+
+    def _claim_ranked(self, conn, query, claim_id, as_of) -> List[dict]:
         """The active claim's parents, best vector score first, capped at
         CLAIM_RERANK_CANDIDATES. Same shape as the vector leg's items."""
         from backend.rag_engine import CLAIM_RERANK_CANDIDATES
@@ -528,11 +553,13 @@ class PostgresVectorStore:
                     JOIN parent_chunks p ON c.parent_id = p.id
                     JOIN documents d ON p.document_id = d.id
                     WHERE c.tenant_id = %(t)s AND d.claim_id = %(c)s
+                      AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
+                      AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
                     GROUP BY p.id, d.id
                     ORDER BY sim DESC
                     LIMIT %(lim)s
                     """,
-                    {"q": query, "t": self.tenant_id, "c": claim_id, "lim": CLAIM_RERANK_CANDIDATES},
+                    {"q": query, "t": self.tenant_id, "c": claim_id, "lim": CLAIM_RERANK_CANDIDATES, "asof": as_of},
                 ).fetchall()
         except Exception as exc:
             logger.warning("Claim candidate query failed, reranking the fused pool only: %s", type(exc).__name__)
@@ -543,7 +570,7 @@ class PostgresVectorStore:
             for r in rows
         ]
 
-    def _vector_leg_exact(self, conn, query, claim_id, pool):
+    def _vector_leg_exact(self, conn, query, claim_id, pool, as_of):
         """Top `pool` parents by their best child cosine, from a scan of every
         child chunk the tenant (and claim scope) can see."""
         return conn.execute(
@@ -554,11 +581,13 @@ class PostgresVectorStore:
             JOIN documents d ON p.document_id = d.id
             WHERE c.tenant_id = %(t)s
               AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+              AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
+              AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
             GROUP BY c.parent_id
             ORDER BY sim DESC
             LIMIT %(lim)s
             """,
-            {"q": query, "t": self.tenant_id, "c": claim_id, "lim": pool},
+            {"q": query, "t": self.tenant_id, "c": claim_id, "lim": pool, "asof": as_of},
         ).fetchall()
 
     def _pgvector_at_least(self, conn, minimum: tuple) -> bool:
@@ -572,7 +601,7 @@ class PostgresVectorStore:
                 self._pgvector_version = (0, 0, 0)
         return self._pgvector_version >= minimum
 
-    def _vector_leg_hnsw(self, conn, query, claim_id, pool):
+    def _vector_leg_hnsw(self, conn, query, claim_id, pool, as_of):
         """Top `pool` parents from the `knn_lim` nearest child chunks, read
         through the HNSW index. Returns None when the index scan came back
         short, and the caller then runs the exact scan.
@@ -599,7 +628,7 @@ class PostgresVectorStore:
         knn_lim = max(pool * 4, self.hnsw_candidates)
         iterative = self._pgvector_at_least(conn, (0, 8, 0))
         ef_search = _HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan else min(_HNSW_MAX_EF_SEARCH, knn_lim)
-        rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative)
+        rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of)
         if rows is None and not iterative and ef_search < _HNSW_MAX_EF_SEARCH:
             self._hnsw_wide_scan = True
             logger.warning(
@@ -608,12 +637,12 @@ class PostgresVectorStore:
                 "at the widest setting and uses the exact scan when that is still short. Upgrade pgvector "
                 "when more than a few tenants share the table."
             )
-            rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, _HNSW_MAX_EF_SEARCH, iterative)
+            rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, _HNSW_MAX_EF_SEARCH, iterative, as_of)
         if rows is None:
             self.hnsw_exact_fallbacks += 1
         return rows
 
-    def _hnsw_scan(self, conn, query, claim_id, pool, knn_lim, ef_search, iterative):
+    def _hnsw_scan(self, conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of):
         """One HNSW-ordered read. Returns None when fewer than `knn_lim` child
         rows came back."""
         conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
@@ -628,6 +657,8 @@ class PostgresVectorStore:
                 JOIN documents d ON p.document_id = d.id
                 WHERE c.tenant_id = %(t)s
                   AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+                  AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
+                  AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
                 ORDER BY c.embedding <=> %(q)s
                 LIMIT %(knn_lim)s
             )
@@ -637,7 +668,7 @@ class PostgresVectorStore:
             ORDER BY sim DESC
             LIMIT %(lim)s
             """,
-            {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool},
+            {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool, "asof": as_of},
         ).fetchall()
         scanned = rows[0][2] if rows else 0
         if scanned < knn_lim:
@@ -645,11 +676,18 @@ class PostgresVectorStore:
         return [(row[0], row[1]) for row in rows]
 
     @timed("retrieval")
-    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
+    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50, as_of=None):
         """Hybrid retrieval with RRF and optional cross-encoder rerank, scoped by
         tenant and (optionally) claim. Result shape identical to SQLiteVectorStore.
         use_fts=False returns a pure vector-only baseline (the eval harness's
-        `naive` mode)."""
+        `naive` mode).
+
+        Documents not in force on `as_of` (a YYYY-MM-DD date, today by default) are
+        left out of every leg, so a retired or not-yet-effective document can never
+        be a source."""
+        from backend.rag_engine import clean_iso_date, today_iso
+
+        as_of = clean_iso_date(as_of, "as_of") or today_iso()
         conn = self._connect()
         try:
             query = np.asarray(query_embedding, dtype=np.float32)
@@ -666,9 +704,9 @@ class PostgresVectorStore:
                 with conn.transaction():
                     top = None
                     if self.vector_search_mode == "hnsw":
-                        top = self._vector_leg_hnsw(conn, query, claim_id, pool)
+                        top = self._vector_leg_hnsw(conn, query, claim_id, pool, as_of)
                     if top is None:
-                        top = self._vector_leg_exact(conn, query, claim_id, pool)
+                        top = self._vector_leg_exact(conn, query, claim_id, pool, as_of)
                     if top:
                         ids = [r[0] for r in top]
                         meta = {
@@ -714,13 +752,15 @@ class PostgresVectorStore:
                             JOIN documents d ON p.document_id = d.id
                             WHERE p.tenant_id = %(t)s
                               AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+                              AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
+                              AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
                               AND p.content_tsv @@ websearch_to_tsquery('english', %(q)s)
                             -- Normalization 1 (rank / (1 + log(length))) mirrors bm25's
                             -- length term; ts_rank has no IDF, the remaining gap to SQLite.
                             ORDER BY ts_rank(p.content_tsv, websearch_to_tsquery('english', %(q)s), 1) DESC
                             LIMIT 40
                             """,
-                            {"t": self.tenant_id, "c": claim_id, "q": clean_query},
+                            {"t": self.tenant_id, "c": claim_id, "q": clean_query, "asof": as_of},
                         ).fetchall()
                         fts_ranked = [
                             {"id": r[0], "content": r[1], "filename": r[2], "file_type": r[3], "score": 0.0,
@@ -756,7 +796,7 @@ class PostgresVectorStore:
             if reranking_engine and use_fts and claim_id is not None:
                 from backend.rag_engine import add_claim_candidates
 
-                candidates = add_claim_candidates(candidates, self._claim_ranked(conn, query, claim_id))
+                candidates = add_claim_candidates(candidates, self._claim_ranked(conn, query, claim_id, as_of))
         finally:
             conn.close()
 

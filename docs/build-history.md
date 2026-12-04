@@ -1624,3 +1624,23 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **Pinning by default in code was considered and rejected.** The application runs with `HF_HUB_OFFLINE=1`; a development machine whose cache holds a different commit would stop starting. The pin is a setting that the image sets.
 - **The existing reranker tests replace `_load_engine` with a two-argument fake.** The loader gets `revision=` only when one is set, so those fakes and every unpinned caller see the call they always saw.
 - **The hub renamed the reranker repository** (`ms-marco-MiniLM-L-6-v2` to `ms-marco-MiniLM-L6-v2`); the old name still resolves. The register records both; `config.py` keeps the old name so existing caches keep working.
+
+## 2026-12-04 — Compliance pack, part 3b: document currency
+
+- **`backend/rag_engine.py`**: `CURRENCY_FIELDS`, `today_iso`, `clean_iso_date`, `currency_status`, `document_row`; `VectorStore.set_document_currency`; `SQLiteVectorStore` gains the three columns, date arrays in the vector cache, the mask in the vector leg and the conditions in the FTS query, `search_similarity(as_of=)`.
+- **`backend/postgres_store.py`**: the same two conditions in `_claim_ranked`, `_vector_leg_exact`, `_hnsw_scan` and the keyword query; `set_document_currency`; listings through `document_row`. **`alembic/versions/0006_document_currency.py`**.
+- **`backend/api.py`**: `POST /api/documents/currency`, audit event `document_currency`.
+- **`frontend/app.js`, `style.css`**: a Retired or Scheduled badge in both document lists, set through `textContent` and `title`.
+- **`scripts/restore_drill.py`** compares check constraints. **`scripts/measure_hnsw_recall.py --retire-share`**, and a second recall step in the CI `postgres` job. **`deploy/stack/e2e.py`**: `document_currency` (8 checks).
+- **Tests**: `tests/test_document_currency.py` (63), one case in `tests/test_restore_drill.py`.
+- **Docs**: `docs/governance/document-currency.md` (new), NAIC map 3.2 and gap 4, `docs/architecture.md`, `CONTEXT.md`, `local-and-production.md`, `retention-schedule.md`, README, one backend rule.
+
+### Debugging History
+
+- **Running the new migration against the shared test database broke the other checkouts.** Once `claimsrag_test` was at revision `0006`, a worktree without that file failed every Postgres test with "can't locate revision". Use a separate database per migration level when two branches are tested side by side.
+- **The chat test returned 500 with no model weights.** A router stub does not stop the app from building its reranker, which imports torch. The fixture sets the runtime's reranker to None, as the constraint on isolating model dependencies says.
+- **A retired document is another post-filter on the HNSW scan.** On pgvector 0.6.0 with 30% of documents retired, 90% of searches came back short and used the exact scan: correct, about twice as slow. The fallback added on 2026-12-04 for the tenant filter is what kept the results right. Whether pgvector 0.8's iterative scan fills the pool without falling back is measured by the new CI step, not here.
+- **A first attempt at a 90% retired share returned no results for half the tenants.** The corpus is seeded round-robin, so `id % 10 = 0` only ever matches tenants at even positions. The script now picks documents by a hash of the filename, per tenant.
+- **Re-uploading a retired document would have put it back into answers** if `add_document` wrote a fresh row. Both stores carry the three values across a same-scope replacement, and a test pins it.
+- **Where the permission sits was a choice.** Retiring removes a document from every answer, so it needs `documents:delete` and not `documents:upload`. It is not blocked by a legal hold, because the hold protects the record, which retiring keeps.
+

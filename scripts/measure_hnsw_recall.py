@@ -29,6 +29,12 @@ at the pool then measures the recovery of documents that do not matter.
 per cluster; recall at 4 was 0.99 and recall at 15 was 0.85.) Measure a seeded
 corpus with the same `--count`, `--tenants` and `--clusters` it was seeded with.
 
+`--retire-share 0.3` first marks about that share of every tenant's documents as no
+longer in force (docs/governance/document-currency.md). Search drops those after the
+index scan, as it drops other tenants' rows, so a corpus that keeps its old versions
+gives each index scan fewer usable rows. Run it to see whether the index still fills
+the candidate pool on your pgvector version.
+
 Run:
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --count 100000 --tenants 8 --out result.json
@@ -105,6 +111,31 @@ def seed(dsn: str, count: int, tenants: list[str], embedder: ClusteredEmbedder, 
         for store in stores:
             store.close()
     return count / (time.perf_counter() - started)
+
+
+def retire(dsn: str, tenants: list[str], share: float) -> int:
+    """Marks about `share` of each tenant's seeded documents as no longer in force (and the
+    rest as in force), chosen by a hash of the filename so a re-run picks the same ones.
+    Search leaves retired documents out after the index scan, like the tenant filter, so this
+    shows what a corpus with old versions kept in it costs the HNSW path. Returns how many
+    documents are now retired."""
+    retired = 0
+    for tenant in tenants:
+        store = PostgresVectorStore(dsn=dsn, tenant_id=tenant)
+        try:
+            conn = store._connect()
+            try:
+                retired += conn.execute(
+                    "WITH changed AS (UPDATE documents SET effective_to = CASE WHEN (hashtext(filename) & 1023) < %s "
+                    "THEN DATE '2000-01-01' END WHERE tenant_id = %s AND filename LIKE 'hnsw\\_doc\\_%%' "
+                    "RETURNING effective_to) SELECT count(effective_to) FROM changed",
+                    (int(round(share * 1024)), tenant)).fetchone()[0]
+                conn.commit()
+            finally:
+                conn.close()
+        finally:
+            store.close()
+    return retired
 
 
 def pgvector_version(dsn: str) -> str | None:
@@ -186,6 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--measure-tenants", type=int, default=4, help="how many of the tenants to query")
     parser.add_argument("--pool", type=int, default=15, help="candidate pool (RERANK_CANDIDATE_POOL)")
     parser.add_argument("--hnsw-candidates", type=int, default=100, help="POSTGRES_HNSW_CANDIDATES")
+    parser.add_argument("--retire-share", type=float, default=None,
+                        help="before measuring, mark this share (0 to 0.9) of each tenant's seeded documents as "
+                             "no longer in force and the rest as in force; omit to leave the corpus as it is")
     parser.add_argument("--log-every", type=int, default=10_000)
     parser.add_argument("--out", default=None, help="write the result as JSON to this path")
     parser.add_argument("--min-recall", type=float, default=None,
@@ -196,11 +230,14 @@ def main(argv: list[str] | None = None) -> int:
     if min(args.count, args.tenants, args.clusters, args.queries, args.pool, args.hnsw_candidates,
            args.measure_tenants) <= 0:
         parser.error("counts must be positive")
-    per_tenant_cluster = args.count // (args.tenants * args.clusters)
+    if args.retire_share is not None and not 0 <= args.retire_share <= 0.9:
+        parser.error("--retire-share must be between 0 and 0.9")
+    # What matters is how many documents in force each tenant has per topic.
+    per_tenant_cluster = int(args.count * (1 - (args.retire_share or 0.0))) // (args.tenants * args.clusters)
     if per_tenant_cluster < args.pool:
         parser.error(
             f"{args.count} documents over {args.tenants} tenants and {args.clusters} clusters is "
-            f"{per_tenant_cluster} per tenant per cluster, fewer than --pool {args.pool}: the exact top "
+            f"{per_tenant_cluster} in force per tenant per cluster, fewer than --pool {args.pool}: the exact top "
             f"{args.pool} would be padded with unrelated documents and recall at the pool would measure "
             "those. Lower --clusters or raise --count."
         )
@@ -211,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
                     "documents_per_tenant_per_cluster": per_tenant_cluster}
     if args.seed:
         result["seed_docs_per_second"] = round(seed(args.postgres_dsn, args.count, tenants, embedder, args.log_every), 1)
+    if args.retire_share is not None:
+        result["retire_share"] = args.retire_share
+        result["retired_documents"] = retire(args.postgres_dsn, tenants, args.retire_share)
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
                           args.hnsw_candidates))
     result["pgvector"] = pgvector_version(args.postgres_dsn)

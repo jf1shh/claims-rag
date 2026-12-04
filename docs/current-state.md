@@ -2,6 +2,21 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Compliance pack, part 3b: document currency
+
+Enterprise-readiness item 5, third part (second half). Governance gap 4: a superseded SOP or endorsement stayed retrievable next to its replacement, and the only way to stop it being cited was to delete it.
+
+- **Dates a document is in force**: `effective_from`, `effective_to` and `superseded_by` on every document (SQLite columns added on start; Postgres Alembic `0006`, with a check constraint). The status is `current`, `scheduled` or `retired`; a document with no dates is current, so nothing changes until someone sets one.
+- **Retrieval skips what is not in force today**: the vector leg, the keyword leg and the claim candidates, in SQLite and in both Postgres vector modes. The document stays listed (with a Retired or Scheduled badge in the web page), readable and downloadable.
+- **`POST /api/documents/currency`** sets or clears the dates. Needs `documents:delete`; audited as `document_currency`. A re-upload of the same filename keeps the dates. A legal hold does not block it (nothing is destroyed).
+- **Guide**: `docs/governance/document-currency.md`. NAIC map 3.2 cites it and stays Partial (bias analysis is still open); gap 4 is closed.
+- **Tests**: `tests/test_document_currency.py` (63: every store case runs against SQLite, Postgres exact and Postgres HNSW). The restore drill now compares check constraints. The stack's end-to-end test gained eight checks (68 in all): a document retired on one replica is not a source on the other, is still listed and downloadable, and returns when the dates are cleared.
+- **Run locally** on two replicas against Postgres and the S3 emulator: 68 of 68 checks.
+- **Measured**: `scripts/measure_hnsw_recall.py --retire-share 0.3` on 20,000 documents and 8 tenants with pgvector 0.6.0 (no iterative scans): results stay correct (recall at 15 of 0.995) but 90% of HNSW searches fell back to the exact scan, median 31 ms against 16 ms. The CI `postgres` job runs the same measurement on pgvector 0.8 and fails above 5% fallbacks.
+- **Run `alembic upgrade head`** before starting this version on Postgres.
+- **Known limits**: every question is answered from what is in force today, not on a claim's loss date (the stores take an `as_of` date; nothing passes one); a person sets the dates; an upload cannot carry its dates, so a document loaded early is retrievable until it is scheduled; `superseded_by` is a note, not followed.
+- Next: eval rigor (a separate, larger judge and harder golden rows), then the small items.
+
 ## 2026-12-04: Compliance pack, part 3a: model register, pinned model versions, retirement procedure
 
 Enterprise-readiness item 5, third part (first half). Governance gap 6: the model weights are third-party artefacts whose source and licence were recorded nowhere, the image downloaded whatever version a model name pointed at on build day, and there was no written way to replace or retire a model.
@@ -10,7 +25,7 @@ Enterprise-readiness item 5, third part (first half). Governance gap 6: the mode
 - **Pinned versions**: `EMBEDDING_MODEL_REVISION` and `RERANKER_MODEL_REVISION`. The Dockerfile sets both before the models are downloaded, so the offline application can load only those commits. Unset elsewhere, so a development machine keeps using its cache as before.
 - **Each answer names its models**: a completed chat's audit event carries the embedding and reranker model names, their revisions when pinned, and the language model when `SYNTHESIS_MODEL` or `LLM_MODEL` is set.
 - **Tests**: `tests/test_model_register.py` (18) ties the register to the Dockerfile, the pre-cache script and `config.py`, and covers the settings, the engines and the audit fields without loading a model.
-- **Not proven here**: that the pinned commits download and load. The sandbox cannot reach the model hub; the `image` workflow's build and end-to-end test are the proof. **Known limits**: licences were read from model cards, not reviewed by counsel; the index still does not record which model wrote each vector; the retirement procedure has not been exercised.
+- **Proven in CI, not locally**: the sandbox cannot reach the model hub. The `image` workflow on PR 105 downloaded both pinned commits at build time, and the offline application passed the end-to-end test on Compose (60 checks) and on kind (50). **Known limits**: licences were read from model cards, not reviewed by counsel; the index still does not record which model wrote each vector; the retirement procedure has not been exercised.
 - Next: document currency (gap 4), then eval rigor.
 
 ## 2026-12-04: Compliance pack, part 2b: legal holds and document retention

@@ -137,6 +137,16 @@ claims-rag/
 - A completed chat's audit event carries `embedding_model`, `reranker_model`, `embedding_model_revision` and `reranker_model_revision` when pinned, and `llm_model` when `SYNTHESIS_MODEL` or `LLM_MODEL` is set. Configuration only: no model server is asked.
 - Register and procedures: `docs/governance/model-register.md`, kept in step with the image by `tests/test_model_register.py`.
 
+## Document currency contract (2026-12-04)
+
+- `documents` carries `effective_from` (first day in force), `effective_to` (first day no longer in force) and `superseded_by` (a filename, informational). SQLite: three TEXT columns added by `_init_db`. Postgres: `date`, `date`, `text` with the check constraint `documents_effective_range` (Alembic `0006`).
+- `currency_status(effective_from, effective_to, as_of=None)` returns `current`, `scheduled` or `retired`; no dates means `current`. Dates are `YYYY-MM-DD` text (`clean_iso_date`), compared as text in SQLite and as dates in Postgres. "Today" is `today_iso()`, the server's local date.
+- `VectorStore.search_similarity(..., as_of=None)` leaves out every document not in force on `as_of` (today by default) in the vector leg, the keyword leg and the claim rerank candidates, in both stores and both Postgres vector modes. The API always uses the default.
+- `VectorStore.set_document_currency(filename, claim_id=None, *, effective_from, effective_to, superseded_by)` sets all three (None clears) and returns the listing row or None. `add_document` keeps the three values when it replaces a same-scope document. Not wrapped by `guard_store`: nothing is destroyed.
+- Listings (`get_all_documents`, `get_claim_documents`) return `document_row(...)`: the four old keys plus `effective_from`, `effective_to`, `superseded_by`, `currency`.
+- `POST /api/documents/currency` `{filename, claim_id?, effective_from?, effective_to?, superseded_by?}` needs `documents:delete`; 400 for a bad date, a range that does not run forwards, a self-reference or a replacement not in the same scope; 404 when the document is not there. Audit event `document_currency` with outcome `updated`, `invalid`, `not_found` or `denied`.
+- Full reference: `docs/governance/document-currency.md`.
+
 ## Legal hold and retention contract (2026-12-04)
 
 - `LEGAL_HOLDS_FILE` is JSON: `{"hold_everything": bool, "holds": [{"claim_id": str, ...text fields}]}` (a bare claim id string is accepted as an entry). `backend/legal_hold.LegalHolds(path)` loads it at startup (`LegalHoldFileError` stops the start) and re-reads it when its modification time or size changes, at most every 5 seconds. A failed re-read keeps the last good copy.

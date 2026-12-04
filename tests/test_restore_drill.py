@@ -233,6 +233,7 @@ def test_given_an_untouched_restored_copy_when_compared_then_nothing_fails(sourc
       "DELETE FROM audit_events WHERE seq = (SELECT max(seq) FROM audit_events WHERE tenant_id = 'drill-tenant-a')"],
      "audit chains end at the same head as in the source"),
     (["DROP INDEX ix_child_chunks_embedding_hnsw"], "indexes are the same"),
+    (["ALTER TABLE documents DROP CONSTRAINT documents_effective_range"], "check constraints are the same"),
 ])
 def test_given_a_damaged_restored_copy_then_the_matching_check_fails(source_dsn, restored_dsn, damage, expected):
     assert expected in _compare_after(source_dsn, restored_dsn, *damage)
