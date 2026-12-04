@@ -9,6 +9,7 @@ Enterprise-readiness item 3 (deployment proof), last part.
 - **`deploy/k8s/base`**: Deployment (2 replicas, non-root, read-only root filesystem, no capabilities), migration Job, Service, PodDisruptionBudget, HorizontalPodAutoscaler, NetworkPolicy, ConfigMap and ServiceAccount. Application only; managed services stay outside.
 - **`deploy/k8s/overlays/kind`**: the base plus the same emulators as `deploy/stack`. The `image` workflow creates a kind cluster, applies it, runs `deploy/stack/e2e.py` as a Job against the Service, checks uid and read-only filesystem, verifies the audit chain and performs a rolling restart.
 - **Guide**: `docs/operations/kubernetes.md`. **Tests without a cluster**: `tests/test_deploy_k8s.py`.
+- **Found by the cluster run and fixed**: the ingestion worker's polling thread ended on its first failed poll (here, replicas that started before the queue existed), leaving uploads `queued` on replicas that still reported ready. `IngestionWorker.run_forever` now logs, counts (`claimsrag_ingestion_worker_poll_failures`) and retries with backoff.
 - **Not proven**: a managed or multi-node cluster, ingress and TLS, autoscaling, IAM roles for the ServiceAccount, real AWS.
 - Item 3 is complete with this. Next: the claims-source adapter (`CLAIMS_DATA` is hardcoded), then the compliance pack and eval rigor.
 

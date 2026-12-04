@@ -38,7 +38,11 @@ _DEFAULT_CLAIM_LEASE_SECONDS = 120.0
 _JOB_SWEEP_INTERVAL_SECONDS = 3600.0
 
 
-STATS_FIELDS = ("processed", "indexed", "deleted", "rejected", "dead_lettered", "duplicates", "malformed")
+STATS_FIELDS = ("processed", "indexed", "deleted", "rejected", "dead_lettered", "duplicates", "malformed",
+                "poll_failures")
+
+# After failed polls the loop waits longer each time, up to this, then keeps trying forever.
+_MAX_POLL_BACKOFF_SECONDS = 30.0
 
 
 def _s3_dedupe_key(blob_key: str, etag: str) -> str:
@@ -608,11 +612,31 @@ class IngestionWorker:
             handled += 1
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
-        """Polls the queue until the stop event is set (blocking)."""
+        """Polls the queue until the stop event is set (blocking).
+
+        A poll that raises never ends the loop. The queue or the database can be unreachable
+        for a while (a network blip, throttling, a queue that is created after this process
+        starts), and this thread is the only thing that ingests on this replica: if it died,
+        uploads would sit in `queued` while the replica still reported ready. A message that
+        was being handled when the error happened reappears after its visibility timeout.
+        """
         stop = stop_event or self._stop_event
+        failures = 0
         while not stop.is_set():
-            self.run_once()
-            stop.wait(self.poll_interval_seconds)
+            delay = self.poll_interval_seconds
+            try:
+                self.run_once()
+                if failures:
+                    logger.info("ingestion worker recovered after %d failed poll(s)", failures)
+                failures = 0
+            except Exception as exc:  # noqa: BLE001 -- see the docstring: nothing may end this loop
+                failures += 1
+                with self._lock:
+                    self._stats["poll_failures"] += 1
+                delay = max(delay, min(_MAX_POLL_BACKOFF_SECONDS, self.poll_interval_seconds * 2 ** min(failures, 10)))
+                logger.error("ingestion worker poll failed (%s), attempt %d; retrying in %.0f s",
+                             type(exc).__name__, failures, delay, exc_info=failures == 1)
+            stop.wait(delay)
 
     def start(self) -> None:
         """Starts a background polling thread (useful for local dev)."""

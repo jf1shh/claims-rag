@@ -285,7 +285,7 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 | `claimsrag_answer_check_actions_total` | counter | `check`, `action` | Answers the guard or provenance check acted on, and answers flagged with conflicting evidence. |
 | `claimsrag_request_rejections_total` | counter | `reason` | `rate_limit` (429), `principal_concurrency` (429), `capacity` (503). |
 | `claimsrag_audit_write_failures_total` | counter | | Audit events that could not be written. Any increase needs attention: the action failed because it could not be audited. |
-| `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). |
+| `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). `claimsrag_ingestion_worker_poll_failures` counts polls that raised (queue or database unreachable); the worker keeps retrying, so alert when it keeps rising. |
 | `claimsrag_reranker_*` | gauge | | Local rerank batcher: submitted requests, dispatched batches, overload rejections, batch failures. |
 | `claimsrag_rate_limit_fallback_checks` | gauge | | Rate-limit checks answered by the per-node fallback because the database was unreachable (`STATE_STORE=postgres`). |
 | `claimsrag_postgres_hnsw_exact_fallbacks` | gauge | | Searches in HNSW mode answered by the exact scan because the index scan came back short (see Vector search at scale). |

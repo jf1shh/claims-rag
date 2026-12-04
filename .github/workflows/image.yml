@@ -123,6 +123,10 @@ jobs:
             for target in deployment/claimsrag job/claimsrag-migrate job/stack-aws-init job/stack-e2e deployment/keycloak; do
               echo "--- logs: $target"; $k logs "$target" --all-containers --tail 80 || true
             done
+            for pod in $($k get pods -l app.kubernetes.io/name=claimsrag -o name); do
+              echo "--- warnings and errors: $pod"
+              $k logs "$pod" --all-containers | grep -E '"level": "(WARNING|ERROR|CRITICAL)"|Traceback' | tail -n 40 || true
+            done
           }
           trap diagnose ERR
           kind create cluster --wait 120s
