@@ -48,7 +48,7 @@ jobs:
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.key.outputs.present == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -58,7 +58,7 @@ jobs:
       # The scan instructions are read from the BASE branch, not the PR, so a
       # PR cannot rewrite them to "report nothing". Checked out into a
       # separate path (untracked, so it is not part of the PR diff).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.key.outputs.present == 'true'
         with:
           ref: ${{ github.event.pull_request.base.sha }}

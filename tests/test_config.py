@@ -250,6 +250,7 @@ _PRODUCTION_ENV = {
     "POSTGRES_DSN": "postgresql://claims@db.internal/claims",
     "OBJECT_STORAGE_PROVIDER": "s3",
     "OBJECT_STORAGE_BUCKET": "claims-documents",
+    "STATE_STORE": "postgres",
 }
 
 
@@ -261,7 +262,7 @@ def test_given_production_with_oidc_auth_then_validation_passes():
 
 
 def test_given_production_with_sqlite_vector_store_then_validation_fails():
-    env = {k: v for k, v in _PRODUCTION_ENV.items() if k not in {"VECTOR_STORE", "POSTGRES_DSN"}}
+    env = {k: v for k, v in _PRODUCTION_ENV.items() if k != "VECTOR_STORE"}
     with pytest.raises(ValueError, match="VECTOR_STORE must be postgres in production"):
         Settings.from_env(env).validate_for_environment()
 
@@ -269,6 +270,12 @@ def test_given_production_with_sqlite_vector_store_then_validation_fails():
 def test_given_production_with_filesystem_object_storage_then_validation_fails():
     env = {k: v for k, v in _PRODUCTION_ENV.items() if not k.startswith("OBJECT_STORAGE")}
     with pytest.raises(ValueError, match="OBJECT_STORAGE_PROVIDER must be s3 in production"):
+        Settings.from_env(env).validate_for_environment()
+
+
+def test_given_production_with_local_state_store_then_validation_fails():
+    env = {k: v for k, v in _PRODUCTION_ENV.items() if k != "STATE_STORE"}
+    with pytest.raises(ValueError, match="STATE_STORE must be postgres in production"):
         Settings.from_env(env).validate_for_environment()
 
 
@@ -301,7 +308,7 @@ def test_given_production_with_explicit_local_state_override_then_validation_pas
     env = {
         k: v
         for k, v in _PRODUCTION_ENV.items()
-        if k not in {"VECTOR_STORE", "POSTGRES_DSN"} and not k.startswith("OBJECT_STORAGE")
+        if k not in {"VECTOR_STORE", "POSTGRES_DSN", "STATE_STORE"} and not k.startswith("OBJECT_STORAGE")
     }
     settings = Settings.from_env({**env, "INGESTION_MODE": "async", "PRODUCTION_ALLOW_LOCAL_STATE": "true"})
     settings.validate_for_environment()

@@ -92,6 +92,7 @@ class AppDependencies:
     audit_sink: Any | None = None
     rate_limiter: Any | None = None
     llm_client: Any | None = None
+    state_pool: Any | None = None
 
 
 def _build_blob_store(settings: Settings):
@@ -136,10 +137,36 @@ def _build_queue(settings: Settings):
     )
 
 
-def _build_job_store(settings: Settings):
-    """Durable ingestion-job records (Phase 3.2) live in their own SQLite file,
-    independent of the vector-store backend, so GET /api/jobs/{id} stays
-    truthful across restarts and across the sync/async modes."""
+def _build_state_pool(settings: Settings):
+    """Connection pool for shared operational state (STATE_STORE=postgres):
+    job records, rate-limit windows and the audit log on the migration-0004
+    tables. None for the local profile. Separate from the vector store's pool
+    so retrieval load cannot starve audit writes. Opened lazily on first use."""
+    if settings.state_store != "postgres":
+        return None
+    if not settings.postgres_dsn:
+        raise ValueError("POSTGRES_DSN is required when STATE_STORE is postgres")
+    from backend.pg_state import PgStatePool
+
+    return PgStatePool(
+        settings.postgres_dsn,
+        settings.tenant_id,
+        connect_timeout_seconds=settings.postgres_connect_timeout_seconds,
+        statement_timeout_ms=settings.postgres_statement_timeout_ms,
+        max_size=settings.state_pool_max_size,
+        timeout_seconds=settings.postgres_pool_timeout_seconds,
+    )
+
+
+def _build_job_store(settings: Settings, state_pool=None):
+    """Durable ingestion-job records (Phase 3.2), so GET /api/jobs/{id} stays
+    truthful across restarts and across the sync/async modes. Local profile:
+    their own SQLite file. STATE_STORE=postgres: a shared table every API
+    replica and worker reads."""
+    if state_pool is not None:
+        from backend.pg_state import PostgresJobStore
+
+        return PostgresJobStore(state_pool)
     from backend.job_store import SqliteJobStore
 
     return SqliteJobStore(str(settings.jobs_db_path))
@@ -168,12 +195,20 @@ def _build_claim_access_policy(settings: Settings):
     return ClaimAccessPolicy() if settings.app_env in {"development", "test"} else ClaimAccessPolicy({})
 
 
-def _build_rate_limiter(settings: Settings):
+def _build_rate_limiter(settings: Settings, state_pool=None):
     """Per-principal request limiter for sensitive endpoints (Phase 4.4).
-    In-process sliding-window by default; distributed state (Redis) is
-    deployment wiring, mirroring how in-process vs SQS split the queue.
+    In-process sliding window by default; with STATE_STORE=postgres the
+    window is shared, so N replicas enforce one allowance instead of N.
     Mirrors the other builders: config selects the behavior, this returns
     the adapter."""
+    if state_pool is not None:
+        from backend.pg_state import PostgresRateLimiter
+
+        return PostgresRateLimiter(
+            state_pool,
+            max_requests=settings.rate_limit_max_requests,
+            window_seconds=settings.rate_limit_window_seconds,
+        )
     from backend.rate_limit import SlidingWindowRateLimiter
 
     return SlidingWindowRateLimiter(
@@ -182,11 +217,16 @@ def _build_rate_limiter(settings: Settings):
     )
 
 
-def _build_audit_sink(settings: Settings):
-    """Immutable append-only audit sink (Phase 4.3). Writes JSONL events to
-    AUDIT_LOG_PATH; every upload/delete/chat/download action records who, what,
-    tenant, claim, query, sources returned, and a UTC timestamp. Mirrors the
-    other builders: config selects the destination, this returns the adapter."""
+def _build_audit_sink(settings: Settings, state_pool=None):
+    """Immutable append-only audit sink (Phase 4.3). Every upload/delete/chat/
+    download action records who, what, tenant, claim, sources returned, and a
+    UTC timestamp. Local profile: JSONL events at AUDIT_LOG_PATH.
+    STATE_STORE=postgres: one hash-chained, append-only table for all
+    replicas. Mirrors the other builders."""
+    if state_pool is not None:
+        from backend.pg_state import PostgresAuditSink
+
+        return PostgresAuditSink(state_pool)
     from backend.audit import JsonlAuditSink
 
     return JsonlAuditSink(settings.audit_log_path)
@@ -244,7 +284,8 @@ def build_dependencies(settings: Settings) -> AppDependencies:
 
     blob_store = _build_blob_store(settings)
     queue = _build_queue(settings)
-    job_store = _build_job_store(settings)
+    state_pool = _build_state_pool(settings)
+    job_store = _build_job_store(settings, state_pool)
 
     if settings.vector_store == "postgres":
         if not settings.postgres_dsn:
@@ -273,8 +314,8 @@ def build_dependencies(settings: Settings) -> AppDependencies:
 
     authenticator = _build_authenticator(settings)
     claim_access_policy = _build_claim_access_policy(settings)
-    audit_sink = _build_audit_sink(settings)
-    rate_limiter = _build_rate_limiter(settings)
+    audit_sink = _build_audit_sink(settings, state_pool)
+    rate_limiter = _build_rate_limiter(settings, state_pool)
     llm_client = _build_llm_client(settings)
     reranker = _build_reranker(settings)
 
@@ -289,6 +330,7 @@ def build_dependencies(settings: Settings) -> AppDependencies:
         rate_limiter=rate_limiter,
         llm_client=llm_client,
         reranker=reranker,
+        state_pool=state_pool,
     )
 
 
@@ -323,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _audit_sink=dependencies.audit_sink, _rate_limiter=dependencies.rate_limiter,
         _llm_client=dependencies.llm_client, _reranker=dependencies.reranker,
         ingestion_job_store=dependencies.job_store, _ingestion_worker=None,
+        _state_pool=dependencies.state_pool,
         _async_blob_store=dependencies.vector_store.blob_store or LocalDocumentBlobStore(
             resolved.stored_documents_dir / "ingest_queue"),
     )
@@ -353,6 +396,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if callable(close_vector_store):
                 close_vector_store()
             dependencies.queue.close()
+            if dependencies.state_pool is not None:
+                dependencies.state_pool.close()
 
     # Outside development/test, the interactive docs/schema are not served:
     # they map the whole API surface for an unauthenticated caller.

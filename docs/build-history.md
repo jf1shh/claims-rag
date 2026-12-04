@@ -1421,5 +1421,21 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 
 - **Why the pypdf fixes were missed**: the audit gate printed them on every CI run, but every dependency finding was advisory and the gate output has 40+ bandit warnings around it. A sensor that cannot fail the build was not read. Do not add another advisory-only sensor without a blocking tier.
 - **`download.pytorch.org` is unreachable from the cloud sandbox** (proxy 403), so `torch` and `sentence-transformers` could not be installed there. Installing `requirements.txt` without those two lines is enough: the whole suite passes on the fake embedder (lazy ML imports). Do not install `torch` from PyPI as a workaround; that pulls the multi-GB CUDA build.
-- **`test_close_interrupts_batch_wait_window_promptly` is a race in the test**, not in this change: see the note in `docs/current-state.md`. Reproduces only under full-suite load.
+- **`test_close_interrupts_batch_wait_window_promptly` was a race in the test** (fixed the same day, follow-up PR). `submitted_requests` is incremented in `submit()` before the dispatcher thread pops the item, so polling it does not prove the request is inside the batch wait window; under full-suite load `close()` won and rejected the queued request. Fix: poll `not coordinator._pending` under `coordinator._condition`. Reproduces only under full-suite load (2 of 4 runs), never with the file alone (0 of 12). Lesson: when a test needs "the worker has picked it up", wait on the state the worker changes, not the state the submitter changes. `close()` rejecting queued requests is the intended behaviour and was left alone.
+
+## 2026-12-04 — Multi-replica state in Postgres (`STATE_STORE=postgres`), v2.0.0 published
+
+- **Release**: `v2.0.0` published by the owner at `535c866` (PRs #81 and #82 merged). The cloud session could not create a release or push a tag (GitHub returned 403 for the release API), so the notes were handed over and the owner published. README badge now links to `/releases/latest`.
+- **`backend/pg_state.py`** (new): `PgStatePool`, `PostgresJobStore`, `PostgresRateLimiter`, `PostgresAuditSink`. **`alembic/versions/0004_shared_state.py`** (new): `ingestion_jobs` (PK `(tenant_id, job_id)`), `rate_limit_hits`, `audit_events` (append-only trigger, per-tenant hash chain), forced RLS on all three.
+- **`config.py` / `app_factory.py` / `backend/api.py`**: `STATE_STORE`, `STATE_POOL_MAX_SIZE`; the three builders take the state pool; production requires `STATE_STORE=postgres`; `/health/ready` checks `state`.
+- **`scripts/verify_audit_chain.py`** (new): exit 0 intact, 1 broken, 2 not on Postgres; `--expect-events/--expect-head` checks a head hash recorded earlier.
+- **Tests**: `tests/test_pg_state.py` (30; 23 need `POSTGRES_DSN`), `tests/test_config.py` (production requires the shared state store).
+- **Verified** on PostgreSQL 16 + pgvector 0.6.0 in the cloud sandbox: with `POSTGRES_DSN` 1526 passed, 1 skipped, 1 xfailed (twice); without it 1474 passed, 53 skipped, 1 xfailed; `ruff` clean; gate 0 blocking; Postgres parity PASS 0.9352 at tolerance 0.9.
+
+### Debugging History
+
+- **First schema had `job_id` as the only primary key, and the second test run failed five job tests.** A rerun reused fixed job ids under a new tenant id; `INSERT ... ON CONFLICT (job_id) DO NOTHING` silently kept the other tenant's row, and the read-back then failed the tenant check. Outside tests that is a cross-tenant collision: tenant B could not create a job whose id tenant A already used, and the failure told B the id exists. Fixed by keying on `(tenant_id, job_id)` and filtering every read by tenant; a foreign job id now raises `KeyError`, the same as a missing one. Lesson: run a new database-backed suite twice before trusting it, since the first run on an empty table hides key collisions.
+- **Why not Redis for the rate limiter**: considered and rejected; reasoning is in Locked Design Decisions (`docs/architecture.md`). Do not add Redis for this without new load evidence.
+- **`jsonb` is wrong for a hashed payload**: it normalises key order and number formatting, so the stored value would not reproduce the hash. The payload column is `text` holding the canonical JSON.
+- **Cloud sandbox Postgres**: `apt-get update && apt-get install postgresql-16-pgvector`, `pg_ctlcluster 16 main start`, then set a password for `postgres`. Docker is installed but has no daemon there.
 

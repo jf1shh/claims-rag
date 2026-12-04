@@ -388,9 +388,20 @@ def test_close_interrupts_batch_wait_window_promptly():
 
     worker = threading.Thread(target=run_call)
     worker.start()
-    deadline = time.monotonic() + 1.0
-    while reranker.stats()["submitted_requests"] < 1 and time.monotonic() < deadline:
+    # Wait until the dispatcher has taken the request into a batch and is
+    # sitting in the 2 s wait window. `submitted_requests` alone is not enough:
+    # it rises while the request is still queued, and close() rejects queued
+    # requests ("local reranker is closed") instead of scoring them.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        coordinator = reranker._coordinator
+        if coordinator is not None:
+            with coordinator._condition:
+                if coordinator._stats["submitted_requests"] >= 1 and not coordinator._pending:
+                    break
         time.sleep(0.005)
+    else:
+        pytest.fail("dispatcher never picked up the request")
     t0 = time.monotonic()
     reranker.close()
     elapsed = time.monotonic() - t0
