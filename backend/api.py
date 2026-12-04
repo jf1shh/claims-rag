@@ -538,6 +538,16 @@ def register_routes(app, runtime):
         }
 
 
+    def _embedding_status():
+        """The configured embedding model and how many documents were embedded by it, by another
+        model, or before the model was recorded. Configuration and counts only."""
+        from backend.embedding_model_check import configured_model_id, corpus_report
+        try:
+            return corpus_report(runtime.vector_store, configured_model_id(runtime.settings))
+        except Exception:  # noqa: BLE001 - a store that cannot be asked must not fail the status call
+            return {"configured_model": configured_model_id(runtime.settings), "documents": None,
+                    "other_models": [], "consistent": None}
+
     @app.get("/api/status", dependencies=[Depends(get_current_tenant)])
     def get_status(principal=Depends(get_current_tenant)):  # noqa: B008 - idiomatic FastAPI dependency injection
         """Checks the status of the configured LLM gateway (Phase 5.1).
@@ -561,6 +571,7 @@ def register_routes(app, runtime):
                 "backend": runtime.settings.vector_store,
                 "document_count": len(runtime.vector_store.get_all_documents())
             },
+            "embedding": _embedding_status(),
             "simulation": {"enabled": runtime.settings.simulation_mode},
             "ingestion": {
                 "mode": runtime.settings.ingestion_mode

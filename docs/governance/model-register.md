@@ -19,7 +19,7 @@ Where each model ClaimsRAG uses comes from, under what licence, which exact vers
 | Version in the image | Commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` ([`Dockerfile` `EMBEDDING_MODEL_REVISION=1110a243fdf4706b3f48f1d95db1a4f5529b4d41`](../../Dockerfile)) |
 | Runs | In the application process, on the host CPU. Downloaded when the image is built, never at run time (`HF_HUB_OFFLINE=1`) |
 | Sees | Document text and questions. Nothing leaves the host |
-| If replaced | Every stored embedding is meaningless to a different model: the whole index must be rebuilt (below) |
+| If replaced | Every stored embedding is meaningless to a different model: every document must be embedded again (below). Each document records the model that embedded it, and the application refuses to start on documents recorded with another model |
 
 ### Reranker
 
@@ -81,10 +81,40 @@ A model name on the hub is not a version: the publisher can push new weights und
 ## Changing a model
 
 1. **Record it here first**: source, licence, version, and why.
-2. **Embedding model only: plan the rebuild.** Stored vectors belong to the old model, and `EMBEDDING_DIMENSIONS` must match the new one. Stand up a second deployment (or a maintenance window), upload every document again so it is embedded by the new model, and switch over when the counts match. There is no in-place re-embedding tool, and the index does not yet record which model wrote each vector, so do not mix two models in one index.
+2. **Embedding model only: re-embed in a maintenance window** (the next section).
 3. **Re-run the evaluations** against the candidate: the golden set (`eval/run_eval.py`), the adversarial set, and the workflow tests. Compare with the accepted baseline using the drift monitor ([drift-monitoring.md](../operations/drift-monitoring.md)).
 4. **Accept a new baseline** only with a written reason (`eval/drift_monitor.py ... --accept --note`). The baseline file is the record of which model the numbers belong to.
-5. **Roll out like any release**, and keep the previous image until the new one has run in production: rolling back a reranker or a language model is a redeploy; rolling back an embedding model needs the old index.
+5. **Roll out like any release**, and keep the previous image until the new one has run in production: rolling back a reranker or a language model is a redeploy; rolling back an embedding model means re-embedding again with the previous configuration, or restoring a backup taken before the change.
+
+## Changing the embedding model
+
+A question can only be compared with vectors its own model produced. With a different model the search still returns rows and a score; they are noise, and nothing fails. So since 2026-12-04:
+
+- **Every document records the model that embedded it**, as `name@revision` (the name alone when no revision is pinned), in `documents.embedding_model` ([`alembic/versions/0007_embedding_model.py` `ADD COLUMN IF NOT EXISTS embedding_model text`](../../alembic/versions/0007_embedding_model.py); SQLite adds the column on open). Run `alembic upgrade head` before starting a version that has it.
+- **The application refuses to start** outside development and test while the store holds documents recorded with a model other than the configured `EMBEDDING_MODEL` and `EMBEDDING_MODEL_REVISION` ([`backend/embedding_model_check.py` `class MixedEmbeddingModels`](../../backend/embedding_model_check.py)). In development and test it logs a warning and starts. A rolling update to a new model therefore stops at the first new replica, and the replicas already running keep answering from a corpus that still matches them.
+- **`GET /api/status`** reports the configured model and how many documents are `current`, `other_model` and `unrecorded`.
+- **Documents indexed before 2026-12-04 are unrecorded.** Nothing is known to be wrong with them, so they are searched as they are and the start is not refused; the count is logged at every start and shown in the status. Nothing guesses their model.
+
+To change the model, or its pinned revision:
+
+1. **Stop the application** (scale it to zero). The check runs when a replica starts. A replica that is already running with the previous configuration is not stopped by a re-embed, and would search the new vectors with the old model's questions.
+2. **Deploy the new configuration** with the new model available in the image's cache, without starting the application.
+3. **Report, then apply**, with the application's own configuration (the script is in the image):
+
+   ```bash
+   python scripts/reembed_documents.py            # counts; changes nothing
+   python scripts/reembed_documents.py --apply    # re-embeds documents recorded with another model
+   ```
+
+   It reads each document's stored chunk text, embeds it again and replaces the vectors, one document per transaction. The text, the chunks, the stored file, the dates a document is in force and its id are not touched, so a legal hold does not block it. It can be interrupted and run again. `--include-unrecorded` also re-embeds the documents with no model recorded. Each run that changes something is one `embedding_reembed` audit event (who, from which models, how many).
+4. **Start the application.** It starts only when no document of another model remains. Run it once per tenant: the script and the check work on `TENANT_ID`.
+5. On Postgres with `POSTGRES_VECTOR_SEARCH_MODE=hnsw`, every vector was rewritten, which leaves dead entries in the index: `REINDEX INDEX CONCURRENTLY ix_child_chunks_embedding_hnsw`, then `VACUUM (ANALYZE) child_chunks`, and run `scripts/measure_hnsw_recall.py` if the corpus is large.
+
+**When the vectors are already the configured model's** (the model was renamed, or a revision was pinned to the one already in use), record that instead of computing them again: [`scripts/reembed_documents.py` `--stamp-from`](../../scripts/reembed_documents.py) for documents recorded under another id, `--stamp-unrecorded` for the ones with none. A stamp is the operator's statement; nothing checks it, and it is audited with the operator's user name.
+
+**A model with another vector dimension is refused** before anything is written. That needs a new vector column (`EMBEDDING_DIMENSIONS`, a migration) and every document uploaded again, on a second deployment.
+
+Not measured: how long a re-embed takes on a real corpus (the tests use a stand-in model), and retrieval quality after one beyond "the stored vector is exactly what the new model makes of the chunk text". Re-run the evaluations (step 3 above) before accepting the new model.
 
 ## Retiring a model
 
@@ -106,4 +136,4 @@ When a model is withdrawn by its publisher, loses its licence terms, or is repla
 
 ## What keeps this true
 
-`tests/test_model_register.py` fails when the versions in this register differ from the ones the image is built with, when the pre-cache script and the application would load different versions, or when a default model in `config.py` has no entry here. `tests/test_governance_map.py` checks the pinned strings above against the files they cite. Neither test can check a licence: re-read the model cards when a version changes.
+`tests/test_embedding_model.py` proves the record, the refusal to start and the re-embed against SQLite and both Postgres vector modes. `tests/test_model_register.py` fails when the versions in this register differ from the ones the image is built with, when the pre-cache script and the application would load different versions, or when a default model in `config.py` has no entry here. `tests/test_governance_map.py` checks the pinned strings above against the files they cite. Neither test can check a licence: re-read the model cards when a version changes.

@@ -938,6 +938,6 @@ to the Phase-1 schema) → 4 (auth/audit — before real tenants) → 5 (serving
 ## Top risks
 
 1. **HNSW recall drift** vs brute-force SQLite — mitigated by Phase-0/6 parity harness + HNSW tuning (`m`, `ef_construction`).
-2. **Embedding model change** = full re-embed — pin the model and add a `model_id` column to version embeddings.
+2. **Embedding model change** = full re-embed — pin the model and add a `model_id` column to version embeddings. *Done 2026-12-04: the image pins the revision, `documents.embedding_model` records it per document, the application refuses to start on a corpus recorded with another model, and `scripts/reembed_documents.py` re-embeds in place (`docs/governance/model-register.md`).*
 3. **LLM latency variance** at production concurrency — streaming + queueing + revisiting the 120s timeout under load.
 4. **Regulatory/compliance scope** for insurance data — audit trail and retention designed in (Phases 4/6), not bolted on.

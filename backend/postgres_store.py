@@ -291,7 +291,7 @@ class PostgresVectorStore:
         transaction then fails, the just-staged blob is deleted since nothing
         references it.
         """
-        from backend.rag_engine import TextChunker, safe_filename
+        from backend.rag_engine import TextChunker, engine_model_id, safe_filename
         from backend.source_storage import discard_staged, stage_source
 
         filename = safe_filename(filename)
@@ -346,12 +346,12 @@ class PostgresVectorStore:
             row = conn.execute(
                 """
                 INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key,
-                                       document_version, effective_from, effective_to, superseded_by)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                       document_version, effective_from, effective_to, superseded_by, embedding_model)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (self.tenant_id, filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version,
-                 *currency),
+                 *currency, engine_model_id(embedding_engine)),
             ).fetchone()
             doc_id = row[0]
 
@@ -392,6 +392,103 @@ class PostgresVectorStore:
             discard_staged(self, replaced_storage_key, "replaced-version")
 
         return doc_id, len(parent_chunks)
+
+    def embedding_model_counts(self):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT embedding_model, count(*) FROM documents WHERE tenant_id = %s GROUP BY embedding_model",
+                (self.tenant_id,)).fetchall()
+        finally:
+            conn.close()
+        return {row[0]: row[1] for row in rows}
+
+    def documents_embedded_by_other_than(self, model_id, *, include_unrecorded=False):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id FROM documents
+                WHERE tenant_id = %s
+                  AND ((embedding_model IS NOT NULL AND embedding_model <> %s) OR (%s AND embedding_model IS NULL))
+                ORDER BY id
+                """,
+                (self.tenant_id, model_id, bool(include_unrecorded))).fetchall()
+        finally:
+            conn.close()
+        return [row[0] for row in rows]
+
+    def reembed_document(self, document_id, embedding_engine) -> bool:
+        from backend.rag_engine import engine_model_id
+
+        conn = self._connect()
+        try:
+            chunks = conn.execute(
+                """
+                SELECT c.id, c.content FROM child_chunks c
+                JOIN parent_chunks p ON c.parent_id = p.id
+                WHERE c.tenant_id = %s AND p.document_id = %s ORDER BY c.id
+                """,
+                (self.tenant_id, document_id)).fetchall()
+            exists = conn.execute("SELECT 1 FROM documents WHERE tenant_id = %s AND id = %s",
+                                  (self.tenant_id, document_id)).fetchone()
+            conn.commit()
+        finally:
+            conn.close()
+        if not exists:
+            return False
+        # Embedding runs with no connection open, as in add_document.
+        vectors = [np.asarray(vector, dtype=np.float32)
+                   for vector in (embedding_engine.embed_chunks([row[1] for row in chunks]) if chunks else [])]
+        if len(vectors) != len(chunks):
+            raise ValueError("the embedding engine returned a different number of vectors than chunks")
+        for vector in vectors:
+            if vector.shape[0] != self.embedding_dimensions:
+                raise ValueError(
+                    f"embedding dimension {vector.shape[0]} does not match configured {self.embedding_dimensions}: "
+                    "a model of another dimension needs a new vector column and every document re-indexed")
+        conn = self._connect()
+        try:
+            # The document may have been replaced or deleted while its text was being embedded:
+            # every row must still be there, or nothing is written.
+            unchanged = conn.execute(
+                "UPDATE documents SET embedding_model = %s WHERE tenant_id = %s AND id = %s",
+                (engine_model_id(embedding_engine), self.tenant_id, document_id)).rowcount == 1
+            for (chunk_id, content), vector in zip(chunks, vectors, strict=True):
+                if not unchanged:
+                    break
+                unchanged = conn.execute(
+                    "UPDATE child_chunks SET embedding = %s WHERE tenant_id = %s AND id = %s AND content = %s",
+                    (vector, self.tenant_id, chunk_id, content)).rowcount == 1
+            if unchanged:
+                unchanged = conn.execute(
+                    """
+                    SELECT count(*) FROM child_chunks c JOIN parent_chunks p ON c.parent_id = p.id
+                    WHERE c.tenant_id = %s AND p.document_id = %s
+                    """,
+                    (self.tenant_id, document_id)).fetchone()[0] == len(chunks)
+            if not unchanged:
+                conn.rollback()
+                return False
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return True
+
+    def stamp_embedding_model(self, model_id, *, recorded_as=None) -> int:
+        conn = self._connect()
+        try:
+            count = conn.execute(
+                "UPDATE documents SET embedding_model = %s "
+                "WHERE tenant_id = %s AND embedding_model IS NOT DISTINCT FROM %s",
+                (model_id, self.tenant_id, recorded_as)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        return count
 
     def delete_document(self, filename, claim_id=None) -> bool:
         """Removes the document in the given scope (claim_id, filename) within

@@ -59,6 +59,7 @@ claims-rag/
 │   ├── audit.py                ← append-only JsonlAuditSink + read_events() (Phase 4.3)
 │   ├── rate_limit.py           ← per-principal sliding-window request limiter (Phase 4.4)
 │   ├── pg_state.py             ← STATE_STORE=postgres: shared job store, rate limiter, hash-chained audit sink (2026-12-04)
+│   ├── embedding_model_check.py ← is the corpus embedded by the configured model? startup refusal + status report (2026-12-04)
 │   ├── tracing.py              ← OpenTelemetry tracing: per-app provider, allowlisted span attributes, driven by metrics.stage() (2026-12-04)
 │   ├── metrics.py              ← Prometheus metrics: per-app registry, request-scoped stage() timers, /metrics (2026-12-04)
 │   ├── llm_client.py           ← ChatClient seam: OpenAICompatibleClient + per-stage model routing (Phase 5.1); complete_stream() SSE token streaming (Phase 5.3)
@@ -72,6 +73,7 @@ claims-rag/
 ├── scripts/
 │   ├── setup_docling_ocr.sh    ← builds .venv-docling/ (Python 3.13, CPU torch+torchvision, then docling) (2026-10-31)
 │   ├── archive_audit_log.py    ← export / verify / prune old audit events; leaves a checkpoint (2026-12-04)
+│   ├── reembed_documents.py    ← brings stored vectors to the configured embedding model, in place (2026-12-04)
 │   ├── expire_documents.py     ← retention run: purges claims whose newest document is past the period (2026-12-04)
 │   ├── restore_drill.py        ← backup-and-restore drill for the Postgres state: dump, restore, compare (2026-12-04)
 │   ├── reconcile_storage.py    ← index against document storage after a restore; undelete on a versioned bucket (2026-12-04)
@@ -169,6 +171,15 @@ claims-rag/
 - A reload that changes the holds records a `legal_hold_change` audit event (`added`, `removed`, `hold_everything`; subject `system:legal-holds-file`), once per process.
 - `VectorStore.claim_document_summary()` returns `[{"claim_id", "documents", "newest_uploaded_at"}]` for the tenant's claims. `scripts/expire_documents.py`: `plan(...)` returns one decision per claim (`expire`, `keep`, `held`, `busy`, `status`, `status_unknown`, `undated`); `apply(...)` purges the `expire` ones through `purge_claim` and records `claim_purge` with `reason: "retention"`. Exit 0 finished, 1 a claim failed, 2 could not start (including a claims system that is unavailable when `--require-status` is given).
 - Full reference: `docs/governance/retention-schedule.md`.
+
+**Embedding model record (2026-12-04)**
+
+- `rag_engine.embedding_model_id(name, revision)` is `name@revision`, or the name alone. `EmbeddingEngine.model_id` returns it; `engine_model_id(engine)` reads it from any engine and returns None when the engine declares no string id (test doubles). `add_document` in both stores writes it to `documents.embedding_model` (Postgres: migration `0007`; SQLite: column added on open). None means "not recorded", never a guess.
+- `VectorStore.embedding_model_counts()` returns `{model_id_or_None: documents}` for the tenant. `documents_embedded_by_other_than(model_id, include_unrecorded=False)` returns document ids, oldest first. `reembed_document(document_id, engine)` replaces every child vector of one document and its recorded model in one transaction, embedding with no transaction open; it returns False when the document is gone or changed meanwhile and raises `ValueError` on a different dimension, before any write. `stamp_embedding_model(model_id, recorded_as=None)` changes the record only.
+- In SQLite the `UPDATE` on `documents` inside `reembed_document` is what moves `store_meta.vector_generation`, so other processes rebuild their cached matrix.
+- `backend/embedding_model_check.py`: `corpus_report(store, configured_id)` returns `{"configured_model", "documents": {"current", "other_model", "unrecorded"}, "other_models", "consistent"}`. `check_at_startup(settings, store)` runs in the application lifespan before the ingestion worker starts: it raises `MixedEmbeddingModels` outside development and test when `other_model` is not zero, warns there instead, and returns None without blocking when the store cannot be read. `/api/status` returns the report under `embedding`.
+- `scripts/reembed_documents.py`: `run(...)` returns `(exit code, report)`; a dry run unless `apply`; one `embedding_reembed` audit event per run that changes something.
+- Full reference: `docs/governance/model-register.md` ("Changing the embedding model").
 
 ## Shared state contract (2026-12-04)
 

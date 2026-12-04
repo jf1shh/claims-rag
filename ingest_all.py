@@ -18,7 +18,11 @@ def ingest_all():
     # 1. Initialize Engines
     print("Initializing engines...")
     vector_store = SQLiteVectorStore()
-    embedding_engine = EmbeddingEngine()
+    # The same model and pinned revision the application is configured with, so the model id
+    # recorded with each document matches what the application checks at startup.
+    embedding_engine = EmbeddingEngine(
+        os.environ.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
+        revision=os.environ.get("EMBEDDING_MODEL_REVISION") or None)
 
     # Clean up DB for fresh start
     print("Clearing existing records for a clean batch index...")
