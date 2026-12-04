@@ -906,6 +906,7 @@ def test_given_two_tenants_then_hnsw_mode_returns_what_exact_mode_returns():
             pg_store.close()
 
 
+@needs_postgres
 def test_claim_document_summary_counts_this_tenants_claims_and_leaves_out_global_documents(store, provisioned_db):
     """The retention run's input: one row per claim, with the newest upload date."""
     from backend.postgres_store import PostgresVectorStore
