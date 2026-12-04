@@ -159,11 +159,31 @@ class TextChunker:
         return chunks
 
 
+def _model_revision(explicit, env_name):
+    """The model version to load: the caller's, else the environment's, else unpinned (None).
+
+    The environment is read here as well as in config.py so that the scripts and the eval harness,
+    which build engines without Settings, load the same pinned version inside the image.
+    """
+    return explicit or os.environ.get(env_name, "").strip() or None
+
+
+def _revision_kwargs(revision):
+    # Passed only when pinned, so an unpinned load is exactly the call it always was.
+    return {"revision": revision} if revision else {}
+
+
+def _revision_note(revision):
+    return f" at revision {revision[:12]}" if revision else ""
+
+
 class EmbeddingEngine:
-    def __init__(self, model_name="all-MiniLM-L6-v2"):
+    def __init__(self, model_name="all-MiniLM-L6-v2", revision=None):
         from sentence_transformers import SentenceTransformer
-        print(f"Loading embedding model '{model_name}' (cached locally)...")
-        self.model = SentenceTransformer(model_name)
+        revision = _model_revision(revision, "EMBEDDING_MODEL_REVISION")
+        print(f"Loading embedding model '{model_name}'{_revision_note(revision)} (cached locally)...")
+        self.model = SentenceTransformer(model_name, **_revision_kwargs(revision))
+        self.model_name, self.revision = model_name, revision
         print("Model loaded successfully.")
 
     def embed_chunks(self, chunks):
@@ -209,11 +229,13 @@ def resolve_rerank_device(preference="auto"):
 
 
 class RerankingEngine:
-    def __init__(self, model_name="cross-encoder/ms-marco-MiniLM-L-6-v2", device="auto"):
+    def __init__(self, model_name="cross-encoder/ms-marco-MiniLM-L-6-v2", device="auto", revision=None):
         from sentence_transformers import CrossEncoder
         resolved = resolve_rerank_device(device)
-        print(f"Loading reranking model '{model_name}' on {resolved}...")
-        self.model = CrossEncoder(model_name, device=resolved)
+        revision = _model_revision(revision, "RERANKER_MODEL_REVISION")
+        print(f"Loading reranking model '{model_name}'{_revision_note(revision)} on {resolved}...")
+        self.model = CrossEncoder(model_name, device=resolved, **_revision_kwargs(revision))
+        self.model_name, self.revision = model_name, revision
         self.device = resolved
         print("Reranking model loaded successfully.")
 

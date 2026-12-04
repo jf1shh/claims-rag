@@ -282,6 +282,7 @@ def _build_reranker(settings: Settings):
 
     local = LocalReranker(
         model_name=settings.reranker_model,
+        model_revision=settings.reranker_model_revision,
         max_concurrency=settings.rerank_max_concurrency,
         device=settings.rerank_device,
         batching_enabled=settings.rerank_batching_enabled,

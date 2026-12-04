@@ -33,6 +33,16 @@ def _int(value: str | None, default: int, name: str) -> int:
     return result
 
 
+def _revision(value: str | None, name: str) -> str | None:
+    """A model hub revision: a commit hash, tag or branch name. Empty means not pinned."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if len(text) > 100 or not all(ch.isalnum() or ch in "._-/" for ch in text):
+        raise ValueError(f"{name} must be a commit hash, tag or branch name")
+    return text
+
+
 def _float(value: str | None, default: float, name: str) -> float:
     if value is None:
         return default
@@ -93,6 +103,11 @@ class Settings:
     # 0/negative is rejected.
     job_retention_days: int = 30
     embedding_model: str = "all-MiniLM-L6-v2"
+    # The exact published version of each local model to load (a model hub commit hash). Unset:
+    # whatever version is in the local cache. The production image sets both
+    # (docs/governance/model-register.md).
+    embedding_model_revision: str | None = None
+    reranker_model_revision: str | None = None
     embedding_dimensions: int = 384
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rerank_provider: str = "local"
@@ -311,6 +326,8 @@ class Settings:
             worker_poll_interval_seconds=_float(env.get("WORKER_POLL_INTERVAL_SECONDS"), 1.0, "WORKER_POLL_INTERVAL_SECONDS"),
             job_retention_days=_int(env.get("JOB_RETENTION_DAYS"), 30, "JOB_RETENTION_DAYS"),
             embedding_model=env.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
+            embedding_model_revision=_revision(env.get("EMBEDDING_MODEL_REVISION"), "EMBEDDING_MODEL_REVISION"),
+            reranker_model_revision=_revision(env.get("RERANKER_MODEL_REVISION"), "RERANKER_MODEL_REVISION"),
             embedding_dimensions=_int(env.get("EMBEDDING_DIMENSIONS"), 384, "EMBEDDING_DIMENSIONS"),
             reranker_model=env.get("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"),
             rerank_provider=env.get("RERANK_PROVIDER", "local").strip().lower(),

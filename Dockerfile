@@ -55,6 +55,11 @@ RUN pip uninstall -y pip
 
 # Pre-cache the embedding + cross-encoder reranker models (network required
 # here only -- never again at runtime).
+# The exact published version of each model, by model hub commit hash. The build downloads these
+# and the application loads these and nothing else (docs/governance/model-register.md records
+# their source and licence). Change a hash only together with the register and a new eval run.
+ENV EMBEDDING_MODEL_REVISION=1110a243fdf4706b3f48f1d95db1a4f5529b4d41 \
+    RERANKER_MODEL_REVISION=233902d25c440f23af6f7d6e94d2946bac0bee0a
 COPY scripts/precache_models.py scripts/precache_models.py
 RUN python scripts/precache_models.py
 

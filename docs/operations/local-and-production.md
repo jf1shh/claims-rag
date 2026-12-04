@@ -321,6 +321,7 @@ FastAPI 0.165 and later ship their own OpenTelemetry integration. The app switch
 - [incident-runbook.md](incident-runbook.md): severities, evidence to preserve first, and a section per alert.
 - [audit-retention.md](audit-retention.md): archiving and expiring old audit events without breaking the chain.
 - [retention-schedule.md](../governance/retention-schedule.md): what is kept where, the retention run for claim documents, and legal holds.
+- [model-register.md](../governance/model-register.md): each model's source, licence and pinned version (`EMBEDDING_MODEL_REVISION`, `RERANKER_MODEL_REVISION`), and how to replace or retire one.
 
 ## Runtime data
 
