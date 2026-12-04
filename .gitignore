@@ -83,3 +83,7 @@ uv.lock
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# One-command eval settings (holds the judge API key)
+.eval.env
+eval/app-eval.log

@@ -10,13 +10,18 @@
 
 ## Verification
 
-Run focused tests first, then:
+Run focused tests first, then the same steps as CI's `pytest-linux` job in one command:
 
 ```bash
-.venv/bin/python -m pytest -q
-.venv/bin/python eval/parity_runner.py
-.venv/bin/python scripts/run_foundation_gates.py --mode gate
+./run check                 # ruff, foundation gates, tests, parity (model downloads off, like CI)
+./run check --quick         # ruff and tests, stop at the first failure
+./run check --postgres      # also CI's postgres job, in a throwaway pgvector container (Docker)
 ```
+
+From any shell: `./run` is a file, not shell syntax, so fish works as well as bash. On Windows use
+`.\run.ps1 check` (PowerShell) or `run.bat check` (cmd). The logic is in `scripts/tasks.py`
+(`./run --help`). `tests/test_ingestion_load.py`'s throughput floor is a known flake on a busy machine
+(`tests/known_flakes.json`).
 
 Report the commands actually run and their output; do not claim CI is green based on local intent.
 

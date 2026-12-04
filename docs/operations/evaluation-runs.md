@@ -10,6 +10,26 @@ Everything here runs on your machine against the **synthetic** corpus. Nothing i
 - **An average came with no error bar.** Two runs of the same, unchanged system on 2026-10-25 scored 0.846 and 0.779 on correctness. Without an interval, a reader cannot tell whether a later 0.80 is a regression.
 - **Answers and scores were made in one pass**, so the same answers could never be judged twice, and a larger judge would have had to fit in memory next to the generator.
 
+## One command
+
+```bash
+./run eval                                      # Windows: .\run.ps1 eval  or  run.bat eval
+./run eval --compare eval/results-BEFORE.json   # then is the change real?
+./run eval --judge-only eval/answers-DATE.json  # judge an existing answers file again
+```
+
+It checks that Lemonade has a model loaded, that the judge is configured, and that the app answers
+on port 8000 (it starts the app for stage 1 and stops it afterwards if it was not running). Then it
+runs both stages below with `--require-separate-judge`, writes `eval/answers-DATE.json` and
+`eval/results-DATE.json` (never overwriting an earlier run), prints the scores with their intervals,
+and exits 1 when a metric got no score at all, which is what a wrong key or URL looks like.
+
+Judge settings go in `.eval.env` at the repository root (copy `.eval.env.example`; the file is
+gitignored because it holds the key). Plain `KEY=VALUE` lines, so the same file works from fish,
+bash and PowerShell; a value already set in the environment wins. With `EVAL_JUDGE_BASE_URL` set,
+the run needs no attention. Without it the judge is the local server, and the command pauses
+between the stages for you to load the judge model, then refuses if the generator is still loaded.
+
 ## The two stages
 
 ```bash

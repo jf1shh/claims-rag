@@ -1719,3 +1719,15 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **Removing the cache invalidation did not fail a test, and that was correct.** As a check, `_invalidate_vector_cache()` was removed from SQLite's `reembed_document`; the tests still passed. The `UPDATE` on `documents` in the same transaction fires the trigger that moves `store_meta.vector_generation`, and every search re-checks it. That trigger is therefore what keeps another process's cached matrix from going stale, so the code comments it and `test_given_another_process_with_a_cached_matrix_then_it_searches_the_new_vectors` holds it.
 - **A string replace with an empty search string.** One edit sliced the old method out of the file between two markers found in the wrong order, got an empty string, and `str.replace("", new)` inserted the new method between every character of `rag_engine.py` (7 MB of output). Restored from the work-in-progress commit made minutes earlier. Edits by slice now assert the slice length first.
 - **Decided, not built**: no query-time filter on the model id (a model change is a maintenance window, and a filter would hide documents silently instead of refusing loudly); no switch to start on a mixed corpus (the stamp options cover the case where the vectors really are the same model's, and are audited); no readiness check (it would take running replicas out of rotation on a false positive, and the count is one query on `/api/status`).
+
+## 2026-12-04 — One command for checks, the eval and releases
+
+- `scripts/tasks.py` with `check`, `eval` and `release`; wrappers `run`, `run.ps1`, `run.bat`; `.eval.env.example`; `docs/releases/`; `tests/test_tasks.py`. Docs: `CONTRIBUTING.md`, `evaluation-runs.md`, `release-checklist.md`, `CLAUDE.md`.
+- Why: the maintainer's shell is fish, so pasted bash (heredocs, `export`) failed; a cloud session crashed part-way through publishing v2.1.0 (it was published, at `cad787b`); release notes lived only in the project's shared folder, which is not on the maintainer's machine.
+
+### Debugging History
+
+- **A judge that cannot be reached still produces a results file.** Against a stub with no judge, `run_eval.py` exited 0 with every average `null`. The runner now reads `metric_samples` and exits 1 when a metric has no score at all; partial failures are listed.
+- **The settings file is the shell-agnostic part.** `export` differs between fish, bash and PowerShell, so judge settings are `KEY=VALUE` lines read by Python, never sourced by a shell; the environment wins over the file.
+- `download.pytorch.org` is still blocked here (proxy 403); the venv was built from `requirements-dev.txt` without `torch` and `sentence-transformers`, as recorded before.
+

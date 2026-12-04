@@ -82,6 +82,12 @@ all dev sessions since 2026-08-29) -- use `.venv/bin/`, not `.venv\Scripts\`.
 .venv/bin/python scripts/run_foundation_gates.py --mode gate
 ```
 
+One-command tasks (`scripts/tasks.py`, via `./run`, `run.ps1` or `run.bat`; any shell, including fish):
+`./run check` (what CI's pytest job runs; `--postgres` adds the postgres job), `./run eval` (golden eval
+with a separate judge, settings in the gitignored `.eval.env`), `./run release vX.Y.Z` (notes from
+`docs/releases/vX.Y.Z.md`; the maintainer runs it, cloud sessions get 403). Put a release's notes in
+`docs/releases/` in its last PR.
+
 Or in Docker: `docker compose up --build` (see `docs/operations/local-and-production.md`).
 
 ## Portfolio wording update — 2026-10-12

@@ -2,6 +2,16 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: One command for checks, the eval and releases
+
+The steps the maintainer typed by hand are now one command each, from any shell (fish, bash, PowerShell, cmd): `./run` on Linux, `run.ps1` / `run.bat` on Windows, all calling `scripts/tasks.py` (standard library only).
+
+- **`./run check`**: ruff, foundation gates, the test suite and the parity self-check, with model downloads off as in CI, and a pass/fail table at the end. `--quick` is ruff and tests to the first failure; `--postgres` adds CI's postgres job (suite, parity against SQLite, the three HNSW recall runs) in a throwaway pgvector container on port 55432; `--empty-model-cache` points `HF_HOME` at an empty folder.
+- **`./run eval`**: preflight (a model loaded in Lemonade, the judge configured, the app up, started and stopped for stage 1 if it was not), then both stages with `--require-separate-judge`, never overwriting an earlier answers or results file. Judge settings come from the gitignored `.eval.env` (template `.eval.env.example`). Exits 1 when a metric got no score at all. `--compare FILE` runs `compare_runs.py`; `--judge-only ANSWERS` re-judges.
+- **`./run release vX.Y.Z`**: releases the exact commit at `origin/main` after checking that neither the tag nor the release exists and that every CI check run on it is green; notes from `docs/releases/vX.Y.Z.md` (v2.0.0 and v2.1.0 copied there from the published releases). `--dry-run` publishes nothing.
+- **Checked**: `tests/test_tasks.py`. `./run release` against GitHub (refused v2.1.0, dry run for v2.2.0 found 4 green check runs on `cad787b`); `./run check` in the sandbox (all green but the known `test_ingestion_load.py` throughput flake, which fails on `main` here too); `./run eval` against stub Lemonade, app and judge (start and stop of the app, both stages, dead-judge exit 1).
+- **Not run here**: `--postgres` (no Docker daemon in the sandbox), the PowerShell and cmd wrappers (no Windows), and a real eval.
+
 ## 2026-12-04: Each document records the model that embedded it
 
 Last of the small enterprise-readiness items (migration-plan risk 2). Nothing recorded which model had embedded a document. Changing `EMBEDDING_MODEL` or its pinned revision left the old vectors in place, searched with the new model's questions, and nothing failed: the dimensions agree and the search returns rows with scores.
