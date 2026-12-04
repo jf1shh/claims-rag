@@ -54,7 +54,7 @@ Record for your deployment: the model's name and publisher, its licence, the exa
 | | |
 |---|---|
 | Role | Scores golden-set answers. Not in the serving path |
-| Model | A local model through the same kind of endpoint ([ragas_lm_studio.py](../../eval/ragas_lm_studio.py)). **Yours to record** for each evaluation run, with the results file |
+| Model | A local model through the same kind of endpoint ([ragas_lm_studio.py](../../eval/ragas_lm_studio.py)), named by `EVAL_JUDGE_MODEL` ([evaluation-runs.md](../operations/evaluation-runs.md)). Each results file records the judge and the generator and whether they were the same model. Every run up to 2026-10-25 used the generator as its own judge. Its licence and exact file are **yours to record** |
 
 ### OCR fallback (optional)
 

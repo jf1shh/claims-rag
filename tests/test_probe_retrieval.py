@@ -68,3 +68,58 @@ def test_facts_match_whole_numbers_only():
     assert not _fact_in("5", "within 0.5 days")
     assert _fact_in("0.60", "pays 0.60 per mile")
     assert _fact_in("5000", "capped at 5000.")
+
+
+def test_superseded_editions_say_so_in_their_own_text_and_name_a_real_replacement():
+    import os
+
+    from eval.golden_hard_queries import HARD_GOLDEN_QUERIES, SUPERSEDED_EDITIONS
+    from scripts.probe_retrieval import _expected
+
+    hard_dir = os.path.join(os.path.dirname(__file__), "..", "eval", "hard_corpus")
+    avoided = {name for row in HARD_GOLDEN_QUERIES for name in row.get("avoid", [])}
+    sources = {name for row in HARD_GOLDEN_QUERIES for name in _expected(row)}
+    assert len(SUPERSEDED_EDITIONS) == 3
+    for filename, currency in SUPERSEDED_EDITIONS.items():
+        with open(os.path.join(hard_dir, filename), encoding="utf-8") as handle:
+            text = handle.read()
+        assert f"Superseded effective {currency['effective_to']}" in text
+        assert filename in avoided, f"{filename} is not a near-miss of any hard row"
+        assert currency["superseded_by"] in sources
+        assert filename not in sources  # no hard row expects a superseded edition as its answer
+
+
+def test_given_the_superseded_editions_are_retired_then_no_hard_row_retrieves_one(tmp_path):
+    import os
+
+    from backend.rag_engine import SQLiteVectorStore
+    from eval.golden_hard_queries import HARD_GOLDEN_QUERIES, SUPERSEDED_EDITIONS
+    from scripts.probe_retrieval import add_extra_docs, avoided_in_results, probe, retire_superseded
+    from scripts.seed_retrieval_load_corpus import _FakeEmbedder
+
+    hard_dir = os.path.join(os.path.dirname(__file__), "..", "eval", "hard_corpus")
+    store = SQLiteVectorStore(db_path=str(tmp_path / "probe.db"), storage_dir=str(tmp_path / "docs"))
+    embedder = _FakeEmbedder()
+    add_extra_docs(hard_dir, store, embedder)
+    # Stand-ins for the editions in force, which live in the original corpus (not in git).
+    rows = [row for row in HARD_GOLDEN_QUERIES if set(row.get("avoid", [])) & set(SUPERSEDED_EDITIONS)]
+    for row in rows:
+        for name in ([row["source"]] if isinstance(row["source"], str) else row["source"]):
+            if store.get_document_metadata(name, None) is None:
+                store.add_document(name, name.rsplit(".", 1)[-1], 10, row["reference"], embedder)
+
+    def retired_seen(results):
+        return sum(1 for r in results if any(r["avoid_ranks"].get(name) is not None for name in SUPERSEDED_EDITIONS))
+
+    before = probe(store, embedder, None, 15, 15, rows)
+    assert len(rows) == 5 and retired_seen(before) == 5  # keyword search finds every superseded edition
+
+    assert retire_superseded(store) == sorted(SUPERSEDED_EDITIONS)
+    after = probe(store, embedder, None, 15, 15, rows)
+
+    assert retired_seen(after) == 0 and avoided_in_results(after) == 0
+    assert all(r["distractor_outranks"] is False for r in after)
+    listed = {d["filename"]: d for d in store.get_all_documents()}
+    assert listed["SOP_Vehicle_Storage_Fees_2025.txt"]["currency"] == "retired"
+    assert listed["SOP_Vehicle_Storage_Fees_2025.txt"]["superseded_by"] == "SOP_Vehicle_Storage_Fees.txt"
+

@@ -17,6 +17,11 @@ distractor documents in eval/hard_corpus/ and reported as its own group; skip
 it with --no-hard. Hard rows may list `avoid` sources (near-miss documents);
 `distractor_outranks` counts rows where one ranks above every expected source.
 
+--retire-superseded then gives the three superseded 2025 editions the end date
+their own text states (document currency) and probes the hard group a third
+time: `retired_edition_retrieved` counts rows where a retired edition still
+came back at any rank, and must be 0.
+
 Reads the source store and stored_documents/ only; never writes to them.
 """
 
@@ -32,7 +37,7 @@ import time
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from backend.rag_engine import DocumentParser, EmbeddingEngine, RerankingEngine, SQLiteVectorStore  # noqa: E402
-from eval.golden_hard_queries import HARD_GOLDEN_QUERIES  # noqa: E402
+from eval.golden_hard_queries import HARD_GOLDEN_QUERIES, SUPERSEDED_EDITIONS  # noqa: E402
 from eval.golden_queries import GOLDEN_QUERIES  # noqa: E402
 
 HIT_AT = 4  # the router synthesizes from the top 4 matches
@@ -96,6 +101,20 @@ def add_extra_docs(extra_dir, target, embedder):
         target.add_document(name, "txt", os.path.getsize(path), _read_text(path, "txt"), embedder,
                             claim_id=None, file_path=path)
     return len(names)
+
+
+def retire_superseded(store, editions=SUPERSEDED_EDITIONS):
+    """Gives each superseded edition the end date its own text states. Returns the filenames retired."""
+    retired = []
+    for filename, currency in sorted(editions.items()):
+        if store.set_document_currency(filename, None, **currency) is not None:
+            retired.append(filename)
+    return retired
+
+
+def avoided_in_results(rows):
+    """Rows where a near-miss document was retrieved at all, at any rank."""
+    return sum(1 for row in rows if any(rank is not None for rank in row.get("avoid_ranks", {}).values()))
 
 
 def probe(store, embedder, reranker, candidate_pool, top_k, queries=GOLDEN_QUERIES):
@@ -176,6 +195,8 @@ def main(argv=None):
                     help="distractor and hard-group documents (.txt)")
     ap.add_argument("--no-rerank", action="store_true", help="skip the cross-encoder (hybrid retrieval only)")
     ap.add_argument("--no-hard", action="store_true", help="skip the hard group")
+    ap.add_argument("--retire-superseded", action="store_true",
+                    help="after the hard group, retire the superseded 2025 editions (document currency) and probe it again")
     ap.add_argument("--out", help="write per-query ranks and the summary as JSON")
     args = ap.parse_args(argv)
 
@@ -187,12 +208,20 @@ def main(argv=None):
         n = rebuild(args.source_db, args.stored_dir, store, embedder)
         t1 = time.monotonic()
         rows = probe(store, embedder, reranker, args.candidate_pool, args.top_k)
-        hard_rows = hard_summary = None
+        hard_rows = hard_summary = retired_rows = retired_summary = None
         if not args.no_hard:
             extra = add_extra_docs(args.hard_dir, store, embedder)
             hard_rows = probe(store, embedder, reranker, args.candidate_pool, args.top_k, HARD_GOLDEN_QUERIES)
             hard_summary = summarize(hard_rows, args.top_k)
-            hard_summary.update(extra_documents=extra)
+            hard_summary.update(extra_documents=extra, near_miss_retrieved=avoided_in_results(hard_rows))
+            if args.retire_superseded:
+                retired = retire_superseded(store)
+                retired_rows = probe(store, embedder, reranker, args.candidate_pool, args.top_k, HARD_GOLDEN_QUERIES)
+                retired_summary = summarize(retired_rows, args.top_k)
+                retired_summary.update(retired=retired, near_miss_retrieved=avoided_in_results(retired_rows),
+                                       retired_edition_retrieved=sum(
+                                           1 for row in retired_rows
+                                           if any(row.get("avoid_ranks", {}).get(name) is not None for name in retired)))
     summary = summarize(rows, args.top_k)
     summary.update(documents=n, ingest_s=round(t1 - t0, 1), embedding_model=args.embedding_model)
     _print_rows(rows)
@@ -203,6 +232,11 @@ def main(argv=None):
         _print_rows(hard_rows)
         print(json.dumps({"hard": hard_summary}))
         out.update(hard_summary=hard_summary, hard_rows=hard_rows)
+    if retired_rows is not None:
+        print("--- hard group, superseded editions retired ---")
+        _print_rows(retired_rows)
+        print(json.dumps({"hard_retired": retired_summary}))
+        out.update(hard_retired_summary=retired_summary, hard_retired_rows=retired_rows)
     if args.out:
         with open(args.out, "w") as f:
             json.dump(out, f, indent=1)

@@ -35,7 +35,10 @@ claims-rag/
 ├── eval/
 │   ├── golden_queries.py       ← 19 domain-grounded queries + verified reference answers
 │   ├── ragas_lm_studio.py      ← Wires Ragas to LM Studio as a local judge
-│   ├── run_eval.py             ← Runs the full suite, writes eval/results.json
+│   ├── run_eval.py             ← Golden run in two stages (answers, judge); writes eval/results.json
+│   ├── judge_config.py         ← Which model judges (EVAL_JUDGE_*), kept apart from the generator
+│   ├── eval_stats.py           ← Bootstrap intervals and paired differences (stdlib)
+│   ├── compare_runs.py         ← Is the difference between two runs more than noise?
 │   └── plot_results.py         ← Regenerates assets/eval_results.png from results.json
 ├── backend/
 │   ├── app.py                  ← FastAPI REST API + per-claim endpoints
@@ -136,6 +139,16 @@ claims-rag/
 - The Dockerfile sets both variables before `scripts/precache_models.py` runs, so the build downloads those commits and the offline application can load nothing else.
 - A completed chat's audit event carries `embedding_model`, `reranker_model`, `embedding_model_revision` and `reranker_model_revision` when pinned, and `llm_model` when `SYNTHESIS_MODEL` or `LLM_MODEL` is set. Configuration only: no model server is asked.
 - Register and procedures: `docs/governance/model-register.md`, kept in step with the image by `tests/test_model_register.py`.
+
+## Evaluation run contract (2026-12-04)
+
+- `eval/run_eval.py --stage answers|judge|all`. The answers file is `{"kind": "claimsrag-eval-answers", "created_utc", "generator_model", "top_k", "rows": [...]}`; each row holds the question, reference, `source` and `avoid` lists, both modes' filenames and passages, the answer, `answer_contexts` (sources plus the claim dossier) and `chat_error`.
+- The results file keeps `{"summary", "results"}` and every earlier key. `summary.model` is the generator. Added: `generator_model`, `judge_model`, `judge_host`, `judge_local`, `judge_is_generator`, `judge_repeats`, `<metric>_ci95`, `judge_spread` (with repeats), `groups`, `source_in_top_rate`, `avoid_ranked_first`, `answers_created_utc`, `judged_utc`. Rows gain `group`, and with repeats `<metric>_runs` and `<metric>_spread`.
+- `eval/judge_config.resolve_judge(environ, generator_model=, generator_base_url=, require_separate=)` reads `EVAL_JUDGE_MODEL`, `EVAL_JUDGE_BASE_URL`, `EVAL_JUDGE_API_KEY`, `EVAL_JUDGE_REPEATS` and `EVAL_JUDGE_ALLOW_REMOTE` and raises `JudgeConfigError`. A judge that is not on loopback needs `EVAL_JUDGE_ALLOW_REMOTE=synthetic-corpus-only`; a key is never written or printed.
+- A failed judging is `None` everywhere and is left out of every mean, interval and pairing.
+- `eval/compare_runs.py OLD NEW`: exit 0 nothing lower, 1 a metric's whole 95% interval is below zero, 2 not comparable.
+- `eval/drift_monitor.py` treats a different `judge_model` as a model change (a file without one judged with `model`).
+- Guide: `docs/operations/evaluation-runs.md`.
 
 ## Document currency contract (2026-12-04)
 

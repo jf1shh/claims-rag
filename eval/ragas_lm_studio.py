@@ -42,8 +42,11 @@ from openai import AsyncOpenAI  # noqa: E402
 from ragas.llms.base import InstructorLLM, InstructorModelArgs  # noqa: E402
 
 
-def get_lm_studio_judge(model: str, base_url: str = "http://127.0.0.1:13305/v1", max_tokens: int = 4096) -> InstructorLLM:
-    """Returns a Ragas-compatible LLM wrapper pointed at a local Lemonade server.
+def get_lm_studio_judge(model: str, base_url: str = "http://127.0.0.1:13305/v1", max_tokens: int = 4096,
+                        api_key: str = "not-needed") -> InstructorLLM:
+    """Returns a Ragas-compatible LLM wrapper pointed at a local Lemonade server, or at any
+    other OpenAI-compatible endpoint that accepts `response_format: json_schema` (`base_url`,
+    `api_key`; chosen in eval/judge_config.py).
 
     max_tokens defaults to 4096, well above InstructorModelArgs's default 1024 --
     the Faithfulness metric's statement-extraction step needs to enumerate every
@@ -51,7 +54,7 @@ def get_lm_studio_judge(model: str, base_url: str = "http://127.0.0.1:13305/v1",
     on claim-scoped queries with several retrieved chunks (observed empirically: 5/19
     queries silently returned no faithfulness score in the first eval run).
     """
-    async_client = AsyncOpenAI(api_key="not-needed", base_url=base_url)
+    async_client = AsyncOpenAI(api_key=api_key or "not-needed", base_url=base_url)
     instructor_client = instructor.from_openai(async_client, mode=instructor.Mode.JSON_SCHEMA)
     return InstructorLLM(
         client=instructor_client,

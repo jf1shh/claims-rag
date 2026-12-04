@@ -29,6 +29,7 @@
 | Run unit tests | `tests/` | `README.md` |
 | Change the Postgres vector leg or HNSW mode | `backend/postgres_store.py` (`_vector_leg_exact`, `_vector_leg_hnsw`) | `docs/operations/local-and-production.md` (Vector search at scale), `scripts/measure_hnsw_recall.py`, `eval/hnsw-recall-2026-12-04.json`, `tests/test_postgres_store.py` |
 | Run retrieval parity | `eval/parity_runner.py` | `docs/enterprise-migration.md` |
+| Run the golden evaluation, choose its judge, or compare two runs | `eval/run_eval.py`, `eval/judge_config.py`, `eval/eval_stats.py`, `eval/compare_runs.py` | `docs/operations/evaluation-runs.md`, `tests/test_eval_rigor.py` (no model needed) |
 | Check an eval run for drift, or accept a new baseline | `eval/drift_monitor.py`, `eval/drift_baselines.json` | `docs/operations/drift-monitoring.md` |
 | Run foundation gates | `scripts/run_foundation_gates.py` | `stages/verify/CONTEXT.md` |
 | Check tests + gate, eval numbers, domain coverage, status (one screen each) | `.venv/bin/python scripts/crag.py check\|evals\|coverage\|status` | `docs/roadmap-focus.md` |

@@ -18,6 +18,16 @@
 # `kind`: "near-miss" (distractor competes), "multi-source" (two documents are
 # needed), "paraphrase" (hand-reworded query against an original document).
 
+# The three superseded editions in eval/hard_corpus/ and what replaced them, as each file's own
+# "Status:" line states. `scripts/probe_retrieval.py --retire-superseded` gives them these dates
+# (docs/governance/document-currency.md) and probes the group again: a retired edition is left out
+# of retrieval, so it can no longer outrank, or sit beside, the edition in force.
+SUPERSEDED_EDITIONS = {
+    "SOP_Vehicle_Storage_Fees_2025.txt": {"effective_to": "2026-01-01", "superseded_by": "SOP_Vehicle_Storage_Fees.txt"},
+    "SOP_Auto_Repair_Labor_Rates_2025.txt": {"effective_to": "2026-01-01", "superseded_by": "SOP_Auto_Repair_Labor_Rates.pdf"},
+    "SOP_Total_Loss_Valuation_2025.txt": {"effective_to": "2026-01-01", "superseded_by": "SOP_Total_Loss_Valuation.pdf"},
+}
+
 HARD_GOLDEN_QUERIES = [
     {
         "id": "hard-storage-current-rate",

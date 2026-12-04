@@ -49,7 +49,8 @@ A regression fails the run. A warning and a note are reported but don't change t
   `docs/current-state.md`), so only the averages can fail a run.
 - **Model changes make runs not comparable.** A different generation model (`summary.model`), judge
   (`judge_model`, or the judge being switched on or off) or embedding model gives `not_comparable`
-  (exit 2) instead of a drift verdict. Pass `--allow-model-change` to compare anyway; the change is then
+  (exit 2) instead of a drift verdict. Golden runs record the judge separately since 2026-12-04
+  ([evaluation-runs.md](evaluation-runs.md)); an older golden file names one model, which was both. Pass `--allow-model-change` to compare anyway; the change is then
   a warning.
 
 Tolerances can be overridden per run with `--retrieval-tol`, `--judge-tol` and `--probe-tol`. They were

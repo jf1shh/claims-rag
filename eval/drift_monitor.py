@@ -74,6 +74,18 @@ def _compare_golden(baseline: dict, current: dict, tol: dict, allow_model_change
             report["status"] = "not_comparable"
             return report
 
+    # A results file from before 2026-12-04 names one model: it generated and judged. Since
+    # then the judge is recorded separately, and a different judge means different numbers.
+    b_judge, c_judge = b_summary.get("judge_model") or b_model, c_summary.get("judge_model") or c_model
+    if b_judge != c_judge:
+        finding = _finding("model_change", "judge_model", None, b_judge, c_judge)
+        if allow_model_change:
+            report["warnings"].append(finding)
+        else:
+            report["comparable"] = False
+            report["status"] = "not_comparable"
+            return report
+
     for metric, rule_tol in (("hybrid_precision_avg", tol["retrieval_tol"]), ("hybrid_recall_avg", tol["retrieval_tol"]),
                               ("faithfulness_avg", tol["judge_tol"]), ("correctness_avg", tol["judge_tol"])):
         tracked = _track_aggregate(report, metric, b_summary.get(metric), c_summary.get(metric))
