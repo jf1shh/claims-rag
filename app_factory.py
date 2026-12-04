@@ -90,6 +90,7 @@ class AppDependencies:
     authenticator: Any | None = None
     claim_access_policy: Any | None = None
     claims_source: Any | None = None
+    legal_holds: Any | None = None
     audit_sink: Any | None = None
     rate_limiter: Any | None = None
     llm_client: Any | None = None
@@ -338,7 +339,24 @@ def build_dependencies(settings: Settings) -> AppDependencies:
 
     claims_source = build_claims_source(settings)
     claim_access_policy = _build_claim_access_policy(settings, claims_source)
+    # Built here so that every holder of the store (API, ingestion worker, scripts) is refused
+    # when it tries to delete or replace a document under legal hold.
+    from backend.legal_hold import LegalHolds, guard_store
+
+    legal_holds = LegalHolds(settings.legal_holds_file)
+    guard_store(vector_store, legal_holds)
     audit_sink = _build_audit_sink(settings, state_pool)
+
+    def _record_hold_change(added: list[str], removed: list[str], everything: bool) -> None:
+        import uuid
+
+        audit_sink.record({
+            "event": "legal_hold_change", "request_id": f"sys_{uuid.uuid4().hex}", "tenant_id": settings.tenant_id,
+            "subject": "system:legal-holds-file", "outcome": "reloaded", "hold_everything": everything,
+            "added": added[:50], "added_count": len(added), "removed": removed[:50], "removed_count": len(removed),
+        })
+
+    legal_holds.on_change = _record_hold_change
     rate_limiter = _build_rate_limiter(settings, state_pool)
     llm_client = _build_llm_client(settings)
     reranker = _build_reranker(settings)
@@ -351,6 +369,7 @@ def build_dependencies(settings: Settings) -> AppDependencies:
         authenticator=authenticator,
         claim_access_policy=claim_access_policy,
         claims_source=claims_source,
+        legal_holds=legal_holds,
         audit_sink=audit_sink,
         rate_limiter=rate_limiter,
         llm_client=llm_client,
@@ -389,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         embedding_engine=None, embedding_lock=Lock(),
         agentic_router=AgenticRAGRouter(claims_source=dependencies.claims_source),
         claims_source=dependencies.claims_source,
+        legal_holds=dependencies.legal_holds,
         _authenticator=dependencies.authenticator, _claim_access_policy=dependencies.claim_access_policy,
         _audit_sink=dependencies.audit_sink, _rate_limiter=dependencies.rate_limiter,
         _llm_client=dependencies.llm_client, _reranker=dependencies.reranker,

@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Compliance pack, part 2b: legal holds and document retention
+
+Enterprise-readiness item 5, second part (second half). Nothing could stop a document from being deleted once someone with the permission asked, and nothing removed documents when a retention period ended. Governance gap 5 (a retention schedule, NAIC map 3.6) had no mechanism behind it.
+
+- **Legal holds** (`backend/legal_hold.py`, `LEGAL_HOLDS_FILE`): a JSON file names claims that must be preserved; `hold_everything` freezes the tenant. For a held claim the API answers 409 to a delete, a purge and a same-name re-upload, and the document store itself refuses (`guard_store`), which covers the ingestion worker executing a delete queued before the hold, `scripts/purge_claim.py` (exit 3) and the retention run. New documents can still be added to a held claim.
+- **Fails towards preserving**: an unreadable file stops startup; an unreadable or missing replacement keeps the last good copy in force. A change picked up while running is a `legal_hold_change` audit event.
+- **`scripts/expire_documents.py`**: purges the documents of claims whose newest upload is older than `--older-than-days`. A dry run unless `--apply`. Skips held and busy claims; `--require-status closed` asks the claims system and stops the whole run if it is unavailable. Each expiry is a `claim_purge` audit event with `reason: "retention"`. Global documents are never expired.
+- **Under `hold_everything`** the audit prune and `collect_source_garbage.py --apply` refuse too.
+- **Schedule**: `docs/governance/retention-schedule.md` lists every kind of record, where it lives, what removes it and what a hold does to it, with the periods left for the insurer. The NAIC map's 3.6 cites the new controls and stays Partial: periods and scheduling are the insurer's.
+- **Tests**: `tests/test_legal_hold.py` (40), `tests/test_expire_documents.py` (17), one each in `tests/test_postgres_store.py` and `tests/test_audit_archive.py`. The Compose stack mounts a holds file and its end-to-end test gained seven hold checks (60 in all; the kind run does not set `HELD_CLAIM_ID` and skips them).
+- **Run locally against Postgres and the S3 emulator**: an aged claim was expired by the command (document row, stored object and job rows gone, `claim_purge` with `reason: "retention"` in the chain), `--require-status closed` left a claim the claims system reports as under review, and the held claim was reported `held` and kept.
+- **Not proven**: the retention run on a production-size corpus. **Known limits**: a hold governs this application only (not direct bucket or database access, lifecycle rules or backup expiry); the application cannot know who edited the holds file; upload dates are server-local text, so the cutoff is accurate to a day; there is no automatic schedule.
+- Next: the two open governance gaps (document currency; model provenance register and retirement procedure), then eval rigor.
+
 ## 2026-12-04: Compliance pack, part 2a: audit log archive and expiry
 
 Enterprise-readiness item 5, second part (first half). The audit log could only grow: the append-only trigger blocked every delete, and the documented way out was to drop the trigger by hand, after which the hash chain no longer verified.
@@ -12,7 +26,6 @@ Enterprise-readiness item 5, second part (first half). The audit log could only 
 - **Guide**: `docs/operations/audit-retention.md`. **Tests**: `tests/test_audit_archive.py` (24, all need Postgres; two run as non-superuser roles), four additions to `tests/test_restore_drill.py`.
 - **Run `alembic upgrade head`** before starting this version: the audit sink reads `audit_checkpoints`.
 - **Not proven**: write-once storage for the archive files, and volumes beyond test size (the export streams with a server-side cursor; the prune is one `DELETE`).
-- Next: legal holds and document retention with a retention schedule, then the two open governance gaps, then eval rigor.
 
 ## 2026-12-04: Compliance pack, part 1: backup and restore, alerts, incident runbook
 

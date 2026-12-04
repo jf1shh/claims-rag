@@ -31,14 +31,20 @@ def validate_claim_id(claim_id: str) -> None:
         raise ValueError("claim_id must not contain path separators")
 
 
-def purge_claim(*, vector_store, job_store, tenant_id: str, claim_id: str) -> PurgeResult:
+def purge_claim(*, vector_store, job_store, tenant_id: str, claim_id: str, legal_holds=None) -> PurgeResult:
     """Deletes every document attached to ``claim_id`` and then its job rows.
 
     Refuses (``ClaimPurgeConflict``, nothing deleted) while any ingestion job
-    for the claim is still in flight. Idempotent: a claim with no documents
+    for the claim is still in flight, and (``LegalHoldError``, nothing deleted)
+    while the claim is under legal hold. Idempotent: a claim with no documents
     and no jobs returns zeros rather than erroring.
     """
     validate_claim_id(claim_id)
+    # Checked before the first delete, so a held claim is never half purged. The holds the store
+    # was built with are used when the caller passes none.
+    holds = legal_holds if legal_holds is not None else getattr(vector_store, "_legal_holds", None)
+    if holds is not None:
+        holds.ensure_not_held(claim_id, "purge")
     if job_store.active_jobs_for_claim(tenant_id, claim_id) > 0:
         raise ClaimPurgeConflict(f"claim {claim_id!r} has ingestion jobs in progress")
 

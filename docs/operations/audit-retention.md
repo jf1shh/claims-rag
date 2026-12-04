@@ -41,6 +41,7 @@ Prune refuses, and deletes nothing, when:
 - the archive belongs to another tenant than `TENANT_ID`;
 - the live log does not start exactly where the archive starts (it was pruned already, or an older archive has to go first), or does not hold exactly the archive's events;
 - the live chain itself does not verify (an archive of a damaged log would launder the damage; export refuses for the same reason);
+- `LEGAL_HOLDS_FILE` sets `hold_everything` ([retention-schedule.md](../governance/retention-schedule.md)). A hold on single claims does not stop a prune, because archiving destroys nothing: keep every archive that covers a held claim;
 - the newest event in the archive is younger than `--min-age-days` (default 365). This is a guard against a mistyped cutoff, not your retention period: set the period with `--older-than-days` at export.
 
 It writes one `audit_archive` event to the live log with the archive's name, SHA-256 and event count, so the log itself records that it was shortened, when and by whom.

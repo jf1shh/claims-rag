@@ -243,6 +243,7 @@ Defaults are in `.env.example`; values are read once at startup.
 - **Verifying the audit log**: `python scripts/verify_audit_chain.py` recomputes the chain for `TENANT_ID` and exits 1 at the first edited, removed or reordered row. It prints `events` and `head_hash`. The chain alone cannot show that the newest rows were removed, so store those two values outside the database and pass them to the next run with `--expect-events` and `--expect-head`.
 - **Backups**: the application role cannot take one (row-level security hides other tenants from it). See [backup-restore.md](backup-restore.md) for the backup role, the restore drill and the storage reconciliation.
 - **Audit retention**: old events leave through `scripts/archive_audit_log.py` (export to a file, verify, prune with a checkpoint), and the chain stays verifiable across the archives and the table. See [audit-retention.md](audit-retention.md). The application itself never deletes audit events.
+- **Document retention and legal holds**: `scripts/expire_documents.py --older-than-days N` removes the documents of claims past the retention period (a dry run unless `--apply`), and `LEGAL_HOLDS_FILE` names claims that nothing may delete, purge, expire or replace. See [retention-schedule.md](../governance/retention-schedule.md).
 - **Existing local state is not migrated.** Job rows expire after `JOB_RETENTION_DAYS` anyway; keep the old `audit.log.jsonl` as its own archived record.
 - **Still per node, by design**: the chat and upload concurrency caps (`MAX_CONCURRENT_*`) protect one node's CPU and LLM slots; the reranker batch queue; the JWKS and model-list caches. The in-process ingestion queue is per node too, which is why production async ingestion requires SQS.
 - **Still one tenant per process**: `TENANT_ID` is fixed at startup. Serving several tenants means one deployment (or one set of replicas) per tenant against the same database; row-level security keeps them apart.
@@ -261,7 +262,7 @@ Deleting a whole claim removes its documents (index, FTS rows and stored source 
 
 `--compact` is SQLite-only (on Postgres, run `VACUUM` yourself). Stop the API and workers first: `VACUUM` needs an exclusive lock and rewrites the whole database file.
 
-Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_id", "documents_deleted", "jobs_deleted"}`, or 409 while a job is in flight and 400 for an invalid id. URL-encode the id (`/api/claims/%232026-99382`). Both write one `claim_purge` audit event with counts. The audit log itself is append-only and is never purged.
+Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_id", "documents_deleted", "jobs_deleted"}`, or 409 while a job is in flight or the claim is under legal hold, and 400 for an invalid id. The command line exits 3 for a held claim. URL-encode the id (`/api/claims/%232026-99382`). Both write one `claim_purge` audit event with counts. The audit log itself is append-only and is never purged.
 
 ## Health
 
@@ -319,6 +320,7 @@ FastAPI 0.165 and later ship their own OpenTelemetry integration. The app switch
 - [backup-restore.md](backup-restore.md): what holds state, how to back it up, `scripts/restore_drill.py`, `scripts/reconcile_storage.py`, and the order to put a deployment back in.
 - [incident-runbook.md](incident-runbook.md): severities, evidence to preserve first, and a section per alert.
 - [audit-retention.md](audit-retention.md): archiving and expiring old audit events without breaking the chain.
+- [retention-schedule.md](../governance/retention-schedule.md): what is kept where, the retention run for claim documents, and legal holds.
 
 ## Runtime data
 

@@ -408,6 +408,26 @@ def test_given_the_command_line_then_export_verify_and_prune_work_end_to_end(
     assert "does not start where the live log starts" in capsys.readouterr().err
 
 
+def test_given_every_delete_is_frozen_by_a_legal_hold_then_prune_refuses_and_export_still_works(
+        dsn, pool, record, tenant, tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
+
+    from scripts import archive_audit_log
+
+    record(3, days_ago=800)
+    holds = tmp_path / "holds.json"
+    holds.write_text(json.dumps({"hold_everything": True, "holds": []}), encoding="utf-8")
+    monkeypatch.setattr("config.get_settings", lambda: replace(_settings(dsn, tenant), legal_holds_file=holds))
+    monkeypatch.setattr(pg_state, "_utcnow", lambda: datetime.now(timezone.utc))
+
+    assert archive_audit_log.main(["export", "--older-than-days", "365", "--out-dir", str(tmp_path)]) == 0
+    archive = tmp_path / json.loads(capsys.readouterr().out)["archive_name"]
+
+    assert archive_audit_log.main(["prune", str(archive), "--yes"]) == 1
+    assert "legal hold" in capsys.readouterr().err
+    assert _live(pool) == 3
+
+
 def test_given_a_missing_archive_then_the_chain_check_says_the_history_is_incomplete(
         dsn, pool, record, tenant, tmp_path, monkeypatch, capsys):
     from scripts import verify_audit_chain

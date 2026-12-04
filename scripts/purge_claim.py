@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 def main(argv=None) -> int:
     from app_factory import build_dependencies
     from backend.claim_purge import ClaimPurgeConflict, purge_claim, validate_claim_id
+    from backend.legal_hold import LegalHoldError
     from config import get_settings
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -73,6 +74,9 @@ def main(argv=None) -> int:
                 tenant_id=settings.tenant_id,
                 claim_id=args.claim_id,
             )
+        except LegalHoldError as exc:
+            print(f"Refused: {exc}", file=sys.stderr)
+            return 3
         except ValueError as exc:
             print(f"Invalid claim id: {exc}", file=sys.stderr)
             return 1

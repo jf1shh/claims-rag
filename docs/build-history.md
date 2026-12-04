@@ -1589,3 +1589,22 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **Tests that say "this event is 800 days old" must use the real clock for "now"**, because the command line does. A fixed test date would have made the "recent" events old enough to archive a year later.
 - **`verify_chain()` gained a key**, which broke one equality assertion in `tests/test_pg_state.py`. Callers that compare the whole dict need `archived_events`.
 
+## 2026-12-04 — Compliance pack, part 2b: legal holds and document retention
+
+- **`backend/legal_hold.py`** (new): `LegalHolds`, `guard_store`, `LegalHoldError` (a `ValueError`), `LegalHoldFileError`. **`config.py`**: `LEGAL_HOLDS_FILE`. **`app_factory.py`**: builds the holds, guards the store, records `legal_hold_change`.
+- **`backend/api.py`**: 409 with audit outcome `held` on `/api/delete`, `DELETE /api/claims/{id}` and a same-name upload to a held claim. **`backend/claim_purge.py`**: `purge_claim(..., legal_holds=)`. **`scripts/purge_claim.py`**: exit 3.
+- **`scripts/expire_documents.py`** (new, in the image with `purge_claim.py`): `plan`, `apply`, `--older-than-days`, `--require-status`, `--apply`. **Stores**: `claim_document_summary()` on SQLite and Postgres.
+- **`scripts/archive_audit_log.py`** and **`scripts/collect_source_garbage.py`** refuse to delete under `hold_everything`.
+- **Docs**: `docs/governance/retention-schedule.md` (new); NAIC map 3.6 and gap 5; `local-and-production.md`, `audit-retention.md`, `incident-runbook.md`, `SECURITY.md`, `docs/architecture.md`, `CONTEXT.md`, `.env.example`, one backend rule.
+- **Tests**: `tests/test_legal_hold.py` (40), `tests/test_expire_documents.py` (17), additions to `tests/test_postgres_store.py`, `tests/test_audit_archive.py`, `tests/test_deploy_stack.py`.
+- **Stack**: `deploy/stack/legal_holds.json` mounted into both replicas (`LEGAL_HOLDS_FILE`); `deploy/stack/e2e.py` `legal_hold()` runs when `HELD_CLAIM_ID` is set (Compose only).
+
+### Debugging History
+
+- **`except LegalHoldError` placed after `except ValueError` never runs.** `LegalHoldError` subclasses `ValueError` on purpose (the worker's permanent-failure path), so every handler that distinguishes the two must catch the hold first. The purge script's first version reported a held claim as "Invalid claim id".
+- **An API-only check would have left the worker free to delete.** In async mode `/api/delete` only queues the delete; a hold placed after the request and before the worker ran would have been ignored. The guard is on the store instance, and the API check is there for the 409 and the audit event.
+- **A runtime built without holds must still work.** Tests and embedders build the runtime without `legal_holds`; the API reads it through a helper that falls back to an empty `LegalHolds()` rather than assuming the attribute.
+- **The claims file format uses `id`, not `claim_id`, and needs a complete record.** A test that wrote a two-field claim failed validation in `FileClaimsSource` before the retention run started.
+- **Squash-merging a branch that was stacked on an already squash-merged branch conflicts in every shared file.** `local/holds` sat on `local/retention`'s own commits, and main held the same content as one different commit. Since main's tree equalled the base's tree, `git checkout local/holds -- .` on a fresh branch from main gave the exact tested tree without a merge.
+- **The stack test compared each replica's environment to the shared block with `==`.** Adding `LEGAL_HOLDS_FILE` to the replicas only (the init and test containers do not mount the file) needed that assertion to name the one extra key.
+- **Deleting a document removes its source file, but a failed second step leaves an orphan.** `collect_source_garbage.py` is the cleanup after a retention run; it now refuses under `hold_everything`.

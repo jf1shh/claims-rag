@@ -19,6 +19,7 @@ from backend.blob_store import PRESIGN_EXPIRES_SECONDS
 from backend.rag_engine import EmbeddingEngine, safe_filename
 from backend.document_limits import parse_bounded, DocumentLimitError, CONTENT_TYPES
 from backend.claims_source import DEMO as DEMO_CLAIMS, ClaimsSourceUnavailable, public_claim
+from backend.legal_hold import LegalHoldError, LegalHolds
 from backend.llm_client import LLMDeadlineExceeded, llm_deadline_scope
 from backend.health import live_status, ready_status
 from backend.authn import AuthenticationError
@@ -33,6 +34,7 @@ from config import REPO_ROOT
 
 _request_log = logging.getLogger("claimsrag.request")
 _QUIET_ROUTES = frozenset({"/health/live", "/health/ready", "/metrics"})
+_NO_LEGAL_HOLDS = LegalHolds()
 
 
 class _TimeBoxedStream(StreamingResponse):
@@ -259,6 +261,11 @@ def register_routes(app, runtime):
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from None
 
+
+    def legal_holds():
+        """The holds in force. A runtime built without any (older tests, embedders) holds nothing."""
+        holds = getattr(runtime, "legal_holds", None)
+        return holds if holds is not None else _NO_LEGAL_HOLDS
 
     def claims_source():
         """Where claim records come from (CLAIMS_SOURCE); the demo claims for a runtime built
@@ -556,6 +563,8 @@ def register_routes(app, runtime):
         return [public_claim(claim) for claim in claims]
 
 
+    _LEGAL_HOLD_DETAIL = "Under legal hold: documents cannot be deleted or replaced."
+
     @app.delete("/api/claims/{claim_id}", dependencies=[Depends(get_current_tenant)])
     def purge_claim_route(request: Request, claim_id: str, principal=Depends(get_current_tenant)):  # noqa: B008
         """Purges a whole claim: deletes its indexed documents and ingestion
@@ -577,7 +586,11 @@ def register_routes(app, runtime):
                 job_store=runtime.ingestion_job_store,
                 tenant_id=principal.tenant_id,
                 claim_id=claim_id,
+                legal_holds=legal_holds(),
             )
+        except LegalHoldError:
+            _audit(request, principal, "claim_purge", outcome="held", claim_id=claim_id)
+            raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL) from None
         except ValueError:
             _audit(request, principal, "claim_purge", outcome="invalid", claim_id=claim_id)
             raise HTTPException(status_code=400, detail="Invalid claim id.") from None
@@ -658,6 +671,11 @@ def register_routes(app, runtime):
                 status_code=400,
                 detail="Unsupported file format. Please upload PDF, DOCX, Excel, or Text documents."
             )
+
+        # A new document may be added to a held claim. Replacing one would destroy the held version.
+        if legal_holds().is_held(claim_id) and runtime.vector_store.get_document_metadata(filename, claim_id):
+            _audit(request, principal, "upload", outcome="held", filename=filename, claim_id=claim_id)
+            raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL)
 
         content = file.file.read(runtime.settings.max_upload_bytes + 1)
         if len(content) > runtime.settings.max_upload_bytes:
@@ -879,6 +897,10 @@ def register_routes(app, runtime):
         except HTTPException as exc:
             _audit(request, principal, "delete", outcome="not_found" if exc.status_code == 404 else "denied", filename=filename, claim_id=req.claim_id)
             raise
+
+        if legal_holds().is_held(req.claim_id):
+            _audit(request, principal, "delete", outcome="held", filename=filename, claim_id=req.claim_id)
+            raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL)
 
         if runtime.settings.ingestion_mode == "async":
             job = runtime.ingestion_service.submit_delete(tenant_id=runtime.settings.tenant_id, filename=filename, claim_id=req.claim_id)
