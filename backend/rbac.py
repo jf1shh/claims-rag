@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from backend.tenant_context import PrincipalContext
 
@@ -78,10 +78,17 @@ class ClaimAccessPolicy:
     With no assignments file configured (the dev/test default), claim access
     is open within the tenant -- matching the pre-4.2 behavior; the moment a
     file is configured, adjuster access is restricted to their assignments.
+
+    With ``assignee_lookup`` the assignments come from the claims system (each
+    claim record's ``assignees``); a file, when also given, adds to them.
     """
 
-    def __init__(self, assignments: Mapping[str, Sequence[str]] | None = None):
-        self._open = assignments is None
+    def __init__(self, assignments: Mapping[str, Sequence[str]] | None = None, *,
+                 assignee_lookup: Callable[[str], frozenset[str] | None] | None = None):
+        # `assignee_lookup` (CLAIM_ACL_SOURCE=claims-source) asks the claims system who is
+        # assigned to a claim. None from it means "no record": not assigned to anyone.
+        self._assignee_lookup = assignee_lookup
+        self._open = assignments is None and assignee_lookup is None
         self._assignments: dict[str, frozenset[str]] = {
             claim_id: frozenset(subjects)
             for claim_id, subjects in (assignments or {}).items()
@@ -104,7 +111,12 @@ class ClaimAccessPolicy:
             return False
         if self.is_open():
             return True
-        return context.subject in self._assignments.get(claim_id, frozenset())
+        if context.subject in self._assignments.get(claim_id, frozenset()):
+            return True
+        if self._assignee_lookup is None:
+            return False
+        assigned = self._assignee_lookup(claim_id)
+        return assigned is not None and context.subject in assigned
 
     def require_claim_access(self, context: PrincipalContext, claim_id: str) -> None:
         if not self.can_access_claim(context, claim_id):
@@ -120,4 +132,7 @@ class ClaimAccessPolicy:
         allowed = {
             claim_id for claim_id, subjects in self._assignments.items() if context.subject in subjects
         }
-        return [claim for claim in claims if claim.get("id") in allowed]
+        from_records = self._assignee_lookup is not None
+        return [claim for claim in claims
+                if claim.get("id") in allowed
+                or (from_records and context.subject in (claim.get("assignees") or ()))]

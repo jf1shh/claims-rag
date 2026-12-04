@@ -50,6 +50,8 @@ QUEUE_URL = os.environ["SQS_QUEUE_URL"]
 DLQ_URL = os.environ["SQS_DLQ_URL"]
 LLM_URL = os.environ.get("LLM_BASE_URL", "").rstrip("/")
 METRICS_TOKEN = os.environ.get("METRICS_TOKEN", "")
+CLAIMS_URL = os.environ.get("CLAIMS_API_URL", "").rstrip("/")
+CLAIMS_TOKEN = os.environ.get("CLAIMS_API_TOKEN", "")
 REGION = os.environ.get("S3_REGION", "us-east-1")
 TIMEOUT = 30
 
@@ -115,6 +117,52 @@ def wait_for_job(base: str, job_id: str, headers: dict[str, str], wanted: str, s
     return job
 
 
+def claims_system(supervisor: dict[str, str], adjuster: dict[str, str]) -> None:
+    """Claim records and assignments come from the claims system (CLAIMS_SOURCE=http,
+    CLAIM_ACL_SOURCE=claims-source), not from the image's built-in demo claims."""
+    print("claims system")
+    system = bearer(CLAIMS_TOKEN)
+    response = requests.get(f"{CLAIMS_URL}/claims", headers={"X-Tenant-ID": TENANT}, timeout=TIMEOUT)
+    check("the claims system refuses a call without its token", response.status_code == 401, response.status_code)
+    alice = requests.get(f"{APP_URL}/api/auth/me", headers=adjuster, timeout=TIMEOUT).json().get("subject")
+    # A supervisor assigns one claim to the adjuster, in the claims system.
+    response = requests.post(f"{CLAIMS_URL}/stub/assign", headers=system, timeout=TIMEOUT,
+                             json={"claim_id": "STK-1001", "assignees": [alice]})
+    check("the claim is assigned in the claims system", response.status_code == 200 and bool(alice), response.text)
+    served_before = requests.get(f"{CLAIMS_URL}/stub/stats", timeout=TIMEOUT).json()["claim_requests"]
+
+    for base in sorted({APP_URL, APP_URL_2}):
+        response = requests.get(f"{base}/api/claims", headers=supervisor, timeout=TIMEOUT)
+        queue = response.json() if response.status_code == 200 else []
+        check(f"{base} serves the claims system's queue to a supervisor",
+              sorted(c.get("id") for c in queue) == ["STK-1001", "STK-1002"], f"{response.status_code} {response.text[:300]}")
+        check("and none of the built-in demo claims", not [c for c in queue if str(c.get("id", "")).startswith("#")],
+              [c.get("id") for c in queue])
+    response = requests.get(f"{APP_URL}/api/claims", headers=adjuster, timeout=TIMEOUT)
+    queue = response.json() if response.status_code == 200 else []
+    check("an adjuster sees only the claim assigned to them", [c.get("id") for c in queue] == ["STK-1001"],
+          f"{response.status_code} {response.text[:300]}")
+    check("the queue does not say who else is assigned", not [c for c in queue if "assignees" in c], queue)
+    check("amounts sent as numbers are formatted", [c.get("totalEst") for c in queue] == ["$1,010.00"], queue)
+
+    labor = "Is the labor rate on this estimate over the cap?"
+    response = requests.post(f"{APP_URL}/api/chat", headers=adjuster, timeout=120,
+                             json={"query": labor, "engine": "lm-studio", "claim_id": "STK-1002"})
+    check("an adjuster cannot ask about a claim assigned to nobody", response.status_code == 403, response.status_code)
+    response = requests.post(f"{APP_URL}/api/chat", headers=adjuster, timeout=120,
+                             json={"query": labor, "engine": "lm-studio", "claim_id": "STK-UNKNOWN"})
+    check("or about a claim the claims system does not have", response.status_code == 403, response.status_code)
+    response = requests.post(f"{APP_URL_2}/api/chat", headers=adjuster, timeout=120,
+                             json={"query": labor, "engine": "lm-studio", "claim_id": "STK-1001"})
+    answer = str(response.json().get("answer", "")) if response.status_code == 200 else ""
+    check("a question about the assigned claim is answered", response.status_code == 200,
+          f"{response.status_code} {response.text[:300]}")
+    check("with figures computed from the claims system's estimate", "$235" in answer or "235.00" in answer,
+          answer[:600])
+    served_after = requests.get(f"{CLAIMS_URL}/stub/stats", timeout=TIMEOUT).json()["claim_requests"]
+    check("the claims system was called", served_after > served_before, (served_before, served_after))
+
+
 def queue_depth(sqs, url: str) -> int:
     attributes = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=[
         "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
@@ -169,6 +217,9 @@ def main() -> int:
     check("an adjuster may not upload a global guideline", response.status_code == 403, response.status_code)
     response = requests.post(f"{APP_URL}/api/delete", headers=adjuster, json={"filename": filename}, timeout=TIMEOUT)
     check("an adjuster may not delete", response.status_code == 403, response.status_code)
+
+    if CLAIMS_URL:
+        claims_system(supervisor, adjuster)
 
     print("async ingestion (S3 staging -> SQS -> worker -> Postgres)")
     response = requests.post(f"{APP_URL}/api/upload", headers=supervisor, files={"file": (filename, body)},

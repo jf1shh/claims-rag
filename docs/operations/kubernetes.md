@@ -23,6 +23,7 @@ Status (2026-12-04): proven on a single-node kind cluster against emulators. Not
 2. Create an overlay next to `overlays/kind` with:
    - `images:` naming your registry and tag;
    - a patch for `claimsrag-config` replacing every `CHANGE-ME`;
+   - `CLAIMS_SOURCE: http` and `CLAIMS_API_URL` in the same patch when you have a claims-system adapter (the base ships `none`: document-only claims; see [claims-source.md](claims-source.md));
    - nothing for the emulators (`emulators.yaml`, `aws-init-job.yaml` and the two `*_ENDPOINT_URL` keys are test-only).
 3. Create the Secret `claimsrag-secrets` from your secret manager (External Secrets, Sealed Secrets, CSI driver). Never commit it.
 
@@ -31,6 +32,7 @@ Status (2026-12-04): proven on a single-node kind cluster against emulators. Not
    | `POSTGRES_DSN` | yes | `postgresql://<role>:<password>@<host>:5432/<db>`; the role must be neither superuser nor `BYPASSRLS` (see "Database role" in `local-and-production.md`) |
    | `METRICS_TOKEN` | yes | Bearer token for `/metrics`, at least 16 characters |
    | `LLM_API_KEY` | if the model endpoint needs one | |
+   | `CLAIMS_API_TOKEN` | when `CLAIMS_SOURCE` is `http` | Bearer token for the claims-system adapter |
    | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | only without IRSA or Pod Identity | Prefer a role bound to the ServiceAccount |
 
 4. Prepare what the cluster does not create: the database with `CREATE EXTENSION vector`, the bucket, the KMS key, the queue with its dead-letter queue, and the identity provider client (see "Identity provider setup" in `local-and-production.md`).
@@ -65,7 +67,7 @@ docker build -t claimsrag:ci .
 docker save --platform linux/amd64 claimsrag:ci -o /tmp/claimsrag.tar && kind load image-archive /tmp/claimsrag.tar
 kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
 kubectl -n claimsrag create configmap stack-files \
-  --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/init_aws.py \
+  --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/claims_stub.py --from-file=deploy/stack/init_aws.py \
   --from-file=deploy/stack/e2e.py --from-file=deploy/stack/init_db.sql \
   --from-file=deploy/stack/keycloak/claimsrag-realm.json
 kubectl apply -k deploy/k8s/overlays/kind

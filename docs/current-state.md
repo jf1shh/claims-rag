@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Claims-source adapter
+
+Enterprise-readiness item 4. Until now every environment, production included, served the six synthetic demo claims from `backend/agentic_router.py`.
+
+- **`backend/claims_source.py`**: one `ClaimsSource` interface behind the router, `GET /api/claims`, the answer guard and the claim access policy. `CLAIMS_SOURCE` picks `demo` (development and test default), `none` (default elsewhere: document-only claims), `file` (a JSON export, reloaded when it changes) or `http` (a claims-system adapter: `GET /claims`, `GET /claims/{id}`, bearer token, tenant header, cache with bounded stale-if-error). **Production refuses `demo`.**
+- **Outside records are validated before use**: required fields, size bounds, markup neutralised, instruction-like text removed by the prompt sanitizer, tenant checked.
+- **Failure**: an unreachable claims system is HTTP 503 with `Retry-After` for claim questions and the queue; global questions and readiness are unaffected.
+- **Assignments**: `CLAIM_ACL_SOURCE=claims-source` takes adjuster assignments from each record's `assignees` instead of a mounted JSON file.
+- **Fixed on the way**: the claims tools defaulted a missing loss year to 2026 (now: not computed, and the answer says so); the web page stopped loading when the claims queue was empty or unavailable.
+- **Proof**: `deploy/stack/claims_stub.py` stands in for a claims system in the Compose stack and the kind overlay, both in production mode with `CLAIMS_SOURCE=http`; `e2e.py` grew from 39 to 53 checks. Verified locally against the process stack (53 of 53); the container runs are the `image` workflow's.
+- **Guide**: `docs/operations/claims-source.md`. **Tests**: `tests/test_claims_source.py`.
+- **Not proven**: a real claims system (Guidewire, Duck Creek). The adapter that maps one to the record contract is the integrator's to write; the contract, the stand-in and the validation are what this repo provides.
+- Next: the compliance pack (backup and restore, retention, incident runbook, the two open governance gaps), then eval rigor.
+
 ## 2026-12-04: Kubernetes manifests, proven on kind
 
 Enterprise-readiness item 3 (deployment proof), last part.
@@ -11,7 +25,7 @@ Enterprise-readiness item 3 (deployment proof), last part.
 - **Guide**: `docs/operations/kubernetes.md`. **Tests without a cluster**: `tests/test_deploy_k8s.py`.
 - **Found by the cluster run and fixed**: the ingestion worker's polling thread ended on its first failed poll (here, replicas that started before the queue existed), leaving uploads `queued` on replicas that still reported ready. `IngestionWorker.run_forever` now logs, counts (`claimsrag_ingestion_worker_poll_failures`) and retries with backoff.
 - **Not proven**: a managed or multi-node cluster, ingress and TLS, autoscaling, IAM roles for the ServiceAccount, real AWS.
-- Item 3 is complete with this. Next: the claims-source adapter (`CLAIMS_DATA` is hardcoded), then the compliance pack and eval rigor.
+- Item 3 is complete with this. The first green cluster run was on `36ac751` (38 checks in the Job, audit chain intact, rolling restart with two ready replicas).
 
 ## 2026-12-04: simulated production stack
 

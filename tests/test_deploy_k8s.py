@@ -68,6 +68,11 @@ def test_given_the_kind_overlay_then_the_merged_configuration_is_valid_for_produ
     assert settings.simulation_mode is False and settings.auth_providers == ("oidc",)
     assert (settings.vector_store, settings.state_store, settings.object_storage_provider, settings.queue_provider) == (
         "postgres", "postgres", "s3", "sqs")
+    # The base serves no claim records until an installation names its claims system; the
+    # overlay points at the stand-in, the same way the Compose stack does.
+    assert Settings.from_env({**base_config, "TENANT_ID": "t", "CORS_ORIGINS": "https://c.example.com"}).resolved_claims_source == "none"
+    assert (settings.resolved_claims_source, settings.claim_acl_source) == ("http", "claims-source")
+    assert settings.claims_api_url == "http://claims:8002" and settings.claims_api_token
 
 
 def test_given_the_deployment_then_the_container_is_locked_down(deployment, container):
@@ -148,7 +153,7 @@ def test_given_the_network_policy_then_the_end_to_end_job_is_an_admitted_client(
 
 def test_given_the_kind_overlay_then_its_emulators_are_the_compose_stack_s_images():
     compose = yaml.safe_load((ROOT / "deploy" / "stack" / "docker-compose.yml").read_text(encoding="utf-8"))
-    compose_images = {name: compose["services"][name]["image"] for name in ("postgres", "moto", "keycloak", "llm")}
+    compose_images = {name: compose["services"][name]["image"] for name in ("postgres", "moto", "keycloak", "llm", "claims")}
     emulators = {doc["metadata"]["name"]: doc for doc in _docs(KIND / "emulators.yaml") if doc["kind"] == "Deployment"}
 
     assert set(emulators) == set(compose_images)

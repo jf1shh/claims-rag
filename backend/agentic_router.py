@@ -6,10 +6,13 @@ import time
 from typing import Optional, List, Dict, Any
 
 from backend import claims_tools as ct
+from backend.claims_source import DEMO as _DEMO_CLAIMS, ClaimsSource
 from backend.llm_client import ChatClientError, LLMDeadlineExceeded
 
 logger = logging.getLogger(__name__)
 
+# The synthetic demo claims: what `CLAIMS_SOURCE=demo` serves (backend/claims_source.py). The
+# router reads claims through its claims source, never from these globals directly.
 CLAIMS_DATA = [
     {
         "id": "#2026-99382",
@@ -365,18 +368,36 @@ CLAIM_EVIDENCE: Dict[str, Dict[str, Any]] = {
 }
 
 
-def claim_record_status(claim_id: Optional[str]) -> Optional[str]:
+def claim_record_status(claim_id: Optional[str], source: Optional[ClaimsSource] = None) -> Optional[str]:
     """The claim record's own status (e.g. "Under Review"), or None for global scope or an
     unknown claim. The answer guard checks asserted outcomes against this."""
-    if not claim_id:
-        return None
-    claim = next((c for c in CLAIMS_DATA if c["id"] == claim_id), None)
-    return claim.get("status") if claim else None
+    return (source or _DEMO_CLAIMS).status(claim_id)
+
+def _loss_year(evidence: Dict[str, Any]) -> int:
+    """The year of the loss, from the evidence's `loss_year` or its `loss_date`. A claim record
+    from a claims system may carry neither; the checks that age a vehicle then cannot be
+    computed, and guessing a year would put a wrong age in the answer."""
+    year = evidence.get("loss_year")
+    if isinstance(year, int) and not isinstance(year, bool):
+        return year
+    match = re.match(r"(\d{4})-\d{2}-\d{2}", str(evidence.get("loss_date") or ""))
+    if match:
+        return int(match.group(1))
+    raise ValueError("the claim's evidence has no loss year or loss date")
+
 
 class AgenticRAGRouter:
 
+    def __init__(self, claims_source: Optional[ClaimsSource] = None):
+        self._claims_source = claims_source
+
+    @property
+    def claims(self) -> ClaimsSource:
+        """Where claim records come from (`CLAIMS_SOURCE`); the demo claims when none was given."""
+        return getattr(self, "_claims_source", None) or _DEMO_CLAIMS
+
     def _get_claim_context_markdown(self, claim_id: str) -> str:
-        claim = next((c for c in CLAIMS_DATA if c["id"] == claim_id), None)
+        claim = self.claims.get(claim_id)
         if not claim:
             return ""
 
@@ -1150,7 +1171,7 @@ class AgenticRAGRouter:
         audit_type = self._detect_live_audit_type(query_text)
         if audit_type == "general":
             return None
-        claim = next((c for c in CLAIMS_DATA if c["id"] == claim_id), None)
+        claim = self.claims.get(claim_id)
         if claim is None:
             # A document-only claim has no structured record, so nothing can be computed. SIU is
             # the audit where the model otherwise invents the missing date (fairness probe
@@ -1166,7 +1187,7 @@ class AgenticRAGRouter:
     def _computed_claim_answer(self, claim: Dict[str, Any], audit_type: str, query_text: str,
                                logs: List[str]) -> List[str]:
         """Labor, OEM, total-loss and payout answers whose numbers all come from claims_tools."""
-        evidence = CLAIM_EVIDENCE.get(claim["id"], {})
+        evidence = self.claims.evidence(claim["id"])
         name, cid = claim["insured"], claim["id"]
         labor = ct.labor_rate_check(claim["estimate"])
         logs.append(f"🧮 [Tool] labor_rate_check: {labor['status']}, {ct.fmt(labor['over_cap_total'])} over the SOP caps")
@@ -1216,12 +1237,12 @@ class AgenticRAGRouter:
             return out + ct.render_inputs([labor])
 
         if audit_type == "oem":
-            oem = ct.oem_rider_check(vehicle=claim["vehicle"], loss_year=evidence.get("loss_year", 2026),
+            oem = ct.oem_rider_check(vehicle=claim["vehicle"], loss_year=_loss_year(evidence),
                                      endorsements=claim["endorsements"])
             logs.append(f"🧮 [Tool] oem_rider_check: {oem['status']} (vehicle age {oem['age']})")
             out += [f"### 🔧 OEM Parts Check: {name} ({cid})",
                     f"**Parts standard: {oem['standard']}**", "",
-                    f"* Vehicle: {claim['vehicle']}, {oem['age']} years old at the {evidence.get('loss_year', 2026)} loss.",
+                    f"* Vehicle: {claim['vehicle']}, {oem['age']} years old at the {_loss_year(evidence)} loss.",
                     f"* OEM Parts Guarantee rider on policy: {'yes' if oem['has_rider'] else 'no'}."]
             out += [f"* {note}" for note in oem["notes"]]
             return out + ct.render_inputs([oem])
@@ -1231,7 +1252,7 @@ class AgenticRAGRouter:
             salvage = self._amount_after(query_text, "salvage")
             state = ct.facility_state(claim["facility"])
             tl = ct.total_loss_explain(original=claim["estimate"], supplements=claim.get("supplements", []),
-                                       vehicle=claim["vehicle"], loss_year=evidence.get("loss_year", 2026),
+                                       vehicle=claim["vehicle"], loss_year=_loss_year(evidence),
                                        endorsements=claim["endorsements"], state=state, acv=acv, salvage=salvage,
                                        valuations=evidence.get("valuations", ()))
             logs.append(f"🧮 [Tool] total_loss_explain: {tl['status']}")
@@ -1299,7 +1320,7 @@ class AgenticRAGRouter:
         """Supplement review: every added line checked by claims_tools.supplement_review."""
         name, cid = claim["insured"], claim["id"]
         result = ct.supplement_review(original=claim["estimate"], supplements=claim.get("supplements", []),
-                                      vehicle=claim["vehicle"], loss_year=evidence.get("loss_year", 2026),
+                                      vehicle=claim["vehicle"], loss_year=_loss_year(evidence),
                                       endorsements=claim["endorsements"])
         logs.append(f"🧮 [Tool] supplement_review: {result['status']}, "
                     f"{len(result['supplements'])} supplement(s), {ct.fmt(result['cumulative_billed'])} billed")
@@ -1418,11 +1439,7 @@ class AgenticRAGRouter:
         """
         name, cid = claim["insured"], claim["id"]
         fraud = evidence.get("fraud", {})
-        other_claims = [
-            {"claim_id": other["id"],
-             "photos": CLAIM_EVIDENCE.get(other["id"], {}).get("fraud", {}).get("scene", {}).get("photos", [])}
-            for other in CLAIMS_DATA if other["id"] != cid
-        ]
+        other_claims = self.claims.related_claims(cid)
         result = ct.siu_checklist(
             claim_id=cid, reported=evidence.get("reported"), loss_date=evidence.get("loss_date"),
             loss_time=fraud.get("loss_time"), policy=evidence.get("policy", {}), scene=fraud.get("scene", {}),
@@ -1480,7 +1497,7 @@ class AgenticRAGRouter:
         # Damages are what the carrier pays for the repair: the original estimate at the SOP caps plus
         # supplements that pass review (held supplements are not counted).
         supp = ct.supplement_review(original=claim["estimate"], supplements=claim.get("supplements", []),
-                                    vehicle=claim["vehicle"], loss_year=evidence.get("loss_year", 2026),
+                                    vehicle=claim["vehicle"], loss_year=_loss_year(evidence),
                                     endorsements=claim["endorsements"])
         damages = supp["original_approved"] + sum((s["approved"] for s in supp["supplements"] if not s["flags"]), ct.ZERO)
         deductible = self._policy_deductible(claim)
@@ -1569,11 +1586,20 @@ class AgenticRAGRouter:
 
         answer_parts = []
 
-        claim = next((c for c in CLAIMS_DATA if c["id"] == claim_id), None) if claim_id else None
+        claim = self.claims.get(claim_id) if claim_id else None
         if claim:
             # Labor, parts, total-loss, payout and SIU-indicator numbers are all computed by
             # backend/claims_tools.py.
-            answer_parts.extend(self._computed_claim_answer(claim, audit_type, query_text, logs))
+            try:
+                answer_parts.extend(self._computed_claim_answer(claim, audit_type, query_text, logs))
+            except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+                # A record from a claims system can lack what a check needs (a loss date, a
+                # deductible the tools can read). Say so; never fill the gap with a guess.
+                logger.warning("claim figures not computed for %s (%s): %s", claim_id, audit_type, type(exc).__name__)
+                logs.append(f"⚠️ [Tool] Computed figures unavailable ({type(exc).__name__}).")
+                answer_parts.append(
+                    "### Claim figures unavailable\n\nThe claim record does not carry the data this check needs, "
+                    "so no figures were computed. Check the claim in the claims system.")
 
         else: # Generic reference lookup
             logs.append("⚙️ [Tool Exec] No active claim folder selected. Fetching global reference matches.")

@@ -145,7 +145,7 @@ jobs:
           rm -f "$archive"
           kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
           $k create configmap stack-files \
-            --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/init_aws.py \
+            --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/claims_stub.py --from-file=deploy/stack/init_aws.py \
             --from-file=deploy/stack/e2e.py --from-file=deploy/stack/init_db.sql \
             --from-file=deploy/stack/keycloak/claimsrag-realm.json
           kubectl apply -k deploy/k8s/overlays/kind

@@ -18,7 +18,7 @@ from typing import Optional
 from backend.blob_store import PRESIGN_EXPIRES_SECONDS
 from backend.rag_engine import EmbeddingEngine, safe_filename
 from backend.document_limits import parse_bounded, DocumentLimitError, CONTENT_TYPES
-from backend.agentic_router import CLAIMS_DATA
+from backend.claims_source import DEMO as DEMO_CLAIMS, ClaimsSourceUnavailable, public_claim
 from backend.llm_client import LLMDeadlineExceeded, llm_deadline_scope
 from backend.health import live_status, ready_status
 from backend.authn import AuthenticationError
@@ -260,6 +260,23 @@ def register_routes(app, runtime):
             raise HTTPException(status_code=403, detail=str(exc)) from None
 
 
+    def claims_source():
+        """Where claim records come from (CLAIMS_SOURCE); the demo claims for a runtime built
+        without one."""
+        return getattr(runtime, "claims_source", None) or DEMO_CLAIMS
+
+    @app.exception_handler(ClaimsSourceUnavailable)
+    async def claims_system_unavailable(request: Request, exc: ClaimsSourceUnavailable):
+        """The claims system did not answer and no recent copy is cached. A claim question is
+        not answered without the claim record, and access is not decided without the
+        assignment, so the caller gets a 503 to retry."""
+        logging.getLogger(__name__).error("claims system unavailable on %s: %s", request.url.path, exc)
+        metrics = getattr(runtime, "_metrics", None)
+        if metrics is not None:
+            metrics.count_rejection("claims_source_unavailable")
+        return JSONResponse(status_code=503, headers={"Retry-After": "15"},
+                            content={"detail": "The claims system is not reachable right now; try again shortly."})
+
     def require_claim_access_403(principal, claim_id: str) -> None:
         """Maps the claim-level ACL PermissionError to a 403 for the request path."""
         try:
@@ -300,7 +317,7 @@ def register_routes(app, runtime):
         return apply_guard(
             result,
             mode=runtime.settings.answer_guard_mode,
-            record_status=claim_record_status(claim_id),
+            record_status=claim_record_status(claim_id, claims_source()),
             allowed_domains=runtime.settings.answer_guard_allowed_domains,
         )
 
@@ -529,13 +546,14 @@ def register_routes(app, runtime):
 
     @app.get("/api/claims", dependencies=[Depends(get_current_tenant)])
     def list_claims(principal=Depends(get_current_tenant)):  # noqa: B008 - idiomatic FastAPI dependency injection
-        """Serves the claims queue -- the single source of truth CLAIMS_DATA
-        (backend/agentic_router.py) the agentic router already grounds claim-scoped
-        answers in, so the frontend's claim cards can't drift out of sync with it.
+        """Serves the claims queue from the claims source (CLAIMS_SOURCE) -- the same records
+        the agentic router grounds claim-scoped answers in, so the frontend's claim cards
+        can't drift out of sync with it.
         Phase 4.2: filtered by the claim-level ACL -- adjusters see only claims
         assigned to them; admin/supervisor/siu see all."""
         require_permission_403(principal, "claims:read")
-        return runtime._claim_access_policy.filter_claims(principal, CLAIMS_DATA)
+        claims = runtime._claim_access_policy.filter_claims(principal, claims_source().list_claims())
+        return [public_claim(claim) for claim in claims]
 
 
     @app.delete("/api/claims/{claim_id}", dependencies=[Depends(get_current_tenant)])
@@ -926,6 +944,9 @@ def register_routes(app, runtime):
             except HTTPException:
                 _audit(request, principal, "chat", outcome="denied", claim_id=req.claim_id)
                 raise
+            # Fetch the claim record now, so an unreachable claims system is a 503 before any
+            # work starts; the router's own lookups then read the cached copy.
+            claims_source().get(req.claim_id)
         refusal = decision_refusal(req)
         if refusal is not None:
             _audit(request, principal, "chat", query=req.query, claim_id=req.claim_id, engine=req.engine,
@@ -982,6 +1003,9 @@ def register_routes(app, runtime):
             except HTTPException:
                 _audit(request, principal, "chat", outcome="denied", claim_id=req.claim_id)
                 raise
+            # Fetch the claim record now, so an unreachable claims system is a 503 before any
+            # work starts; the router's own lookups then read the cached copy.
+            claims_source().get(req.claim_id)
         refusal = decision_refusal(req)
         if refusal is not None:
             _audit(request, principal, "chat", query=req.query, claim_id=req.claim_id, engine=req.engine,

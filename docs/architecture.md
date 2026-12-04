@@ -51,6 +51,7 @@ claims-rag/
 │   ├── ingestion.py            ← IngestionService job contract seam (Phase 0)
 │   ├── authn.py                ← Authenticator ABC: dev / OIDC (JWT+JWKS, discovery) / service accounts / chain (Phase 4.1)
 │   ├── rbac.py                 ← role→permission matrix + ClaimAccessPolicy claim ACLs (Phase 4.2)
+│   ├── claims_source.py        ← where claim records come from: demo / file / http adapter / none (2026-12-04)
 │   ├── audit.py                ← append-only JsonlAuditSink + read_events() (Phase 4.3)
 │   ├── rate_limit.py           ← per-principal sliding-window request limiter (Phase 4.4)
 │   ├── pg_state.py             ← STATE_STORE=postgres: shared job store, rate limiter, hash-chained audit sink (2026-12-04)
@@ -102,6 +103,16 @@ claims-rag/
 - `OIDCAuthenticator` verifies an RS256 bearer token: signature against the issuer's key set, `exp`, `iss == OIDC_ISSUER`, `aud` containing `OIDC_CLIENT_ID`, `sub` present. The tenant claim must equal `TENANT_ID` (403 otherwise, decided in `get_current_tenant`); roles outside `VALID_ROLES` are dropped.
 - Key location: `OIDC_JWKS_URL` when set; otherwise `jwks_uri` from `<issuer>/.well-known/openid-configuration`, accepted only when the document's `issuer` matches. If discovery fails, `<issuer>/.well-known/jwks.json` is tried and discovery is retried on the next refresh. A discovered URL is remembered for the life of the process.
 - Verified against Keycloak 26.8 in the simulated production stack (`deploy/stack/`), which needs three client mappers (audience, top-level `roles`, tenant claim). See `docs/operations/local-and-production.md`, "Identity provider setup".
+
+## Claims source contract (2026-12-04)
+
+- The router, `GET /api/claims`, the answer guard's record status and (with `CLAIM_ACL_SOURCE=claims-source`) the claim access policy all read claims through one `ClaimsSource` (`backend/claims_source.py`), built from `CLAIMS_SOURCE`: `demo`, `file`, `http` or `none`. Nothing reads `CLAIMS_DATA` or `CLAIM_EVIDENCE` directly except the `demo` source, which reads them at call time.
+- Interface: `list_claims()`, `get(claim_id)`, `evidence(claim_id)`, `related_claims(claim_id)`, `assignees(claim_id)`, `status(claim_id)`. An unknown claim is `None` (a document-only claim), not an error.
+- Default: `demo` in development and test, `none` elsewhere. Production refuses `demo`, and requires `CLAIMS_API_TOKEN` for `http`.
+- Outside records (`file`, `http`) pass `validate_claim` / `clean_tree` before use: required fields, length and size bounds, control characters and `<`, `>`, `|` neutralised, instruction-like sentences removed by `prompt_defense.sanitize`, tenant checked. JSON fractions load as `Decimal`.
+- HTTP adapter contract: `GET {base}/claims?limit=N` returns `{"claims": [...]}`; `GET {base}/claims/{id}` returns `{"claim", "evidence", "related_claims"}` or 404. Bearer token and `X-Tenant-ID` on every call; no redirects; 8 MB cap; answers cached `CLAIMS_API_CACHE_SECONDS`, and served up to `CLAIMS_API_STALE_SECONDS` old when a refresh fails.
+- Failure: `ClaimsSourceUnavailable` becomes HTTP 503 with `Retry-After` (one exception handler in `backend/api.py`). Chat routes fetch the claim before any work starts. Readiness does not depend on the claims system.
+- Full reference: `docs/operations/claims-source.md`. Proven in the simulated production stack against `deploy/stack/claims_stub.py`.
 
 ## Shared state contract (2026-12-04)
 
@@ -158,7 +169,7 @@ a dict with `tool`, a status or result, and `inputs`: a list of `{name, value, s
 `render_inputs()` turns those into the citation table shown in chat. Rule values mirror the
 generator text; `tests/test_claims_tools.py` fails on drift. Missing inputs (ACV, salvage,
 mileage) are reported, never assumed. Findings that are not math (custom-equipment lines, SIU
-exclusions) live in `CLAIM_EVIDENCE` in `agentic_router.py`.
+exclusions) live in `CLAIM_EVIDENCE` in `agentic_router.py` for the demo claims, and come from the configured claims source otherwise (see Claims source contract).
 
 ## Answerability gate contract (2026-10-25)
 

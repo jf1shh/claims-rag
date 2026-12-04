@@ -219,6 +219,12 @@ body {
     transition: all 0.15s ease;
 }
 
+.claims-list-empty {
+    color: var(--text-muted, #64748b);
+    font-size: 13px;
+    padding: 10px 12px;
+}
+
 .claims-list-item:hover {
     background: var(--bg-hover);
     border-color: #94a3b8;

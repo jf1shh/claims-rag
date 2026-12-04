@@ -7,6 +7,7 @@
 #                   a role that is neither superuser nor BYPASSRLS)
 #   METRICS_TOKEN   bearer token for /metrics, 16+ characters (required)
 #   LLM_API_KEY     if the model endpoint needs one
+#   CLAIMS_API_TOKEN  bearer token for the claims system (required when CLAIMS_SOURCE is http)
 #   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY   only without IRSA / Pod Identity
 apiVersion: v1
 kind: ConfigMap
@@ -38,6 +39,11 @@ data:
   LLM_PROVIDER: openai-compatible
   LLM_BASE_URL: https://CHANGE-ME.example.com
   LLM_MODEL: CHANGE-ME
+  # Claims system (docs/operations/claims-source.md). `none` means every claim is
+  # document-only. For a claims system set `http`, CLAIMS_API_URL here and
+  # CLAIMS_API_TOKEN in the Secret; CLAIM_ACL_SOURCE: claims-source then takes
+  # adjuster assignments from the claim records.
+  CLAIMS_SOURCE: none
   # Observability
   METRICS_ENABLED: "true"
   # The root filesystem is read-only; these paths sit on the pod's scratch

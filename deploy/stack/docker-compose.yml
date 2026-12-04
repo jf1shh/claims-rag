@@ -5,6 +5,7 @@
 #   moto       moto server                  S3 (documents, SSE-KMS), KMS, SQS (ingestion queue + DLQ)
 #   keycloak   Keycloak                     OIDC issuer: signs the tokens the API verifies
 #   llm        deploy/stack/llm_stub.py     OpenAI-compatible endpoint (production forbids SIMULATION_MODE)
+#   claims     deploy/stack/claims_stub.py  claims system: claim records and who is assigned to them
 #   init       one-shot                     Alembic migrations, bucket, key and queues
 #   app, app2  two replicas of the image    share all state through Postgres, S3 and SQS
 #   e2e        deploy/stack/e2e.py          the test; started with `run`, not `up`
@@ -55,6 +56,10 @@ x-app-environment: &app-environment
   LLM_PROVIDER: openai-compatible
   LLM_BASE_URL: http://llm:8001
   LLM_MODEL: stack-stub
+  CLAIMS_SOURCE: http
+  CLAIMS_API_URL: http://claims:8002
+  CLAIMS_API_TOKEN: stack-test-claims-token
+  CLAIM_ACL_SOURCE: claims-source
   # Metrics
   METRICS_ENABLED: "true"
   METRICS_TOKEN: stack-test-metrics-token
@@ -66,6 +71,8 @@ x-app: &app
     init:
       condition: service_completed_successfully
     llm:
+      condition: service_started
+    claims:
       condition: service_started
     keycloak:
       condition: service_started
@@ -109,6 +116,15 @@ services:
     command: ["python", "/stack/llm_stub.py", "--host", "0.0.0.0", "--port", "8001"]
     volumes:
       - ./llm_stub.py:/stack/llm_stub.py:ro
+
+  claims:
+    image: python:3.12-slim
+    command: ["python", "/stack/claims_stub.py", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      CLAIMS_STUB_TOKEN: stack-test-claims-token
+      CLAIMS_STUB_TENANT: acme-insurance
+    volumes:
+      - ./claims_stub.py:/stack/claims_stub.py:ro
 
   init:
     image: ${CLAIMSRAG_IMAGE:-claimsrag:stack}
