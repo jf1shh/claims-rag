@@ -14,7 +14,9 @@ Enterprise-readiness item 3 (deployment proof), first part. The Phase 6.1 HNSW m
 
 Owner decision (2026-12-04): there is no AWS account or identity provider to test against, so the rest of the deployment proof is simulated: the real image against emulators (Postgres with pgvector, S3 and KMS, SQS, an OIDC server) in CI, and Kubernetes manifests.
 
-Next: build and scan the Docker image in CI; the simulated production stack with an end-to-end test; deployment manifests. Then a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: an embedding `model_id` column; tracing for the ingestion worker; the tenant is fixed per process.
+Also in this change: `.github/workflows/image.yml` builds the Docker image in CI, checks that it fails closed and starts, and scans it with Trivy (blocking on fixable HIGH or CRITICAL findings).
+
+Next: the simulated production stack with an end-to-end test; deployment manifests. Then a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: an embedding `model_id` column; tracing for the ingestion worker; the tenant is fixed per process.
 
 ## 2026-12-04: observability, part 2: OpenTelemetry tracing
 

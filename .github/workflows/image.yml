@@ -1,0 +1,100 @@
+name: image
+
+# Builds the production container image, proves it starts, and scans it for
+# known vulnerabilities. Separate from tests.yml because the build installs
+# torch and downloads the embedding and reranker models (several minutes).
+#
+# The weekly run exists because new CVEs are published against an unchanged
+# image: a scan that only runs on a code change goes stale.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: claimsrag:ci
+
+jobs:
+  build-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # Hosted runners share Docker Hub's anonymous pull limit. Log in only
+      # when both secrets exist; forks and repos without them pull anonymously.
+      - name: Log in to Docker Hub (optional)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Build image
+        run: docker build -t "$IMAGE" .
+
+      # The image defaults to APP_ENV=production, which must refuse to start
+      # without real configuration instead of serving the development identity.
+      - name: Unconfigured image refuses to start
+        run: |
+          set +e
+          timeout 120 docker run --rm "$IMAGE"
+          code=$?
+          set -e
+          if [ "$code" = 0 ] || [ "$code" = 124 ]; then
+            echo "The image started with no configuration (exit $code); it must fail closed."
+            exit 1
+          fi
+
+      - name: Image starts and answers in the development profile
+        run: |
+          docker run -d --name claimsrag-ci -p 127.0.0.1:8000:8000 \
+            -e APP_ENV=development -e SIMULATION_MODE=true "$IMAGE"
+          for _ in $(seq 60); do
+            if curl -fsS http://127.0.0.1:8000/health/ready > /dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          if [ -z "${ready:-}" ]; then docker logs claimsrag-ci; exit 1; fi
+          # The container runs as a non-root user.
+          test "$(docker exec claimsrag-ci id -u)" != 0
+          # One request through the whole pipeline with the models baked into the image.
+          curl -fsS -X POST http://127.0.0.1:8000/api/chat \
+            -H 'Content-Type: application/json' \
+            -d '{"query": "What is the glass deductible?", "engine": "simulated"}' > /dev/null \
+            || { docker logs claimsrag-ci; exit 1; }
+          docker rm -f claimsrag-ci
+
+      # The scanner below is third-party code: drop the registry login first.
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout || true
+
+      # Pinned to a full commit SHA, not a tag: in March 2026 nearly every
+      # trivy-action tag was force-pushed to a malicious commit. This job has
+      # a read-only token and, after the logout above, no credentials.
+      # Blocks on a HIGH or CRITICAL finding that has a fixed version; findings
+      # with no fix yet are not reported (same rule as the pip-audit gate).
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
