@@ -79,6 +79,11 @@ class ClusteredEmbedder:
         vector = self._centres[digest % len(self._centres)] + scale * rng.standard_normal(DIMENSIONS)
         return (vector / np.linalg.norm(vector)).astype(np.float32)
 
+    def cluster(self, text: str) -> int:
+        """Which topic centre `text` was drawn around."""
+        digest = int.from_bytes(hashlib.md5((text or "").encode(), usedforsecurity=False).digest(), "big")
+        return digest % len(self._centres)
+
     def embed_chunks(self, chunks):
         return [self._vec(chunk) for chunk in chunks]
 
@@ -126,9 +131,13 @@ def retire(dsn: str, tenants: list[str], share: float) -> int:
             conn = store._connect()
             try:
                 retired += conn.execute(
-                    "WITH changed AS (UPDATE documents SET effective_to = CASE WHEN (hashtext(filename) & 1023) < %s "
-                    "THEN DATE '2000-01-01' END WHERE tenant_id = %s AND filename LIKE 'hnsw\\_doc\\_%%' "
-                    "RETURNING effective_to) SELECT count(effective_to) FROM changed",
+                    # Only rows whose date changes are written: rewriting all of them on every run
+                    # bloats the table and moves the planner's statistics between measurements.
+                    "WITH wanted AS (SELECT id, CASE WHEN (hashtext(filename) & 1023) < %s THEN DATE '2000-01-01' END AS ends "
+                    "FROM documents WHERE tenant_id = %s AND filename LIKE 'hnsw\\_doc\\_%%'), "
+                    "changed AS (UPDATE documents d SET effective_to = w.ends FROM wanted w "
+                    "WHERE d.id = w.id AND d.effective_to IS DISTINCT FROM w.ends RETURNING 1) "
+                    "SELECT (SELECT count(*) FROM wanted WHERE ends IS NOT NULL), (SELECT count(*) FROM changed)",
                     (int(round(share * 1024)), tenant)).fetchone()[0]
                 conn.commit()
             finally:
@@ -159,6 +168,8 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
     returned = {"exact": [], "hnsw": []}
     recall_top4: list[float] = []
     recall_pool: list[float] = []
+    recall_related: list[float] = []
+    padded = 0
     fallbacks = 0
     for tenant in tenants:
         stores = {
@@ -179,16 +190,23 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
                 text = f"load query {number} for {tenant}"
                 vector = embedder.embed_query(text)
                 ids = {}
+                topic = embedder.cluster(text)
+                related: list = []
                 for mode, store in stores.items():
                     started = time.perf_counter()
                     rows = store.search_similarity(vector, text, top_k=pool, use_fts=False, candidate_pool=pool)
                     latency[mode].append((time.perf_counter() - started) * 1000.0)
                     ids[mode] = [row["id"] for row in rows]
                     returned[mode].append(len(rows))
+                    if mode == "exact":
+                        related = [row["id"] for row in rows if embedder.cluster(row.get("content", "")) == topic]
                 if ids["exact"]:
                     recall_pool.append(len(set(ids["hnsw"]) & set(ids["exact"])) / len(ids["exact"]))
                     top4 = ids["exact"][:4]
                     recall_top4.append(len(set(ids["hnsw"]) & set(top4)) / len(top4))
+                    padded += len(related) < len(ids["exact"])
+                if related:
+                    recall_related.append(len(set(ids["hnsw"]) & set(related)) / len(related))
             fallbacks += getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0) - warm_up_fallbacks
         finally:
             for store in stores.values():
@@ -201,6 +219,13 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
         "recall_at_4": round(statistics.fmean(recall_top4), 4) if recall_top4 else None,
         "recall_at_pool": round(statistics.fmean(recall_pool), 4) if recall_pool else None,
         "min_recall_at_pool": round(min(recall_pool), 4) if recall_pool else None,
+        # Of the exact scan's results on the query's own topic, how many the HNSW path returned.
+        # When a tenant has fewer than `pool` documents in force on a topic, the exact scan pads
+        # its results with unrelated documents, which no approximate index is expected to find:
+        # `queries_padded` counts those queries, and this figure leaves the padding out.
+        "recall_related": round(statistics.fmean(recall_related), 4) if recall_related else None,
+        "min_recall_related": round(min(recall_related), 4) if recall_related else None,
+        "queries_padded": padded,
         "returned": {mode: {"mean": round(statistics.fmean(values), 2), "min": min(values)}
                      for mode, values in returned.items() if values},
         "latency_ms": {mode: {"p50": round(_percentile(values, 0.50), 2), "p95": round(_percentile(values, 0.95), 2)}
@@ -227,11 +252,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--iterative-scan", choices=("strict_order", "relaxed_order"), default=None,
                         help="measure this hnsw.iterative_scan mode instead of the store's own (pgvector 0.8.0+)")
     parser.add_argument("--ef-search", type=int, default=None,
-                        help="measure with hnsw.ef_search raised to this (at most 1000) instead of the store's own")
+                        help="measure with hnsw.ef_search set to this (1 to 1000) instead of the store's own")
     parser.add_argument("--log-every", type=int, default=10_000)
     parser.add_argument("--out", default=None, help="write the result as JSON to this path")
     parser.add_argument("--min-recall", type=float, default=None,
                         help="exit 1 when recall at the pool size is below this")
+    parser.add_argument("--min-related-recall", type=float, default=None,
+                        help="exit 1 when recall over the query's own topic (padding left out) is below this")
     parser.add_argument("--max-fallback-share", type=float, default=None,
                         help="exit 1 when more than this share of HNSW searches fell back to the exact scan")
     args = parser.parse_args(argv)
@@ -259,18 +286,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.retire_share is not None:
         result["retire_share"] = args.retire_share
         result["retired_documents"] = retire(args.postgres_dsn, tenants, args.retire_share)
+        # Fewer documents in force per topic means more queries whose exact results are padded
+        # with unrelated documents: read `recall_related`, not `recall_at_pool`, for this run.
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
                           args.hnsw_candidates, args.iterative_scan, args.ef_search))
     result["iterative_scan"] = args.iterative_scan or PostgresVectorStore.hnsw_iterative_scan
     result["ef_search_override"] = args.ef_search
     result["pgvector"] = pgvector_version(args.postgres_dsn)
     result["hnsw_fallback_share"] = round(result["hnsw_exact_fallbacks"] / max(1, result["queries"]), 4)
+    # An approximate index does not return the unrelated padding. If it matched the exact scan
+    # on every padded query, the planner most likely answered without the index.
+    result["suspect_exact_plan"] = bool(result["queries_padded"] >= 5 and result["recall_at_pool"] == 1.0
+                                        and result["hnsw_exact_fallbacks"] == 0)
     text = json.dumps(result, indent=2)
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     if args.min_recall is not None and (result["recall_at_pool"] or 0.0) < args.min_recall:
         print(f"FAIL: recall at pool {result['recall_at_pool']} is below {args.min_recall}", file=sys.stderr)
+        return 1
+    if args.min_related_recall is not None and (result["recall_related"] or 0.0) < args.min_related_recall:
+        print(f"FAIL: recall on the query's own topic {result['recall_related']} is below {args.min_related_recall}",
+              file=sys.stderr)
         return 1
     if args.max_fallback_share is not None and result["hnsw_fallback_share"] > args.max_fallback_share:
         print(f"FAIL: {result['hnsw_fallback_share']:.0%} of HNSW searches fell back to the exact scan "

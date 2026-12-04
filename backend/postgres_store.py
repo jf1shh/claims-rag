@@ -642,8 +642,8 @@ class PostgresVectorStore:
         iterative = self._pgvector_at_least(conn, (0, 8, 0))
         ef_search = (_HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan
                      else min(_HNSW_MAX_EF_SEARCH, knn_lim * _HNSW_EF_SEARCH_FACTOR))
-        if self.hnsw_ef_search:  # measurement override (scripts/measure_hnsw_recall.py)
-            ef_search = max(ef_search, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
+        if self.hnsw_ef_search and not self._hnsw_wide_scan:  # measurement override (scripts/measure_hnsw_recall.py)
+            ef_search = max(1, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
         rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of)
         if rows is None and not iterative and ef_search < _HNSW_MAX_EF_SEARCH:
             self._hnsw_wide_scan = True
