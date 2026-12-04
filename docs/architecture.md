@@ -67,6 +67,9 @@ claims-rag/
 │   ├── ocr_fallback_worker.py  ← standalone Docling OCR entry point, run under .venv-docling/ (2026-10-31)
 ├── scripts/
 │   ├── setup_docling_ocr.sh    ← builds .venv-docling/ (Python 3.13, CPU torch+torchvision, then docling) (2026-10-31)
+│   ├── restore_drill.py        ← backup-and-restore drill for the Postgres state: dump, restore, compare (2026-12-04)
+│   ├── reconcile_storage.py    ← index against document storage after a restore; undelete on a versioned bucket (2026-12-04)
+├── deploy/monitoring/          ← Prometheus alert rules and their promtool unit tests (2026-12-04)
 ├── frontend/
 │   ├── index.html              ← Claims Handler Dashboard UI
 │   ├── style.css               ← ClaimCenter/Jutro light-mode styling
@@ -113,6 +116,16 @@ claims-rag/
 - HTTP adapter contract: `GET {base}/claims?limit=N` returns `{"claims": [...]}`; `GET {base}/claims/{id}` returns `{"claim", "evidence", "related_claims"}` or 404. Bearer token and `X-Tenant-ID` on every call; no redirects; 8 MB cap; answers cached `CLAIMS_API_CACHE_SECONDS`, and served up to `CLAIMS_API_STALE_SECONDS` old when a refresh fails.
 - Failure: `ClaimsSourceUnavailable` becomes HTTP 503 with `Retry-After` (one exception handler in `backend/api.py`). Chat routes fetch the claim before any work starts. Readiness does not depend on the claims system.
 - Full reference: `docs/operations/claims-source.md`. Proven in the simulated production stack against `deploy/stack/claims_stub.py`.
+
+## Backup and restore contract (2026-12-04)
+
+- State to back up: the Postgres database (index, audit log, job records, rate limits) and the S3 bucket (source documents, one prefix per tenant) with its KMS key. Queues and caches are not backed up.
+- A backup or a restore check connects as a role that reads every tenant (superuser, or `BYPASSRLS` with `pg_read_all_data`). The application role cannot: row-level security is forced on it.
+- `scripts/restore_drill.py`: `run(source_dsn, admin_dsn=, dump_file=, scratch_db=, keep=, restored_dsn=, allow_older=)` returns `{"ok", "mode", "checks": [{"name", "ok", "detail"}], "rows", "audit", "dump_bytes", "timings"}`. Exact mode compares every table in `public` row for row from one snapshot; older-copy mode requires each restored audit chain to be a prefix of the source chain. Exit 0 pass, 1 failed check, 2 could not run.
+- `scripts/reconcile_storage.py`: `reconcile(store)` returns `{"ok", "documents_with_a_source", "objects_in_storage", "missing", "unreferenced"}` for the configured tenant; exit 1 when a source is missing. `restore_deleted` removes delete markers on a versioned S3 bucket.
+- The bucket should be versioned. The application deletes every version of an object it deletes (a purge is final); a delete marker therefore means a delete from outside the application.
+- Alert rules live in `deploy/monitoring/prometheus-alerts.yml`; every rule names only exported metrics and links a section of `docs/operations/incident-runbook.md` (`tests/test_monitoring_rules.py`).
+- Full reference: `docs/operations/backup-restore.md`. Proven on Postgres with pgvector and on an S3 emulator, not on a managed cloud service.
 
 ## Shared state contract (2026-12-04)
 

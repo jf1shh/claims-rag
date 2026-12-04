@@ -2,6 +2,18 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Compliance pack, part 1: backup and restore, alerts, incident runbook
+
+Enterprise-readiness item 5, first of three parts. Backups, restores and incident response were "deployment responsibilities" with nothing to run or read.
+
+- **`scripts/restore_drill.py`**: dumps the Postgres state, restores it into a scratch database and compares the two: rows, row-level security flags and policies, the audit log's append-only triggers, every tenant's audit hash chain, pgvector, indexes, nearest-neighbour results. The dump and the comparison read one snapshot, so it is exact on a live database. `--restored-dsn ... --allow-older` checks a provider restore (snapshot, point in time): each restored audit chain must be a prefix of the live one. It refuses the application role, which row-level security stops from reading every tenant.
+- **`scripts/reconcile_storage.py`**: after a restore, lists indexed documents whose source object is missing from storage; `--restore-deleted` removes delete markers on a versioned bucket. The stack's bucket is now versioned, and the application's own deletes still remove every version.
+- **`deploy/monitoring/prometheus-alerts.yml`**: 14 alerts on the metrics the application already exports, each linked to a runbook section, with promtool unit tests beside them.
+- **Guides**: `docs/operations/backup-restore.md`, `docs/operations/incident-runbook.md`.
+- **Proof**: `tests/test_restore_drill.py` (21; ten kinds of damage to a restored copy each fail the matching check), `tests/test_reconcile_storage.py` (7), `tests/test_monitoring_rules.py` (7). The `image` workflow runs the drill and the reconciliation on the Compose stack after the end-to-end test, and a new `alert-rules` job runs promtool.
+- **Not proven**: Amazon RDS snapshots and point-in-time recovery, real S3 versioning and lifecycle rules, KMS key loss, and the runbook in a real incident. The drill's `--restored-dsn` form is what to run on real infrastructure first.
+- Next: retention (audit log archive and expiry, document retention), then the two open governance gaps, then eval rigor.
+
 ## 2026-12-04: Claims-source adapter
 
 Enterprise-readiness item 4. Until now every environment, production included, served the six synthetic demo claims from `backend/agentic_router.py`.
@@ -14,7 +26,7 @@ Enterprise-readiness item 4. Until now every environment, production included, s
 - **Proof**: `deploy/stack/claims_stub.py` stands in for a claims system in the Compose stack and the kind overlay, both in production mode with `CLAIMS_SOURCE=http`; `e2e.py` grew from 39 to 53 checks. Verified locally against the process stack (53 of 53); the container runs are the `image` workflow's.
 - **Guide**: `docs/operations/claims-source.md`. **Tests**: `tests/test_claims_source.py`.
 - **Not proven**: a real claims system (Guidewire, Duck Creek). The adapter that maps one to the record contract is the integrator's to write; the contract, the stand-in and the validation are what this repo provides.
-- Next: the compliance pack (backup and restore, retention, incident runbook, the two open governance gaps), then eval rigor.
+- Next: the compliance pack (see the section above for part 1).
 
 ## 2026-12-04: Kubernetes manifests, proven on kind
 

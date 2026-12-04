@@ -1,0 +1,176 @@
+# Prometheus alerting rules for ClaimsRAG.
+#
+# Load with `rule_files:` in prometheus.yml, or wrap the `groups:` list in a PrometheusRule
+# object for the Prometheus Operator. The scrape job must be named `claimsrag` for
+# ClaimsRAGTargetDown (or change the selector), and must send METRICS_TOKEN as a bearer token.
+#
+# severity: page   = someone is woken up; users are affected or evidence is at risk.
+# severity: ticket = look at it during working hours.
+#
+# Every `runbook` is a section of docs/operations/incident-runbook.md. The thresholds are
+# starting points measured on nothing but the test stack: tune them to your traffic.
+#
+# CI checks this file with `promtool check rules` and runs prometheus-alerts.test.yml with
+# `promtool test rules`; tests/test_monitoring_rules.py checks that every metric named here
+# is one the application exports and that every runbook section exists.
+#
+# The worker, reranker, rate-limit and pool metrics are gauges that count since the process
+# started, so these rules use delta() on them. A restart makes the delta negative, which
+# never fires. A labelled counter has no sample until its first increment, so the very first
+# rejection or denial after a start is not counted by rate() or increase().
+
+groups:
+  - name: claimsrag-availability
+    rules:
+      - alert: ClaimsRAGTargetDown
+        expr: up{job="claimsrag"} == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: A ClaimsRAG replica cannot be scraped.
+          description: Prometheus has not reached this replica's /metrics for 5 minutes. The replica is down, not ready, or the scrape token changed.
+          runbook: docs/operations/incident-runbook.md#the-api-is-down-or-failing
+
+      - alert: ClaimsRAGHighErrorRate
+        expr: |
+          sum(rate(claimsrag_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(claimsrag_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 5% of requests are failing with a 5xx status.
+          description: The share of 5xx responses across all replicas has been above 5% for 10 minutes.
+          runbook: docs/operations/incident-runbook.md#the-api-is-down-or-failing
+
+      - alert: ClaimsRAGChatFailing
+        expr: |
+          sum(rate(claimsrag_audited_actions_total{event="chat", outcome=~"failed|timeout"}[10m]))
+            / sum(rate(claimsrag_audited_actions_total{event="chat"}[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 10% of chat requests fail or time out.
+          description: Chats recorded in the audit log with outcome failed or timeout have been above 10% of all chats for 10 minutes.
+          runbook: docs/operations/incident-runbook.md#chat-is-slow-or-failing
+
+      - alert: ClaimsRAGChatSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(claimsrag_http_request_duration_seconds_bucket{route="/api/chat"}[15m]))) > 60
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The slowest 5% of chat answers take more than 60 seconds.
+          description: The 95th percentile of POST /api/chat has been above 60 seconds for 15 minutes. Look at claimsrag_stage_duration_seconds to see which step is slow.
+          runbook: docs/operations/incident-runbook.md#chat-is-slow-or-failing
+
+      - alert: ClaimsRAGTurningRequestsAway
+        expr: sum(rate(claimsrag_request_rejections_total{reason="capacity"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Replicas are refusing requests because they are at capacity.
+          description: Requests have been answered 503 at the concurrency cap for 10 minutes. Add replicas or raise the cap if the nodes have headroom.
+          runbook: docs/operations/incident-runbook.md#chat-is-slow-or-failing
+
+  - name: claimsrag-integrity
+    rules:
+      - alert: ClaimsRAGAuditWriteFailures
+        expr: sum(increase(claimsrag_audit_write_failures_total[15m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: Audit events could not be written.
+          description: At least one action failed in the last 15 minutes because its audit event could not be stored. Users see errors, and the audit store needs attention now.
+          runbook: docs/operations/incident-runbook.md#audit-events-cannot-be-written
+
+      - alert: ClaimsRAGDeniedRequestsSpike
+        expr: sum(increase(claimsrag_audited_actions_total{outcome="denied"}[15m])) > 50
+        labels:
+          severity: ticket
+        annotations:
+          summary: An unusual number of requests were denied.
+          description: More than 50 audited actions were denied in 15 minutes. This is either a wrong assignment feed or someone probing for claims they may not see.
+          runbook: docs/operations/incident-runbook.md#denied-requests-spike
+
+  - name: claimsrag-dependencies
+    rules:
+      - alert: ClaimsRAGClaimsSystemUnavailable
+        expr: sum(rate(claimsrag_request_rejections_total{reason="claims_source_unavailable"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: The claims system is not answering.
+          description: Claim-scoped requests have been answered 503 for 5 minutes because the claims system could not be reached and the cached record was too old.
+          runbook: docs/operations/incident-runbook.md#the-claims-system-is-unavailable
+
+      - alert: ClaimsRAGModelEndpointErrors
+        expr: |
+          sum(rate(claimsrag_stage_duration_seconds_count{stage=~"llm_.*", outcome="error"}[10m]))
+            / sum(rate(claimsrag_stage_duration_seconds_count{stage=~"llm_.*"}[10m])) > 0.2
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 20% of calls to the model endpoint fail.
+          description: Model calls (planning, synthesis and the answer checks) have been failing above 20% for 10 minutes.
+          runbook: docs/operations/incident-runbook.md#the-model-endpoint-is-failing
+
+      - alert: ClaimsRAGRateLimitFallback
+        expr: sum(delta(claimsrag_rate_limit_fallback_checks[10m])) > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Rate limits are being counted per replica because the database is unreachable.
+          description: The shared rate-limit window could not be reached, so each replica is counting on its own. The same outage makes audit writes fail.
+          runbook: docs/operations/incident-runbook.md#the-database-is-unreachable-or-saturated
+
+      - alert: ClaimsRAGConnectionPoolSaturated
+        expr: |
+          max by (instance) (claimsrag_postgres_state_requests_waiting) > 0
+            or max by (instance) (claimsrag_postgres_vector_store_requests_waiting) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Requests are waiting for a database connection.
+          description: A replica has had callers queued for a pooled connection for 10 minutes. The pool is too small for the load, or the database is slow.
+          runbook: docs/operations/incident-runbook.md#the-database-is-unreachable-or-saturated
+
+  - name: claimsrag-ingestion
+    rules:
+      - alert: ClaimsRAGIngestionPollFailing
+        expr: sum(delta(claimsrag_ingestion_worker_poll_failures[15m])) > 5
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: Ingestion workers cannot read the queue.
+          description: Worker polls keep failing, so uploaded documents stay queued. The queue or the database is unreachable from the replicas.
+          runbook: docs/operations/incident-runbook.md#ingestion-is-stuck-or-dead-lettering
+
+      - alert: ClaimsRAGIngestionDeadLetters
+        expr: sum(delta(claimsrag_ingestion_worker_dead_lettered[30m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Documents were moved to the dead-letter queue.
+          description: At least one upload failed every retry in the last 30 minutes and was set aside. Its job record says why.
+          runbook: docs/operations/incident-runbook.md#ingestion-is-stuck-or-dead-lettering
+
+      - alert: ClaimsRAGRerankerOverloaded
+        expr: sum(delta(claimsrag_reranker_overload_rejections[10m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The reranker queue is full.
+          description: Rerank requests have been rejected for 10 minutes because the local batch queue was full. Searches are slower or failing on those replicas.
+          runbook: docs/operations/incident-runbook.md#chat-is-slow-or-failing

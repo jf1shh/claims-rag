@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def collect(store, apply=False):
+def inventory(store):
+    """(referenced, stored): the source keys the index points at, and the keys in storage."""
     from backend.source_storage import source_store
     from backend.blob_store import S3DocumentBlobStore
     blobs = source_store(store)
@@ -28,11 +29,18 @@ def collect(store, apply=False):
     if isinstance(blobs, S3DocumentBlobStore):
         prefix = blobs.tenant_id + '/'
         pages = blobs._client.get_paginator('list_objects_v2').paginate(Bucket=blobs.bucket, Prefix=prefix + 'versions/')
-        candidates = [entry['Key'][len(prefix):] for page in pages for entry in page.get('Contents', [])]
+        stored = {entry['Key'][len(prefix):] for page in pages for entry in page.get('Contents', [])}
     else:
-        candidates = [path.relative_to(blobs.root).as_posix() for path in (blobs.root / 'versions').rglob('*') if path.is_file()]
-    garbage = sorted(set(candidates) - referenced)
+        stored = {path.relative_to(blobs.root).as_posix() for path in (blobs.root / 'versions').rglob('*') if path.is_file()}
+    return referenced, stored
+
+
+def collect(store, apply=False):
+    from backend.source_storage import source_store
+    referenced, stored = inventory(store)
+    garbage = sorted(stored - referenced)
     if apply:
+        blobs = source_store(store)
         for key in garbage:
             blobs.delete(key)
     return garbage

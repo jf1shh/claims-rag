@@ -205,3 +205,27 @@ def test_given_the_image_then_it_contains_what_the_stack_runs_inside_it():
     dockerfile = (STACK.parents[1] / "Dockerfile").read_text(encoding="utf-8")
     assert "scripts/verify_audit_chain.py" in dockerfile  # run by the CI step and by operators
     assert "COPY alembic/ alembic/" in dockerfile  # the init service runs the migrations from the image
+
+
+def test_given_the_image_then_it_contains_the_backup_tools_the_ci_drill_runs():
+    dockerfile = (STACK.parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    workflow = (STACK.parents[1] / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
+    for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py"):
+        assert script in dockerfile, f"{script} is not copied into the image"
+    for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py"):
+        assert f"python {script}" in workflow, f"the image workflow no longer runs {script}"
+    # The image has no pg_dump, so the workflow must hand the drill a copy that is already restored.
+    assert "--restored-dsn" in workflow and "pg_restore" in workflow
+
+
+def test_given_the_stack_bucket_then_it_is_versioned_like_the_backup_guide_asks():
+    import boto3
+    from moto import mock_aws
+
+    init_aws = _load("init_aws")
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        init_aws.ensure_bucket(s3)
+        init_aws.ensure_bucket(s3)  # idempotent
+        assert s3.get_bucket_versioning(Bucket=init_aws.BUCKET).get("Status") == "Enabled"
+        assert s3.get_public_access_block(Bucket=init_aws.BUCKET)["PublicAccessBlockConfiguration"]["BlockPublicAcls"]
