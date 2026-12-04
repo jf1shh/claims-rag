@@ -1,0 +1,28 @@
+# Creates the bucket, the KMS key and the queues in the emulator. Against real
+# AWS this is infrastructure code (Terraform, CloudFormation), not a Job.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stack-aws-init
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      containers:
+        - name: init
+          image: claimsrag
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/stack/init_aws.py", "--endpoint", "http://moto:5000"]
+          envFrom:
+            - secretRef:
+                name: claimsrag-secrets
+          volumeMounts:
+            - name: stack-files
+              mountPath: /stack
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files

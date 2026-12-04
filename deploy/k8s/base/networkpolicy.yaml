@@ -1,0 +1,28 @@
+# Who may reach the API pods. Only pods labelled `claimsrag.io/client: "true"`
+# in this namespace, and any pod in a namespace carrying that label (label the
+# ingress controller's and the metrics scraper's namespaces). Enforced only if
+# the cluster's network plugin implements NetworkPolicy.
+#
+# Egress is not restricted here: the destinations (Postgres, AWS endpoints, the
+# identity provider, the model server) are specific to each installation. Add
+# an egress policy in the overlay once they are known.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: claimsrag-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: claimsrag
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              claimsrag.io/client: "true"
+        - namespaceSelector:
+            matchLabels:
+              claimsrag.io/client: "true"
+      ports:
+        - protocol: TCP
+          port: 8000

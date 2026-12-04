@@ -752,3 +752,67 @@ def test_heartbeat_renews_the_job_claim_each_tick():
     heartbeat.stop()
     assert len(renewals) >= 2
     assert len(renewals) == len(queue.extend_calls)
+
+
+class _UnreachableQueue:
+    """Raises from the first N polls: the queue is unreachable, or does not exist yet."""
+
+    def __init__(self, inner, failures: int):
+        self._inner = inner
+        self.failures = failures
+        self.polls = 0
+
+    def dequeue(self):
+        self.polls += 1
+        if self.polls <= self.failures:
+            raise ConnectionError("queue unreachable")
+        return self._inner.dequeue()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_given_failed_polls_when_the_queue_comes_back_then_the_worker_is_still_running(harness, caplog):
+    """Found by the first Kubernetes run (2026-12-04): the pods started before the queue
+    existed, the first poll raised, the polling thread ended, and every upload after that
+    stayed `queued` on a replica that still reported ready."""
+    queue, blob, store = harness
+    blob.put("global/labor.txt", LABOR_TEXT.encode(), "text/plain")
+    queue.enqueue(_job_message("labor.txt", "global/labor.txt"))
+    flaky = _UnreachableQueue(queue, failures=2)
+    worker = _worker((flaky, blob, store), poll_interval_seconds=0.01)
+
+    with caplog.at_level("INFO", logger="backend.ingestion_worker"):
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while worker.stats()["indexed"] < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        finally:
+            worker.stop()
+
+    assert worker.stats()["indexed"] == 1
+    assert worker.stats()["poll_failures"] == 2
+    assert "poll failed (ConnectionError), attempt 1" in caplog.text
+    assert "recovered after 2 failed poll(s)" in caplog.text
+
+
+def test_given_repeated_failed_polls_then_the_wait_grows_and_is_capped(harness):
+    from backend import ingestion_worker
+
+    queue, blob, store = harness
+    worker = _worker((_UnreachableQueue(queue, failures=10**6), blob, store), poll_interval_seconds=1.0)
+    waits = []
+
+    class _Stop:
+        def is_set(self):
+            return len(waits) >= 8
+
+        def wait(self, seconds):
+            waits.append(seconds)
+
+    worker.run_forever(stop_event=_Stop())
+
+    assert waits[:5] == [2.0, 4.0, 8.0, 16.0, 30.0]
+    assert set(waits[5:]) == {ingestion_worker._MAX_POLL_BACKOFF_SECONDS}
+    assert worker.stats()["poll_failures"] == 8

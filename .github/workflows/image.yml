@@ -46,7 +46,13 @@ jobs:
 
       # Before the long build, so a bad tag in the stack file fails in seconds.
       - name: Pull the production stack's emulator images
-        run: docker compose -f deploy/stack/docker-compose.yml pull postgres moto keycloak llm
+        run: |
+          docker compose -f deploy/stack/docker-compose.yml pull postgres moto keycloak llm
+          # Used by the Kubernetes step below; both ship with the hosted runner.
+          kind version
+          kubectl version --client
+          # The base must build on its own, without the overlay.
+          kubectl kustomize deploy/k8s/base > /dev/null
 
       - name: Build image
         run: docker build -t "$IMAGE" .
@@ -101,6 +107,73 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose -f deploy/stack/docker-compose.yml down -v || true
+
+      # deploy/k8s/base is what an operator starts from. Here it is applied to a
+      # throwaway kind cluster through the kind overlay, which adds the same
+      # emulators as the Compose stack, and the same end-to-end test runs as a
+      # Job against the Service. Then: the container really is non-root with a
+      # read-only root filesystem, a rolling restart completes, and the audit
+      # chain is intact.
+      - name: Kubernetes manifests on a kind cluster
+        run: |
+          k="kubectl -n claimsrag"
+          diagnose() {
+            $k get pods,jobs,deployments -o wide || true
+            $k get events --sort-by=.lastTimestamp | tail -n 40 || true
+            for target in deployment/claimsrag job/claimsrag-migrate job/stack-aws-init job/stack-e2e deployment/keycloak; do
+              echo "--- logs: $target"; $k logs "$target" --all-containers --tail 80 || true
+            done
+            for pod in $($k get pods -l app.kubernetes.io/name=claimsrag -o name); do
+              echo "--- warnings and errors: $pod"
+              $k logs "$pod" --all-containers | grep -E '"level": "(WARNING|ERROR|CRITICAL)"|Traceback' | tail -n 40 || true
+            done
+          }
+          trap diagnose ERR
+          kind create cluster --wait 120s
+          # `kind load docker-image` imports every platform an image's index lists. A pulled
+          # multi-platform image has only this runner's platform on disk, so that import
+          # stops with "content digest ... not found". Save one platform and load the archive.
+          archive="$RUNNER_TEMP/kind-image.tar"
+          load() {
+            docker save --platform linux/amd64 "$1" -o "$archive" && kind load image-archive "$archive"
+          }
+          load "$IMAGE" || kind load docker-image "$IMAGE"
+          for image in pgvector/pgvector:pg16 motoserver/moto:5.2.6 quay.io/keycloak/keycloak:26.8.0 python:3.12-slim; do
+            # Preloading saves a pull; an image that cannot be preloaded is pulled by the node.
+            load "$image" || echo "::warning::could not preload $image; the node will pull it"
+          done
+          rm -f "$archive"
+          kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
+          $k create configmap stack-files \
+            --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/init_aws.py \
+            --from-file=deploy/stack/e2e.py --from-file=deploy/stack/init_db.sql \
+            --from-file=deploy/stack/keycloak/claimsrag-realm.json
+          kubectl apply -k deploy/k8s/overlays/kind
+          $k wait --for=condition=complete job/claimsrag-migrate job/stack-aws-init --timeout=300s
+          $k rollout status deployment/claimsrag --timeout=420s
+          $k apply -f deploy/k8s/overlays/kind/e2e-job.yaml
+          result=""
+          for _ in $(seq 160); do
+            result=$($k get job stack-e2e -o jsonpath='{.status.succeeded}/{.status.failed}')
+            case "$result" in 1/*|*/1) break ;; esac
+            sleep 3
+          done
+          $k logs job/stack-e2e
+          case "$result" in 1/*) ;; *) echo "The end-to-end Job did not succeed ($result)."; false ;; esac
+          # Not root, and the image's own filesystem cannot be written.
+          test "$($k exec deployment/claimsrag -- id -u)" = 1000
+          if $k exec deployment/claimsrag -- touch /app/probe 2>/dev/null; then
+            echo "The root filesystem is writable."; false
+          fi
+          $k exec deployment/claimsrag -- python scripts/verify_audit_chain.py
+          # Replace every pod, one at a time, without dropping below two ready.
+          $k rollout restart deployment/claimsrag
+          $k rollout status deployment/claimsrag --timeout=420s
+          test "$($k get deployment claimsrag -o jsonpath='{.status.readyReplicas}')" = 2
+
+      - name: Delete the kind cluster
+        if: always()
+        run: kind delete cluster || true
 
       # The scanner below is third-party code: drop the registry login first.
       - name: Log out of Docker Hub

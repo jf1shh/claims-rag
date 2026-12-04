@@ -1,0 +1,18 @@
+# Points the application at the emulators. The two *_ENDPOINT_URL keys exist
+# only here: against real AWS they are left unset.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: claimsrag-config
+data:
+  TENANT_ID: acme-insurance
+  CORS_ORIGINS: https://claims.example.test
+  OBJECT_STORAGE_BUCKET: claimsrag-documents
+  S3_SSE_KMS_KEY_ID: alias/claimsrag-documents
+  S3_ENDPOINT_URL: http://moto:5000
+  SQS_ENDPOINT_URL: http://moto:5000
+  SQS_QUEUE_URL: http://moto:5000/123456789012/claimsrag-ingestion
+  SQS_DLQ_URL: http://moto:5000/123456789012/claimsrag-ingestion-dlq
+  OIDC_ISSUER: http://keycloak:8080/realms/claimsrag
+  LLM_BASE_URL: http://llm:8001
+  LLM_MODEL: stack-stub

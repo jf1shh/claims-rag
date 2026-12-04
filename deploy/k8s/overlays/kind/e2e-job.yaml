@@ -1,0 +1,41 @@
+# The end-to-end test (deploy/stack/e2e.py) as a Job. Applied on its own, after
+# the Deployment has rolled out; it is not part of the kustomization.
+# Both URLs are the Service, so requests spread over the replicas.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stack-e2e
+  namespace: claimsrag
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        claimsrag.io/client: "true"   # admitted by the base NetworkPolicy
+    spec:
+      enableServiceLinks: false
+      restartPolicy: Never
+      containers:
+        - name: e2e
+          image: claimsrag:ci
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/stack/e2e.py"]
+          envFrom:
+            - configMapRef:
+                name: claimsrag-config
+            - secretRef:
+                name: claimsrag-secrets
+          env:
+            - {name: APP_URL, value: "http://claimsrag"}
+            - {name: APP_URL_2, value: "http://claimsrag"}
+            - {name: OIDC_TOKEN_URL, value: "http://keycloak:8080/realms/claimsrag/protocol/openid-connect/token"}
+            - {name: OIDC_OTHER_TENANT_CLIENT_ID, value: other-tenant-portal}
+            - {name: STACK_USER_PASSWORD, value: stack-test-password}
+          volumeMounts:
+            - name: stack-files
+              mountPath: /stack
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files

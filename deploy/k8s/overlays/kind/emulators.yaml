@@ -1,0 +1,163 @@
+# Stand-ins for the managed services. Same images and files as deploy/stack.
+# enableServiceLinks is off everywhere: a Service named `moto` would otherwise
+# inject MOTO_PORT=tcp://..., which the moto server reads as its listen port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: postgres}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: postgres}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: POSTGRES_PASSWORD, value: stack-test-superuser-password}
+            - {name: POSTGRES_DB, value: claimsrag}
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "claimsrag"]
+            periodSeconds: 3
+          volumeMounts:
+            - name: stack-files
+              mountPath: /docker-entrypoint-initdb.d/init_db.sql
+              subPath: init_db.sql
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app.kubernetes.io/name: postgres}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moto
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: moto}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: moto}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: moto
+          image: motoserver/moto:5.2.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          readinessProbe:
+            httpGet: {path: /moto-api/, port: 5000}
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moto
+spec:
+  selector: {app.kubernetes.io/name: moto}
+  ports:
+    - port: 5000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: keycloak}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: keycloak}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.8.0
+          imagePullPolicy: IfNotPresent
+          args: ["start-dev", "--import-realm"]
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /realms/claimsrag/.well-known/openid-configuration, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 60
+          volumeMounts:
+            - name: stack-files
+              mountPath: /opt/keycloak/data/import/claimsrag-realm.json
+              subPath: claimsrag-realm.json
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+spec:
+  selector: {app.kubernetes.io/name: keycloak}
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: llm}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: llm}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: llm
+          image: python:3.12-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/stack/llm_stub.py", "--host", "0.0.0.0", "--port", "8001"]
+          ports:
+            - containerPort: 8001
+          readinessProbe:
+            httpGet: {path: /v1/models, port: 8001}
+            periodSeconds: 3
+          volumeMounts:
+            - name: stack-files
+              mountPath: /stack
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm
+spec:
+  selector: {app.kubernetes.io/name: llm}
+  ports:
+    - port: 8001

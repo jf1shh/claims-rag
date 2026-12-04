@@ -1,0 +1,22 @@
+# ClaimsRAG on Kubernetes: the application only. Postgres (with pgvector), S3,
+# KMS, SQS, the identity provider and the model server are managed services
+# outside this directory.
+#
+# Use it through an overlay that sets the image, patches the ConfigMap and
+# supplies the `claimsrag-secrets` Secret. deploy/k8s/overlays/kind is a working
+# example (against emulators) and is what CI applies.
+# See docs/operations/kubernetes.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - migrate-job.yaml
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: claimsrag
