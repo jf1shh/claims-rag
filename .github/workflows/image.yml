@@ -126,8 +126,19 @@ jobs:
           }
           trap diagnose ERR
           kind create cluster --wait 120s
-          kind load docker-image "$IMAGE" pgvector/pgvector:pg16 motoserver/moto:5.2.6 \
-            quay.io/keycloak/keycloak:26.8.0 python:3.12-slim
+          # `kind load docker-image` imports every platform an image's index lists. A pulled
+          # multi-platform image has only this runner's platform on disk, so that import
+          # stops with "content digest ... not found". Save one platform and load the archive.
+          archive="$RUNNER_TEMP/kind-image.tar"
+          load() {
+            docker save --platform linux/amd64 "$1" -o "$archive" && kind load image-archive "$archive"
+          }
+          load "$IMAGE" || kind load docker-image "$IMAGE"
+          for image in pgvector/pgvector:pg16 motoserver/moto:5.2.6 quay.io/keycloak/keycloak:26.8.0 python:3.12-slim; do
+            # Preloading saves a pull; an image that cannot be preloaded is pulled by the node.
+            load "$image" || echo "::warning::could not preload $image; the node will pull it"
+          done
+          rm -f "$archive"
           kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
           $k create configmap stack-files \
             --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/init_aws.py \

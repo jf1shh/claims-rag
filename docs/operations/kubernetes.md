@@ -62,7 +62,7 @@ The application refuses to start on an incomplete production configuration, so a
 ```bash
 kind create cluster
 docker build -t claimsrag:ci .
-kind load docker-image claimsrag:ci
+docker save --platform linux/amd64 claimsrag:ci -o /tmp/claimsrag.tar && kind load image-archive /tmp/claimsrag.tar
 kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
 kubectl -n claimsrag create configmap stack-files \
   --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/init_aws.py \
