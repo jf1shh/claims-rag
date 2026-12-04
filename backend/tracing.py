@@ -7,6 +7,11 @@ span per request and binds the app's `Tracing` to a context variable, and
 `metrics.stage()` opens a child span for every timed pipeline step, so a step
 is measured and traced by the same line of code.
 
+The ingestion worker is not a request: it opens a consumer span per queued
+message (`start_job`). An upload request leaves its `traceparent` on the
+message it queues, so the worker's span, and the fetch, parse and index steps
+under it, belong to the same trace as the upload.
+
 The OpenTelemetry SDK and exporter are imported inside `Tracing.__init__`,
 never at module top: with `TRACING_ENABLED=false` (the default) they are not
 loaded, no exporter thread exists and every function here is a no-op. (The
@@ -23,7 +28,8 @@ environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADER
 What a span may carry, because spans leave the process:
 
 * the HTTP method, the route template, the status code, the request id, the
-  step name and its outcome;
+  step name and its outcome; for a queued job, its action, its outcome and
+  its job id (a random id this application minted);
 * never a tenant, subject, claim id, filename, query, document text or model
   output, and never an exception message or stack trace (those can quote
   request data): a failed span records the exception's type name only.
@@ -112,6 +118,37 @@ class Tracing:
         finally:
             span.end()
 
+    # -- background job spans (the ingestion worker) ------------------------ #
+
+    def start_job(self, name: str, traceparent: str | None = None):
+        """Opens a consumer span for one unit of queued work and makes it
+        current. Returns a handle for `end_job`.
+
+        `traceparent` is the one the enqueuing request left on the message.
+        It is honoured without TRACING_TRUST_INCOMING: that setting is about
+        HTTP clients, and the message was written by this application (anyone
+        who can write to the queue can already do far more than pick a trace
+        id). A missing or malformed value starts a new trace."""
+        parent = self._context.Context()
+        if traceparent:
+            parent = self._propagator.extract({"traceparent": str(traceparent)}, context=parent)
+        span = self._tracer.start_span(name, context=parent, kind=self._trace.SpanKind.CONSUMER)
+        token = self._context.attach(self._trace.set_span_in_context(span, parent))
+        return span, token
+
+    def end_job(self, handle, *, outcome: str, attributes: Mapping[str, str] | None = None,
+                error_type: str | None = None) -> None:
+        """Ends a job span. `error_type` (an exception's type name, never its
+        message) marks the span as failed."""
+        span, token = handle
+        self._context.detach(token)
+        span.set_attribute("claimsrag.outcome", outcome)
+        for key, value in (attributes or {}).items():
+            span.set_attribute(key, value)
+        if error_type is not None:
+            span.set_status(self._trace.Status(self._trace.StatusCode.ERROR, error_type))
+        span.end()
+
     # -- pipeline step spans (driven by metrics.stage) ---------------------- #
 
     def start_stage(self, name: str, detached: bool):
@@ -167,6 +204,12 @@ def inject_headers(headers: MutableMapping[str, str]) -> MutableMapping[str, str
     if tracing is not None:
         tracing.inject(headers)
     return headers
+
+
+def current_traceparent() -> str | None:
+    """The W3C `traceparent` of the current span, to leave on a queued message
+    so the worker's spans join this trace. None outside a traced request."""
+    return inject_headers({}).get("traceparent")
 
 
 def current_ids() -> tuple[str, str] | None:

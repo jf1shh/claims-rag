@@ -130,7 +130,7 @@ class IngestionService:
 
         if self._queue is not None:
             # Async: hand the work to the worker and return the queued job.
-            self._queue.enqueue(
+            self._queue.enqueue(_with_trace_context(
                 {
                     "job_id": job.job_id,
                     "tenant_id": tenant_id,
@@ -140,7 +140,7 @@ class IngestionService:
                     "checksum": job.checksum,
                     "etag": job.checksum,
                 }
-            )
+            ))
             return job
 
         # Sync (legacy): index inline so callers get a completed job back.
@@ -230,7 +230,7 @@ class IngestionService:
         self._store_job(key, job)
         if self._queue is None:
             raise ValueError("submit_delete requires an ingestion queue (async mode)")
-        self._queue.enqueue(
+        self._queue.enqueue(_with_trace_context(
             {
                 "job_id": job.job_id,
                 "action": "delete",
@@ -238,7 +238,7 @@ class IngestionService:
                 "filename": filename,
                 "claim_id": claim_id,
             }
-        )
+        ))
         return job
 
     # ------------------------------------------------------------------ #
@@ -326,6 +326,18 @@ class IngestionService:
                 error_message="document indexing failed",
             )
         return job
+
+
+def _with_trace_context(payload: dict[str, Any]) -> dict[str, Any]:
+    """Adds the current request's W3C `traceparent` to a message, so the worker's spans join
+    the trace of the request that queued it. Unchanged when the request is not traced. The
+    value is two random ids and a flag: nothing about the tenant, the claim or the file."""
+    from backend import tracing
+
+    traceparent = tracing.current_traceparent()
+    if traceparent:
+        payload["traceparent"] = traceparent
+    return payload
 
 
 def _blob_key(claim_id: str | None, filename: str) -> str:

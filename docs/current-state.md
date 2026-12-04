@@ -2,6 +2,16 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: The ingestion worker is traced and its steps are timed
+
+Small enterprise-readiness item. A trace of an upload ended at "202 Accepted": the worker runs outside a request, so nothing bound the metrics or the tracer for it, and the fetch, parse and index steps were neither timed nor traced.
+
+- **One span per queued message** (`ingestion.job`), with `ingest_fetch`, `ingest_parse`, `ingest_index` or `ingest_delete` under it. The same four names are new values of `stage` on `claimsrag_stage_duration_seconds`, so ingestion time by step is on `/metrics` whether or not tracing is on.
+- **One trace from upload to index.** The upload request leaves its W3C `traceparent` (two random ids and a flag) on the message; the worker's span uses it as its parent, on whichever replica picks the message up. An S3 event or an untraced request starts its own trace.
+- **What the job span carries**: action, outcome, and the job id when it is one this application minted. No filename, claim id, tenant or document text, and no exception message; `tests/test_worker_tracing.py` (23) checks every span for them, including on a failed step and on a message with hostile field values.
+- **A handled failure is an outcome, not an error**: a retry is `rejected`, a permanent failure `dead_lettered`. Only an exception that escapes the handler marks the job span as failed.
+- **Not proven here**: spans reaching a real collector from the worker (the tests use an in-memory exporter), and the trace joining across two replicas (the tests run one worker in one process; the parent is carried in the message, so nothing about it depends on the replica). **Not traced**: individual database and S3 calls, and queue wait time.
+
 ## 2026-12-04: Legal holds in the Kubernetes test cluster
 
 Small enterprise-readiness item. A legal hold was proven on the Compose stack only; the kind overlay ran with no holds file, so the Kubernetes path had never shown that a held claim survives.
