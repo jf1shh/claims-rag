@@ -1,0 +1,10 @@
+#!/bin/sh
+# One-command tasks: ./run check | ./run eval | ./run release vX.Y.Z  (./run --help)
+# Invoke it as a file from any shell (bash, fish, zsh). Logic is in scripts/tasks.py.
+cd "$(dirname "$0")" || exit 1
+if [ -x .venv/bin/python ]; then
+    PY=.venv/bin/python
+else
+    PY=$(command -v python3 || command -v python) || { echo "error: no python found" >&2; exit 2; }
+fi
+exec "$PY" scripts/tasks.py "$@"
