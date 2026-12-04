@@ -17,7 +17,7 @@
 # whatever interface/port it's exposed on. docker-compose.yml overrides APP_ENV
 # back to development for local use and binds 127.0.0.1 only.
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
