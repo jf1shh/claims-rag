@@ -64,7 +64,17 @@ Add `"claim_id": "..."` for a document in a claim folder. The response is the do
 - **Nobody reads the dates off the document.** A person sets them. Nothing detects that a newly uploaded file supersedes an older one, and nothing warns about two current documents that disagree beyond the existing conflict check.
 - **An upload cannot carry its dates.** A document uploaded ahead of its effective date is retrievable from the moment it is indexed until the call that schedules it. Upload it, then set the date straight away.
 - **`superseded_by` is not followed.** Search does not substitute the replacement; it only leaves the retired document out.
-- **Retired documents stay in the vector index.** They are filtered after the index scan, like another tenant's rows. On Postgres with `POSTGRES_VECTOR_SEARCH_MODE=hnsw` a large retired share thins out what each scan returns. With pgvector 0.8 or later the scan continues until it has enough; on older versions searches fall back to the exact scan, which is correct and slower (measured locally on pgvector 0.6.0 with 30% of 20,000 documents retired: 90% of searches fell back, median 31 ms against 16 ms). `scripts/measure_hnsw_recall.py --retire-share` measures this, and the CI `postgres` job runs it at 30%.
+- **Retired documents stay in the vector index.** They are filtered after the index scan, like another tenant's rows, so with `POSTGRES_VECTOR_SEARCH_MODE=hnsw` a large retired share thins out what each scan returns. Measured with 30% of 20,000 documents retired, 8 tenants on one table, against the exact scan:
+
+  | pgvector | Scan settings | Recall at 15 | Fell back to exact | Median |
+  |---|---|---|---|---|
+  | 0.8.7 (CI) | as first written: scan sized to the limit, strict order | 0.884 | 0% | 11 to 12 ms |
+  | 0.8.7 (CI) | relaxed order only | 0.932 | 0% | 9 ms |
+  | 0.8.7 (CI) | four times the limit only | 0.926 | 0% | 11 ms |
+  | 0.8.7 (CI) | **four times the limit, relaxed order (what ships)** | 1.0 | 0% | 8 ms |
+  | 0.6.0 (local, no iterative scans) | what ships | 0.995 | 90% | 27 ms (exact: 16 ms) |
+
+  The first row is what this change would have shipped without the measurement: nothing failed and no search fell back, the candidate pool was just less complete (the top 4 were still right, 0.998). One run per row on a synthetic corpus: measure your own with `scripts/measure_hnsw_recall.py --retire-share`, which the CI `postgres` job now runs at 30% and fails under 0.9. On pgvector older than 0.8 a large retired share means most searches use the exact scan, which is correct and slower.
 
 ## What keeps this true
 

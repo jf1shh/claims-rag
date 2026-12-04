@@ -803,17 +803,20 @@ def test_postgres_vector_search_mode_sql_and_validation():
     _search(_scripted_store(hnsw, "hnsw"))
     (sql, params), = [(sql, params) for sql, params in hnsw.queries if "WITH nearest AS" in sql]
     assert "ORDER BY c.embedding <=> %(q)s" in sql
+    assert "WITH nearest AS MATERIALIZED" in sql and "ORDER BY sim DESC" in sql
     assert params["knn_lim"] == 120 and params["lim"] == 15 and params["t"] == "t1"
 
 
 @pytest.mark.parametrize(("version", "candidates", "expected"), [
-    ("0.8.1", 120, "120"),
+    ("0.8.1", 120, "480"),
+    ("0.8.1", 250, "1000"),
     ("0.8.1", 5000, "1000"),  # 1000 is pgvector's maximum
-    ("0.6.0", 120, "120"),
+    ("0.6.0", 120, "480"),
 ])
-def test_given_hnsw_mode_then_the_index_scan_is_widened_to_the_limit(version, candidates, expected):
+def test_given_hnsw_mode_then_the_index_scan_is_widened_to_four_times_the_limit(version, candidates, expected):
     """ef_search caps what one index scan returns (40 by default). Left
-    alone, LIMIT 100 got at most 40 rows before the tenant filter."""
+    alone, LIMIT 100 got at most 40 rows before the tenant filter. The filters
+    drop rows after the scan, so the scan starts at four times the LIMIT."""
     conn = _ScriptedConn(pgvector_version=version, scanned=candidates)
     _search(_scripted_store(conn, "hnsw", hnsw_candidates=candidates))
     assert conn.settings()["hnsw.ef_search"] == expected
@@ -826,7 +829,7 @@ def test_given_old_pgvector_and_a_short_scan_then_it_retries_at_the_widest_setti
     pg_store = _scripted_store(conn, "hnsw")
     _search(pg_store)
     widths = [params[0] for sql, params in conn.queries if "hnsw.ef_search" in sql]
-    assert widths == ["120", "1000"]
+    assert widths == ["480", "1000"]
     assert len([sql for sql, _ in conn.queries if "GROUP BY c.parent_id" in sql]) == 1
     assert pg_store.hnsw_exact_fallbacks == 1
 
@@ -837,7 +840,7 @@ def test_given_old_pgvector_and_a_short_scan_then_it_retries_at_the_widest_setti
     # With iterative scans a short result is final: no second index scan.
     newer = _ScriptedConn(pgvector_version="0.8.1", scanned=37)
     _search(_scripted_store(newer, "hnsw"))
-    assert [params[0] for sql, params in newer.queries if "hnsw.ef_search" in sql] == ["120"]
+    assert [params[0] for sql, params in newer.queries if "hnsw.ef_search" in sql] == ["480"]
 
 
 @pytest.mark.parametrize(("version", "iterative"), [("0.8.0", True), ("0.8.5", True), ("0.7.4", False), ("0.6.0", False)])
@@ -848,7 +851,9 @@ def test_given_pgvector_version_then_iterative_scan_is_set_only_where_it_exists(
     pg_store = _scripted_store(conn, "hnsw")
     _search(pg_store)
     _search(pg_store)
-    assert (conn.settings().get("hnsw.iterative_scan") == "strict_order") is iterative
+    # relaxed_order: strict order discards a closer row found on a later pass (lower recall),
+    # and the query sorts the materialized rows itself.
+    assert (conn.settings().get("hnsw.iterative_scan") == "relaxed_order") is iterative
     assert len([sql for sql, _ in conn.queries if "extversion" in sql]) == 1  # read once per store
 
 

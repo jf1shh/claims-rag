@@ -167,20 +167,10 @@ jobs:
       # The same table with about 30% of every tenant's documents retired
       # (docs/governance/document-currency.md). Search drops documents that are
       # not in force after the index scan, like other tenants' rows, so old
-      # versions kept in the corpus thin out what each scan returns. On pgvector
-      # 0.6.0 this sent 90% of searches to the exact scan (correct results, about
-      # twice the latency). With iterative scans the index must still fill the pool.
-      # Measurement only (no thresholds): which scan settings fill the pool best
-      # once retired documents thin out the index's usable rows.
-      - name: HNSW scan settings with retired documents (measurement)
-        run: |
-          for variant in "--iterative-scan relaxed_order" "--ef-search 400" "--iterative-scan relaxed_order --ef-search 400" "--ef-search 1000"; do
-            echo "=== variant: $variant ==="
-            .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN" \
-              --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4 \
-              --retire-share 0.3 $variant | grep -E 'recall|fallback_share|p50|p95|"min"'
-          done
-
+      # versions kept in the corpus thin out what each scan returns. With a
+      # scan sized to the LIMIT in strict order this measured recall 0.884 with
+      # no fallback (2026-12-04, pgvector 0.8.7); the store now scans four
+      # times the LIMIT in relaxed order, which measured 1.0.
       - name: HNSW recall with retired documents in the table
         run: >
           .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"

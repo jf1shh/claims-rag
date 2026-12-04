@@ -94,6 +94,12 @@ def _redact_dsn(dsn: str) -> str:
 
 # pgvector's upper bound for hnsw.ef_search.
 _HNSW_MAX_EF_SEARCH = 1000
+# The first index scan collects this many times the rows the query needs. Tenant, claim and
+# in-force-date filters drop rows after the scan, so a scan sized to the LIMIT starts short and
+# has to resume many times. Measured on pgvector 0.8.7 (20,000 documents, 8 tenants, 30% retired):
+# 1x strict_order gave recall at 15 of 0.884; 4x 0.926; relaxed_order alone 0.932; both 1.0, and
+# faster than 1x because the scan resumes less often.
+_HNSW_EF_SEARCH_FACTOR = 4
 
 
 class PostgresVectorStore:
@@ -108,7 +114,7 @@ class PostgresVectorStore:
     hnsw_candidates: int = 100
     # How the HNSW leg scans on pgvector 0.8.0+. Class attributes so the recall script can
     # measure another setting on one store object; nothing in the application changes them.
-    hnsw_iterative_scan: str = "strict_order"
+    hnsw_iterative_scan: str = "relaxed_order"
     hnsw_ef_search: int | None = None
 
     def __init__(
@@ -616,11 +622,14 @@ class PostgresVectorStore:
 
         * `hnsw.ef_search` is the most rows one index scan can return (40 by
           default, 1000 at most). Left alone, `LIMIT 100` got 40 rows at best,
-          and on a table shared by eight tenants about five. It is set to the
-          LIMIT.
-        * pgvector 0.8.0+: `hnsw.iterative_scan = strict_order` keeps scanning
+          and on a table shared by eight tenants about five. It is set to
+          four times the LIMIT (`_HNSW_EF_SEARCH_FACTOR`).
+        * pgvector 0.8.0+: `hnsw.iterative_scan = relaxed_order` keeps scanning
           until the LIMIT is met after filtering (up to
-          `hnsw.max_scan_tuples`).
+          `hnsw.max_scan_tuples`). Relaxed, not strict: strict order throws
+          away a closer row found on a later pass, which costs recall, and
+          the outer query sorts by similarity anyway. The CTE is MATERIALIZED
+          so that outer sort is the one that decides the order.
         * Older pgvector has no iterative scan. When a scan comes back short
           there, it is repeated once at the maximum `ef_search`, and the store
           then stays on the maximum (a shared table will be short every time).
@@ -631,7 +640,8 @@ class PostgresVectorStore:
         chunks than that, where an exact scan is cheap anyway)."""
         knn_lim = max(pool * 4, self.hnsw_candidates)
         iterative = self._pgvector_at_least(conn, (0, 8, 0))
-        ef_search = _HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan else min(_HNSW_MAX_EF_SEARCH, knn_lim)
+        ef_search = (_HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan
+                     else min(_HNSW_MAX_EF_SEARCH, knn_lim * _HNSW_EF_SEARCH_FACTOR))
         if self.hnsw_ef_search:  # measurement override (scripts/measure_hnsw_recall.py)
             ef_search = max(ef_search, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
         rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of)
@@ -656,7 +666,7 @@ class PostgresVectorStore:
             conn.execute("SELECT set_config('hnsw.iterative_scan', %s, true)", (self.hnsw_iterative_scan,))
         rows = conn.execute(
             """
-            WITH nearest AS (
+            WITH nearest AS MATERIALIZED (
                 SELECT c.parent_id, 1.0 - (c.embedding <=> %(q)s) AS sim
                 FROM child_chunks c
                 JOIN parent_chunks p ON c.parent_id = p.id
