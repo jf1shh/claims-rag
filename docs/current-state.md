@@ -23,7 +23,7 @@ Enterprise-readiness order from here:
 
 Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column (migration-plan risk 2).
 
-**Known flake found, not fixed here**: `tests/test_reranker.py::test_close_interrupts_batch_wait_window_promptly` (added in PR #80) failed in 2 of 3 full local runs and 0 of 12 runs of its file alone, before and after this change. The test waits for `submitted_requests >= 1` and then calls `close()`, but that counter rises before the dispatcher thread pops the item; when `close()` wins, it rejects the still-queued request with "local reranker is closed" and the test finds no result.
+**Reranker test flake fixed 2026-12-04** (follow-up PR): `tests/test_reranker.py::test_close_interrupts_batch_wait_window_promptly` (added in PR #80) failed in 2 of 4 full local runs and never when its file ran alone. The test waited for `submitted_requests >= 1` and then called `close()`, but that counter rises while the request is still queued, and `close()` rejects queued requests with "local reranker is closed". It now waits until the dispatcher has taken the request into a batch (queue empty, under the coordinator's lock). Test-only change; 8 of 8 full runs pass.
 
 ## 2026-11-22: explicit no-adjudication refusal
 Requests that ask the assistant to approve, deny, pay, settle, set a reserve or decide coverage/liability get one plain refusal plus an offer (cited excerpts, summary, checklist) on every path, simulated and live. Check: `find_decision_request` / `apply_decision_guard` in `backend/answer_guard.py`, wired in `api.guard_result`; guard action `declined`, audited as `guard_action`. Tests: `tests/test_api_decision_guard.py`.
