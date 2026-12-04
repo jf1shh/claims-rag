@@ -345,10 +345,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from backend.ingestion_worker import build_ingestion_worker
     from backend.api import register_routes
     from backend.logging_setup import configure_logging
+    from backend.metrics import Metrics, register_runtime_gauges
 
     resolved = settings or get_settings()
     resolved.validate_for_environment()
-    configure_logging(resolved.log_level)
+    configure_logging(resolved.log_level, resolved.log_format)
     if resolved.app_env == "production" and resolved.production_allow_local_state:
         logging.getLogger(__name__).warning(
             "PRODUCTION_ALLOW_LOCAL_STATE is set: production is running with per-node state "
@@ -366,6 +367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _llm_client=dependencies.llm_client, _reranker=dependencies.reranker,
         ingestion_job_store=dependencies.job_store, _ingestion_worker=None,
         _state_pool=dependencies.state_pool,
+        _metrics=Metrics(),
         _async_blob_store=dependencies.vector_store.blob_store or LocalDocumentBlobStore(
             resolved.stored_documents_dir / "ingest_queue"),
     )
@@ -428,4 +430,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lambda: runtime._get_embedding_engine(), job_store=dependencies.job_store,
             queue=dependencies.queue,
         )
+    register_runtime_gauges(runtime._metrics, runtime)
     return app

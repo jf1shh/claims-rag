@@ -39,6 +39,9 @@ psycopg[binary]==3.3.9
 psycopg-pool==3.3.3
 pgvector==0.5.1
 
+# Metrics exposition (/metrics, METRICS_ENABLED)
+prometheus-client==0.26.0
+
 # Evaluation harness (eval/)
 ragas==0.4.4
 openai==2.46.0

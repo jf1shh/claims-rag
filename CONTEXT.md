@@ -16,6 +16,7 @@
 | Run or extend the adversarial suite | `eval/adversarial/`, `eval/run_adversarial_eval.py` | `docs/agent-work/adversarial-eval/SPEC.md` (case contract), `docs/adversarial-evaluation.md` |
 | Change a control the governance map cites (guards, RBAC, audit, retention, model defaults) | the cited file | `docs/governance/naic-ai-bulletin-map.md` and `tests/test_governance_map.py` (update the map in the same change) |
 | Change shared state (job records, shared rate limit, audit chain) | `backend/pg_state.py`, `alembic/versions/0004_shared_state.py`, `app_factory.py` (`_build_state_pool`) | `docs/operations/local-and-production.md` (Running more than one replica), `tests/test_pg_state.py`; needs `POSTGRES_DSN` to run |
+| Add or change a metric, a timed pipeline step, or log format | `backend/metrics.py`, `backend/logging_setup.py`, `backend/api.py` (`request_id_middleware`, `_audit`, `/metrics`) | `docs/operations/local-and-production.md` (Metrics and logs), `docs/architecture.md` (Metrics contract), `tests/test_metrics.py` |
 | Change auth, RBAC, or rate limits | `backend/authn.py`, `backend/rbac.py`, `backend/rate_limit.py` | `SECURITY.md`, `tests/test_authn.py`, `tests/test_api_auth.py`, `tests/test_rbac.py`, `tests/test_api_rbac.py`, `tests/test_rate_limit.py`, `tests/test_api_limits.py` |
 | Run unit tests | `tests/` | `README.md` |
 | Run retrieval parity | `eval/parity_runner.py` | `docs/enterprise-migration.md` |

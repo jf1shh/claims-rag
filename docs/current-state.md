@@ -2,6 +2,21 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: observability, part 1: Prometheus metrics and JSON logs
+
+Enterprise-readiness item 2, first half. Before this there was no metrics code, and log lines could not be tied to a request.
+
+- `backend/metrics.py`: one `Metrics` object per app on its own registry. `GET /metrics` exists only with `METRICS_ENABLED=true`; `METRICS_TOKEN` is the scraper's Bearer token and is required in production.
+- Measured: request count and time per route template, in-flight requests, time per pipeline step (`embed_query`, `retrieval`, `rerank`, every `llm_<stage>` call and stream), audited actions by event and outcome, answer-check actions (guard, provenance, conflict), rejections (rate limit, per-user concurrency, capacity), audit write failures, and gauges for the ingestion worker, rerank batcher, rate-limit fallback and both Postgres pools.
+- No tenant, user, claim id, filename, question or answer appears in any label; two new entries in `.claude/rules/backend-constraints.md` hold that.
+- `LOG_FORMAT=json`: one JSON object per line with `request_id`, plus one `claimsrag.request` line per request. `LOG_FORMAT=text` (default) is unchanged.
+- Operator notes and a first alert list: `docs/operations/local-and-production.md`, "Metrics and logs". Contract: `docs/architecture.md`, "Metrics contract".
+- Dependabot, same day: merged PRs 83, 85, 87, 88, 89, 90 (owner-approved); closed 84 (Python 3.15 base image; the image is not built in CI yet); PR 86 (`pypdf` 7) stays open until retrieval is re-measured on the real embedder, because extraction whitespace changed on all 15 sample PDFs.
+
+Not done here: distributed tracing (OpenTelemetry) is the second half and comes next. Metrics are per process, so run one uvicorn process per container.
+
+Enterprise-readiness order from here: tracing, then live infrastructure proof, a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column; the tenant is fixed per process.
+
 ## 2026-12-04: multi-replica state in Postgres (`STATE_STORE=postgres`)
 
 Enterprise-readiness item 1. Job records, the rate-limit window and the audit log can now live in Postgres, so more than one API replica (and a separate worker) agree on them. `v2.0.0` was published the same day at `535c866`, before this change; it is not in that release.

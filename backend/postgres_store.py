@@ -42,6 +42,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
+from backend.metrics import stage, timed
+
 logger = logging.getLogger(__name__)
 
 
@@ -515,6 +517,7 @@ class PostgresVectorStore:
             for r in rows
         ]
 
+    @timed("retrieval")
     def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
         """Hybrid retrieval with RRF and optional cross-encoder rerank, scoped by
         tenant and (optionally) claim. Result shape identical to SQLiteVectorStore.
@@ -668,7 +671,8 @@ class PostgresVectorStore:
 
         # --- 4. Cross-encoder rerank (same protocol as SQLite) ------------- #
         if reranking_engine and candidates:
-            reranked = reranking_engine.rerank(query_text, candidates, top_k=len(candidates))
+            with stage("rerank"):
+                reranked = reranking_engine.rerank(query_text, candidates, top_k=len(candidates))
             for item in reranked:
                 item["score"] = item["rerank_score"]
             if not use_fts:

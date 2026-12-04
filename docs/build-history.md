@@ -1439,3 +1439,23 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **`jsonb` is wrong for a hashed payload**: it normalises key order and number formatting, so the stored value would not reproduce the hash. The payload column is `text` holding the canonical JSON.
 - **Cloud sandbox Postgres**: `apt-get update && apt-get install postgresql-16-pgvector`, `pg_ctlcluster 16 main start`, then set a password for `postgres`. Docker is installed but has no daemon there.
 
+
+## 2026-12-04 — Observability part 1: Prometheus metrics and JSON logs; Dependabot triage
+
+- **Dependabot**: the owner approved merging six of the eight PRs opened after the config landed. Merged 83, 85, 87, 88, 90 and, after `update-branch`, 89 (fastapi 0.165.0). Closed 84 (Python 3.15 base image). Left 86 (`pypdf` 7.2.0) open. All six bumps were first installed together locally: 1526 passed with Postgres, parity PASS 0.9398.
+- **`backend/metrics.py`** (new): `Metrics` (own `CollectorRegistry`), `bind`/`unbind`/`current`, `stage()` and `timed()`, `register_runtime_gauges`. **`requirements.txt`**: `prometheus-client==0.26.0`.
+- **`backend/api.py`**: the request middleware binds metrics and the request id, counts in-flight requests and observes each request by route template; `_acquire_slot` and `_rate_limit_429` count rejections; `_audit` counts audited and answer-check actions and audit write failures; `GET /metrics` (only with `METRICS_ENABLED=true`, Bearer `METRICS_TOKEN`, constant-time compare, `Cache-Control: no-store`); one `claimsrag.request` log line per request in JSON mode.
+- **Timed steps**: `embed_query`, `retrieval` and `rerank` in `rag_engine.py` and `postgres_store.py`; `llm_<stage>` and `llm_<stage>_stream` in `llm_client.py`.
+- **`backend/logging_setup.py`**: `request_id_var`, `JsonLogFormatter`, `configure_logging(level, format)`. **`config.py`**: `METRICS_ENABLED`, `METRICS_TOKEN` (16+ characters; required in production when metrics are on), `LOG_FORMAT` (`text` | `json`).
+- **Tests**: `tests/test_metrics.py` (33).
+- **Verified** in the cloud sandbox: without `POSTGRES_DSN` 1506 passed, 53 skipped, 1 xfailed; with it 1558 passed, 1 skipped, 1 xfailed; `ruff` clean; gate 0 blocking (46 advisory); parity PASS 1.0 (SQLite self-check) and 0.9398 (Postgres, tolerance 0.9). A Postgres-profile app served `/metrics` with pool, reranker and fallback gauges, 401 without the token.
+
+### Debugging History
+
+- **`pypdf` 7 is not a drop-in bump**: text extracted from all 15 sample PDFs differed from 6.21.4 in whitespace only, which moves chunk boundaries. The sandbox has no real embedder, so the effect on retrieval could not be measured there. Re-run the golden eval on the real embedder before merging PR 86; a green CI run does not show it (CI uses the fake embedder).
+- **A Dependabot PR opened before a test fix fails on the old flake**: PR 89 failed `pytest-linux` only on `test_close_interrupts_batch_wait_window_promptly`, already fixed on main. `PUT /pulls/{n}/update-branch` brought the fix in; do not re-run or rebase by hand.
+- **The first `_label()` pattern let a filename through**: it allowed dots and spaces, so `report.pdf` would have become a label value. The pattern is now `^[a-z][a-z0-9_]{0,63}$`. When adding a guard like this, test it with the exact kind of value it exists to stop.
+- **The HTTP method is client input too**: a server accepts any method token, so `method` was an unbounded label until it was held to the standard verbs.
+- **Uvicorn's access line cannot carry the request id**: it is written by the server after the ASGI app returns, outside the request's context. That is why JSON mode writes its own `claimsrag.request` line from the middleware. Do not try to inject the id with a logging filter on `uvicorn.access`; the context variable is already reset there.
+- **A route added to a built app after `register_routes` never matches**: the frontend is mounted at `/` and answers first (404). A test that adds a route must move it ahead of the mount (`app.router.routes.insert(0, app.router.routes.pop())`).
+- **`configure_logging(..., "json")` changes the root handlers**, which under pytest are the capture handlers shared by the whole run. Tests that build an app with `LOG_FORMAT=json` patch `configure_logging` out, and the one test of it saves and restores the root handlers.
