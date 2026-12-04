@@ -14,10 +14,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first, for layer caching. CPU-only torch keeps sentence-transformers from pulling CUDA wheels.
-COPY requirements.txt /tmp/requirements.txt
+# requirements-dev.txt includes requirements.txt and adds what the test suite needs.
+COPY requirements.txt requirements-dev.txt /tmp/
 RUN pip install --upgrade pip \
     && pip install torch --index-url https://download.pytorch.org/whl/cpu \
-    && pip install -r /tmp/requirements.txt
+    && pip install -r /tmp/requirements-dev.txt
 
 # scanner contract: the checkout lives inside the image, at /src
 COPY . /src

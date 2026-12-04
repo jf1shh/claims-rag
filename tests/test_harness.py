@@ -46,6 +46,29 @@ def _fake_pip_audit(monkeypatch: pytest.MonkeyPatch, report: dict) -> None:
     monkeypatch.setattr(subprocess, "run", fake_run)
 
 
+@pytest.mark.parametrize(("present", "audited"), [
+    (("requirements.txt", "requirements-dev.txt"), "requirements-dev.txt"),
+    (("requirements.txt",), "requirements.txt"),
+])
+def test_given_a_dev_requirements_file_when_dependency_audit_gate_runs_then_that_file_is_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, present, audited
+):
+    """The dev file includes the runtime one, so auditing it covers the production image's
+    packages and the tools on a development machine and in CI."""
+    for name in present:
+        (tmp_path / name).write_text("requests==2.34.2\n", encoding="utf-8")
+    commands = []
+
+    def fake_run(command, *args, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"dependencies": []}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert run_gate("dependency-audit", tmp_path) == []
+    (command,) = commands
+    assert command[command.index("-r") + 1] == str(tmp_path / audited)
+
+
 def test_given_a_vulnerability_with_a_published_fix_when_dependency_audit_gate_runs_then_finding_is_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

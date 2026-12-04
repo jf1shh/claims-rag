@@ -166,8 +166,9 @@ Measuring caught problems that a demo never would have:
 
 ```bash
 # 1. Create a virtual environment and install dependencies
+#    (requirements.txt alone runs the app; the -dev file adds tests, lint and the evaluation harness)
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements-dev.txt
 
 # 2. Download the local models once, then generate and ingest the synthetic data
 .venv/bin/python scripts/precache_models.py

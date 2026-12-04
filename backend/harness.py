@@ -75,7 +75,7 @@ def check_lint(root: Path) -> list[Finding]:
             text=True,
         )
     except FileNotFoundError:
-        return [Finding("lint", "error", True, "ruff is not installed (add it to requirements.txt)", ())]
+        return [Finding("lint", "error", True, "ruff is not installed (pip install -r requirements-dev.txt)", ())]
     if proc.returncode == 0:
         return []
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()] or ["ruff check failed"]
@@ -89,7 +89,7 @@ def check_lint(root: Path) -> list[Finding]:
 # evidence written out; prefer moving the pin.
 # Findings are still reported (never silently suppressed) so the gate output
 # stays a complete audit trail; the annotation is the evidence the F8 matrix
-# calls for. Re-review whenever requirements.txt's ragas/diskcache pins move,
+# calls for. Re-review whenever the ragas/diskcache pins move (requirements-dev.txt),
 # or a fix_versions entry appears for either id. See docs/enterprise-migration.md
 # deferred findings for the full review record.
 _DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS = {
@@ -110,8 +110,10 @@ _DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS = {
 
 
 def check_dependency_audit(root: Path) -> list[Finding]:
-    """Runs `pip-audit` against requirements.txt (F8: P0 dependency vulnerability
-    audit). pip-audit's default (PyPI Advisory DB) JSON output carries no
+    """Runs `pip-audit` against requirements-dev.txt, which includes requirements.txt,
+    so the tools on a development machine and in CI are audited as well as what the
+    production image installs (requirements.txt alone when there is no dev file).
+    (F8: P0 dependency vulnerability audit.) pip-audit's default (PyPI Advisory DB) JSON output carries no
     severity field, so findings are tiered by what the maintainer can do about
     them instead (2026-12-04):
 
@@ -124,8 +126,9 @@ def check_dependency_audit(root: Path) -> list[Finding]:
     Why blocking: with every finding advisory, ten published pypdf fixes sat
     unnoticed for weeks on the upload path. See the deferred findings in
     docs/enterprise-migration.md."""
-    requirements = root / "requirements.txt"
-    if not requirements.exists():
+    requirements = next((path for path in (root / "requirements-dev.txt", root / "requirements.txt")
+                         if path.exists()), None)
+    if requirements is None:
         return []
     try:
         proc = subprocess.run(
@@ -135,7 +138,7 @@ def check_dependency_audit(root: Path) -> list[Finding]:
             text=True,
         )
     except FileNotFoundError:
-        return [Finding("dependency-audit", "warning", False, "pip-audit is not installed (add it to requirements.txt)", ())]
+        return [Finding("dependency-audit", "warning", False, "pip-audit is not installed (pip install -r requirements-dev.txt)", ())]
     try:
         report = json.loads(proc.stdout)
     except (json.JSONDecodeError, ValueError):
@@ -180,7 +183,7 @@ def check_static_security(root: Path) -> list[Finding]:
             text=True,
         )
     except FileNotFoundError:
-        return [Finding("static-security", "error", False, "bandit is not installed (add it to requirements.txt)", ())]
+        return [Finding("static-security", "error", False, "bandit is not installed (pip install -r requirements-dev.txt)", ())]
     try:
         report = json.loads(proc.stdout)
     except (json.JSONDecodeError, ValueError):

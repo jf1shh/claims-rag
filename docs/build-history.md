@@ -1666,3 +1666,15 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **The first comparison of the two recorded same-day runs is the evidence for the set's resolution.** Their correctness averages differ by 0.067 and the paired interval contains zero. A fixed tolerance of 0.05 (the drift monitor's) would have called that a regression.
 - **A failed judging must stay out of the arithmetic.** `None` is skipped in means, intervals, spreads and pairings, and `True` is not a number here.
 
+## 2026-12-04 — Runtime and development requirements split
+
+- `requirements.txt` cut down to what the application runs on; `requirements-dev.txt` (`-r requirements.txt` plus ragas, openai, matplotlib, pytest, httpx, moto, PyYAML, ruff, pip-audit, bandit, locust) is what CI, the drift monitor, the OSS scanner image and a development machine install.
+- `backend/harness.py` `check_dependency_audit` audits the dev file when it exists (it includes the runtime file), `requirements.txt` otherwise.
+- `tests/test_requirements_split.py` (5): the dev file includes the runtime file and no package is pinned in both; no development tool is in the runtime file; the `Dockerfile` installs only the runtime file; nothing the image ships, and neither stack script run inside it, imports a development package.
+- Docs: README quick start, `docs/operations/local-and-production.md`, `docs/architecture.md` file tree, Dependabot comment.
+
+### Debugging History
+
+- **`httpx` was an accidental dependency.** The test client imports it, but no file pinned it: it arrived through `openai` and `instructor`. Moving `openai` out of the runtime file would have left the next clean install of the runtime file alone without it, which is correct for the image and would have broken any test run against a runtime-only environment. Pinned in the dev file at the installed version.
+- **Runtime code calls the language model with `requests`, not the `openai` package** (`backend/llm_client.py`), which is why `openai` could move. Checked by an import scan of every shipped file, now a test.
+

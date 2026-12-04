@@ -41,11 +41,12 @@ jobs:
       - name: Install CPU torch
         run: .venv/bin/pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 
-      # Install the pinned runtime/test dependencies needed by the API,
-      # contracts, parsers, and tests. Model engines import lazily, so CI does
-      # not contact hosted model services or require keys/tokens.
+      # requirements-dev.txt is requirements.txt (what the production image
+      # installs) plus the test, lint, audit, evaluation and load-test tools.
+      # Model engines import lazily, so CI does not contact hosted model
+      # services or require keys/tokens.
       - name: Install test dependencies
-        run: .venv/bin/pip install -r requirements.txt
+        run: .venv/bin/pip install -r requirements-dev.txt
 
       - name: Run linter
         run: .venv/bin/ruff check .
@@ -131,7 +132,7 @@ jobs:
         run: .venv/bin/pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install dependencies
-        run: .venv/bin/pip install -r requirements.txt
+        run: .venv/bin/pip install -r requirements-dev.txt
 
       - name: Run linter
         run: .venv/bin/ruff check .

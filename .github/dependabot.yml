@@ -7,6 +7,8 @@
 # a vulnerability with a published fix.
 version: 2
 updates:
+  # Covers requirements.txt (the production image) and requirements-dev.txt
+  # (tests, lint, audits, evaluation harness), both in the repository root.
   - package-ecosystem: pip
     directory: /
     schedule:
