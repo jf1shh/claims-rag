@@ -100,6 +100,59 @@ Outside `APP_ENV` development/test the app does not serve `/docs`, `/redoc` or `
 
 This image is a development/portfolio-demo profile, same as local SQLite mode (see Production boundary below) — it isn't a production deployment artifact on its own.
 
+## Simulated production stack
+
+`deploy/stack/` runs the real image with `APP_ENV=production` against emulators for everything outside it. It exists because there is no AWS account or identity provider to test against (owner decision, 2026-12-04): it proves the production configuration starts and works end to end, and it is the reference for wiring a real deployment.
+
+| Service | Image | Stands in for |
+|---|---|---|
+| `postgres` | `pgvector/pgvector:pg16` | Postgres with pgvector: index, job store, rate limits, audit log |
+| `moto` | `motoserver/moto` | S3 (documents, SSE-KMS), KMS, SQS (ingestion queue and dead-letter queue) |
+| `keycloak` | `quay.io/keycloak/keycloak` | The OIDC issuer; realm imported from `deploy/stack/keycloak/claimsrag-realm.json` |
+| `llm` | `python:3.12-slim` running `llm_stub.py` | An OpenAI-compatible model server (production refuses `SIMULATION_MODE`) |
+| `init` | the app image, one shot | `alembic upgrade head`, then bucket, key and queues (`init_aws.py`) |
+| `app`, `app2` | the app image | Two replicas sharing all state |
+| `e2e` | the app image running `e2e.py` | The test |
+
+```bash
+docker compose -f deploy/stack/docker-compose.yml up -d --build
+docker compose -f deploy/stack/docker-compose.yml run --rm e2e
+docker compose -f deploy/stack/docker-compose.yml exec app python scripts/verify_audit_chain.py
+docker compose -f deploy/stack/docker-compose.yml down -v
+```
+
+`e2e.py` goes through the public API and then looks behind it: a missing, malformed or forged token is refused; a correctly signed token for another tenant gets 403; an adjuster cannot upload a guideline or delete; an upload is staged in S3, queued in SQS, indexed by a worker and read back from the other replica; chat (buffered and streamed) answers from the uploaded document through the model endpoint; a download redirects to a presigned URL whose bytes match; the stored object is encrypted with the configured KMS key; both queues end empty; `/metrics` needs its token and carries no tenant, subject or filename; a delete removes the index rows and the object. The audit chain written by both replicas is then verified.
+
+What it does not prove: emulators accept things AWS would refuse (IAM and KMS key policies, bucket policies, VPC routing, TLS), Keycloak runs in development mode over HTTP, and the model stub says nothing about answer quality (it quotes the retrieved source that best matches the question). Every credential in the Compose file is a fixed test value. Do not deploy from this file.
+
+`tests/test_deploy_stack.py` keeps the stack files consistent with the application without Docker: the Compose environment must pass production validation, and the realm must issue the claims the API reads.
+
+### Identity provider setup
+
+The API accepts an RS256 access token that carries:
+
+| Claim | Requirement |
+|---|---|
+| `iss` | equals `OIDC_ISSUER` exactly |
+| `aud` | contains `OIDC_CLIENT_ID` |
+| `sub`, `exp` | present |
+| tenant claim (`OIDC_TENANT_CLAIM`, default `tenant_id`) | equals this deployment's `TENANT_ID`; anything else is 403 |
+| roles claim (`OIDC_ROLES_CLAIM`, default `roles`) | a list (or one string) containing `adjuster`, `supervisor`, `siu` or `admin`; other values are ignored |
+
+The signing keys are found through the issuer's discovery document (`<issuer>/.well-known/openid-configuration`, `jwks_uri`) since 2026-12-04; the document must name the same issuer. Set `OIDC_JWKS_URL` only for an issuer without discovery. Keys are cached for `OIDC_CACHE_TTL_SECONDS` and refetched on an unknown key id (rotation).
+
+Keycloak does not issue those claims by default. The realm file shows the three client mappers that do:
+
+- an **Audience** mapper adding the client id to `aud` (Keycloak access tokens otherwise name `account` or nothing);
+- a **User Realm Role** mapper writing realm roles to a top-level, multivalued `roles` claim (the default is nested under `realm_access.roles`);
+- a mapper for `tenant_id`. The realm uses a hardcoded claim per client, which fits one deployment per tenant; a user-attribute mapper works too.
+
+`sub` in a Keycloak token is the user's id (a UUID), not the username. Claim assignments in `CLAIM_ACLS_FILE` are matched against `sub`, so list those ids there. The same three requirements apply to Entra ID (app roles emit `roles`; `tid` can serve as the tenant claim) and Okta (a custom claim for roles and tenant on the authorization server).
+
+### Database role
+
+Connect as a role that is neither a superuser nor `BYPASSRLS`: Postgres skips row-level security for both, and the app logs a warning at startup when it detects that. `deploy/stack/init_db.sql` is the pattern: a superuser creates the role, makes it the owner of the database and runs `CREATE EXTENSION vector` (which needs a superuser); the role then runs `alembic upgrade head` itself. The tables use `FORCE ROW LEVEL SECURITY`, so the policies apply to the owner too.
+
 ## CI
 
 The repository is public, so `.github/workflows/tests.yml` runs both jobs on GitHub-hosted `ubuntu-latest` runners. Each job's `runs-on` is an expression that sends runs to the maintainer's self-hosted runner only while the repository is **private** (owner-only pushes and PRs). A public repository's runs — including external pull requests — never reach the maintainer's machine.
@@ -108,7 +161,7 @@ The repository is public, so `.github/workflows/tests.yml` runs both jobs on Git
   - `pytest-linux` runs `ruff check .`, the foundation gates, the full `pytest tests/` suite, and the retrieval-parity self-check.
   - `postgres` starts `pgvector/pgvector:pg16` in a workflow step and runs the full suite with `POSTGRES_DSN` set (so PG-gated cases execute), then `parity_runner --backend-b postgres --tolerance 0.9`.
   - There is no Windows job; the two Windows-only traversal cases skip on Linux.
-  - `.github/workflows/image.yml` (2026-12-04) builds the Docker image on every pull request, on `main`, and weekly. It checks that the unconfigured image refuses to start, that it starts and answers one chat request in the development profile as a non-root user, and scans it with Trivy. The scan fails on a HIGH or CRITICAL vulnerability that has a fixed version (unfixed findings are not reported, the same rule as the pip-audit gate). The weekly run exists because new vulnerabilities are published against an unchanged image. The Trivy action is pinned to a commit SHA: its tags were force-pushed to malicious commits in March 2026. It is not a required check yet. To keep it green the Dockerfile applies Debian security updates at build time (`apt-get upgrade`) and removes pip once the dependencies are installed, so the image has no package installer: `pip` inside a running container is not available, by design. Rebuild the image to change a dependency.
+  - `.github/workflows/image.yml` (2026-12-04) builds the Docker image on every pull request, on `main`, and weekly. It checks that the unconfigured image refuses to start, that it starts and answers one chat request in the development profile as a non-root user, and scans it with Trivy. The scan fails on a HIGH or CRITICAL vulnerability that has a fixed version (unfixed findings are not reported, the same rule as the pip-audit gate). The weekly run exists because new vulnerabilities are published against an unchanged image. The Trivy action is pinned to a commit SHA: its tags were force-pushed to malicious commits in March 2026. It also runs the simulated production stack (above) and its end-to-end test on the image it just built. It is not a required check yet. To keep it green the Dockerfile applies Debian security updates at build time (`apt-get upgrade`) and removes pip once the dependencies are installed, so the image has no package installer: `pip` inside a running container is not available, by design. Rebuild the image to change a dependency.
 - **Dependency audit blocks on a fixable vulnerability** (2026-12-04): the foundation gate runs `pip-audit -r requirements.txt`. A vulnerability with a published fix version fails the gate until the pin moves or the id is added, with a written reason, to `_DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS` in `backend/harness.py`. A vulnerability with no published fix stays advisory. Because the advisory database changes without a commit, `main` can go red on a newly published fix; the remedy is the pin bump. `.github/dependabot.yml` opens weekly update PRs for pip (patch releases grouped), GitHub Actions and the Docker base image; `torch` is excluded and `sentence-transformers`/`ragas` take patch releases only, since those move eval numbers.
 - **No model downloads**: the workflow sets `HF_HUB_OFFLINE=1` and hosted runners start with an empty model cache, so any test that constructs the real embedding/reranker model fails there. API tests must stub `_get_embedding_engine` as well as the router (see the Critical Constraints in `CLAUDE.md`). Reproduce locally with an empty `HF_HOME` and `HF_HUB_OFFLINE=1`.
 - **Docker Hub pulls**: hosted runners share Docker Hub's anonymous pull limit, which can fail the `postgres` job before any test runs (`toomanyrequests`). Set the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a read-only Docker Hub access token) under Settings → Secrets and variables → Actions. The start step logs in only when both are set; otherwise (forks, or before they exist) it pulls anonymously. The image is started as a step rather than a `services:` container because a service container's `credentials:` rejects empty secrets instead of skipping login.
@@ -264,5 +317,7 @@ Keep `rag_store.db`, `stored_documents/`, `.env`, model caches, logs, and audit 
 The current SQLite/filesystem profile is a development and evaluation profile. A production deployment must complete the enterprise migration phases for Postgres/pgvector with tenant isolation, durable encrypted object storage, async ingestion, verified authentication, authorization, audit logging, rate limits, observability, backups, and retention/deletion controls.
 
 `APP_ENV=production` enforces the first three of these at startup (2026-12-04): it refuses to start unless `VECTOR_STORE=postgres`, `OBJECT_STORAGE_PROVIDER=s3` and `STATE_STORE=postgres`, and unless `QUEUE_PROVIDER=sqs` when `INGESTION_MODE=async`. `PRODUCTION_ALLOW_LOCAL_STATE=true` lifts the rule for a single-node pilot and logs a warning at startup; never run replicas with it. `APP_ENV=staging` is not restricted. See Running more than one replica below.
+
+The production configuration is exercised end to end against emulators in CI (see Simulated production stack); it has not been run against real AWS services or a production identity provider.
 
 The assistant remains a research aid. Coverage, fraud, payment, denial, referral, and reserve decisions remain human-owned or belong to an explicitly integrated external system.

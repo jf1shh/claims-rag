@@ -2,6 +2,18 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: simulated production stack
+
+Enterprise-readiness item 3 (deployment proof), second part. There is no AWS account or identity provider to test against (owner decision), so the production profile is proven against emulators.
+
+- **`deploy/stack/`**: Docker Compose stack of the real image with `APP_ENV=production`, two replicas, Postgres with pgvector, moto (S3 with SSE-KMS, KMS, SQS and DLQ), Keycloak (OIDC) and an OpenAI-compatible model stub. `e2e.py` drives it through the public API and checks the bucket, key and queues behind it (39 checks). It runs in the `image` workflow after the build, and passed on its first CI run (Keycloak 26.8.0, moto 5.2.6).
+- **OIDC discovery** (`backend/authn.py`): the signing keys are now located through `<issuer>/.well-known/openid-configuration`. The old default, `<issuer>/.well-known/jwks.json`, is wrong for Keycloak, Entra ID and Okta, so every real identity provider needed `OIDC_JWKS_URL` set by hand.
+- **Found while building it**: Keycloak needs three client mappers before its tokens are accepted (audience, top-level `roles`, tenant claim), and the database role setup (non-superuser owner, extension created by a superuser) was documented nowhere. Both are now in `docs/operations/local-and-production.md`.
+- **`scripts/verify_audit_chain.py`** is now in the image.
+- **Not proven**: real AWS behaviour (IAM, KMS key policies, networking, TLS) and answer quality. Emulators are more permissive than AWS.
+- **Noticed, not done**: the image installs the test, eval and lint tools because `requirements.txt` is one file. Splitting runtime from development requirements would shrink the image and its scan surface.
+- Next: Kubernetes manifests (the last part of item 3), then the claims-source adapter.
+
 ## 2026-12-04: 100k-document HNSW load test run; HNSW mode fixed
 
 Enterprise-readiness item 3 (deployment proof), first part. The Phase 6.1 HNSW measurement that was still unrun has been run, and it found a defect in the opt-in HNSW mode.

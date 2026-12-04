@@ -1,0 +1,147 @@
+{
+  "realm": "claimsrag",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 600,
+  "roles": {
+    "realm": [
+      {"name": "adjuster"},
+      {"name": "supervisor"},
+      {"name": "siu"},
+      {"name": "admin"}
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "claimsrag-api",
+      "name": "ClaimsRAG (tenant acme-insurance)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "fullScopeAllowed": true,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience-claimsrag-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "claimsrag-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm-roles-as-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "tenant-acme-insurance",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tenant_id",
+            "claim.value": "acme-insurance",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "other-tenant-portal",
+      "name": "A second tenant whose tokens name the ClaimsRAG API as audience",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "fullScopeAllowed": true,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience-claimsrag-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "claimsrag-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm-roles-as-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "tenant-other",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tenant_id",
+            "claim.value": "other-tenant",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "supervisor-sam",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "supervisor-sam@claims.example.test",
+      "firstName": "Sam",
+      "lastName": "Supervisor",
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "stack-test-password", "temporary": false}],
+      "realmRoles": ["supervisor"]
+    },
+    {
+      "username": "adjuster-alice",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "adjuster-alice@claims.example.test",
+      "firstName": "Alice",
+      "lastName": "Adjuster",
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "stack-test-password", "temporary": false}],
+      "realmRoles": ["adjuster"]
+    },
+    {
+      "username": "admin-ada",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "admin-ada@claims.example.test",
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "stack-test-password", "temporary": false}],
+      "realmRoles": ["admin"]
+    }
+  ]
+}

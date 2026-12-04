@@ -49,7 +49,7 @@ claims-rag/
 │   ├── s3_events.py            ← S3 put-event → queue bridge, tenant-validated (Phase 3)
 │   ├── ingestion_worker.py     ← Async worker: blob → parse → embed → upsert, retry/DLQ (Phase 3)
 │   ├── ingestion.py            ← IngestionService job contract seam (Phase 0)
-│   ├── authn.py                ← Authenticator ABC: dev / OIDC (JWT+JWKS) / service accounts / chain (Phase 4.1)
+│   ├── authn.py                ← Authenticator ABC: dev / OIDC (JWT+JWKS, discovery) / service accounts / chain (Phase 4.1)
 │   ├── rbac.py                 ← role→permission matrix + ClaimAccessPolicy claim ACLs (Phase 4.2)
 │   ├── audit.py                ← append-only JsonlAuditSink + read_events() (Phase 4.3)
 │   ├── rate_limit.py           ← per-principal sliding-window request limiter (Phase 4.4)
@@ -96,6 +96,12 @@ claims-rag/
 | How is the service monitored? (2026-12-04) | Prometheus pull metrics from `/metrics` (`prometheus-client`), off by default, with a scrape token; a metrics object per app, reached from pipeline code through a context variable | Prometheus exposition is what on-premises and cloud monitoring stacks both scrape, and it needs no outbound connection from the app. A registry per app (not the library's global one) lets one process build several apps, which the test suite does. A context variable lets `stage("rerank")` deep in the pipeline record without threading a metrics argument through the router and both stores. Labels are held to route templates and fixed names because a tenant, claim id or filename label would put claim data in the monitoring system and create a series per value. |
 | Who creates the trace spans? (2026-12-04) | `backend/tracing.py`, from an allowlist of attributes; FastAPI's built-in OpenTelemetry integration (0.165+) is switched off in `create_app` | FastAPI's own server span records `url.path` and `url.query`, which here hold claim ids and filenames, and its log signal exports exception messages and stack traces. It also turns on from the environment (`FASTAPI_OTEL_AUTO_CONFIGURE`, or any global provider), and a later FastAPI release can add attributes without a code change here. An allowlist the app owns cannot grow by a dependency bump. Cost: no automatic spans for dependency resolution or response serialization. |
 | How to handle scanned (image-only) PDFs? (2026-10-31) | Optional Docling OCR fallback (`OCR_FALLBACK=auto`, off by default), run as a subprocess under an isolated `.venv-docling/` interpreter, never installed in the main venv or CI | `pypdf` silently returns empty text for image-only PDFs. Docling needs `torch`/`torchvision`, which is too heavy and too likely to collide (ABI mismatches were the actual root cause of an earlier session's crash) to add to the main venv or the CI dependency set. Isolating it in its own venv, invoked only as a subprocess with a scrubbed env, keeps the main install and CI untouched. Fails open on any OCR error so a flaky best-effort enhancement can never turn an already-successful upload into a hard failure. |
+
+## OIDC contract (2026-12-04)
+
+- `OIDCAuthenticator` verifies an RS256 bearer token: signature against the issuer's key set, `exp`, `iss == OIDC_ISSUER`, `aud` containing `OIDC_CLIENT_ID`, `sub` present. The tenant claim must equal `TENANT_ID` (403 otherwise, decided in `get_current_tenant`); roles outside `VALID_ROLES` are dropped.
+- Key location: `OIDC_JWKS_URL` when set; otherwise `jwks_uri` from `<issuer>/.well-known/openid-configuration`, accepted only when the document's `issuer` matches. If discovery fails, `<issuer>/.well-known/jwks.json` is tried and discovery is retried on the next refresh. A discovered URL is remembered for the life of the process.
+- Verified against Keycloak 26.8 in the simulated production stack (`deploy/stack/`), which needs three client mappers (audience, top-level `roles`, tenant claim). See `docs/operations/local-and-production.md`, "Identity provider setup".
 
 ## Shared state contract (2026-12-04)
 
