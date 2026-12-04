@@ -152,7 +152,7 @@ def _percentile(values: list[float], share: float) -> float:
 
 
 def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: int, pool: int,
-            hnsw_candidates: int) -> dict:
+            hnsw_candidates: int, iterative_scan: str | None = None, ef_search: int | None = None) -> dict:
     """Runs the same queries through an exact-mode and an hnsw-mode store per
     tenant and compares what comes back."""
     latency = {"exact": [], "hnsw": []}
@@ -166,6 +166,10 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
             "hnsw": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="hnsw",
                                         hnsw_candidates=hnsw_candidates),
         }
+        if iterative_scan:
+            stores["hnsw"].hnsw_iterative_scan = iterative_scan
+        if ef_search:
+            stores["hnsw"].hnsw_ef_search = ef_search
         try:
             for store in stores.values():  # open the pooled connection outside the timings
                 store.search_similarity(embedder.embed_query("warm up"), "warm up", top_k=pool, use_fts=False,
@@ -220,6 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--retire-share", type=float, default=None,
                         help="before measuring, mark this share (0 to 0.9) of each tenant's seeded documents as "
                              "no longer in force and the rest as in force; omit to leave the corpus as it is")
+    parser.add_argument("--iterative-scan", choices=("strict_order", "relaxed_order"), default=None,
+                        help="measure this hnsw.iterative_scan mode instead of the store's own (pgvector 0.8.0+)")
+    parser.add_argument("--ef-search", type=int, default=None,
+                        help="measure with hnsw.ef_search raised to this (at most 1000) instead of the store's own")
     parser.add_argument("--log-every", type=int, default=10_000)
     parser.add_argument("--out", default=None, help="write the result as JSON to this path")
     parser.add_argument("--min-recall", type=float, default=None,
@@ -252,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
         result["retire_share"] = args.retire_share
         result["retired_documents"] = retire(args.postgres_dsn, tenants, args.retire_share)
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
-                          args.hnsw_candidates))
+                          args.hnsw_candidates, args.iterative_scan, args.ef_search))
+    result["iterative_scan"] = args.iterative_scan or PostgresVectorStore.hnsw_iterative_scan
+    result["ef_search_override"] = args.ef_search
     result["pgvector"] = pgvector_version(args.postgres_dsn)
     result["hnsw_fallback_share"] = round(result["hnsw_exact_fallbacks"] / max(1, result["queries"]), 4)
     text = json.dumps(result, indent=2)

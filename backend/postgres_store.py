@@ -106,6 +106,10 @@ class PostgresVectorStore:
 
     vector_search_mode: str = "exact"
     hnsw_candidates: int = 100
+    # How the HNSW leg scans on pgvector 0.8.0+. Class attributes so the recall script can
+    # measure another setting on one store object; nothing in the application changes them.
+    hnsw_iterative_scan: str = "strict_order"
+    hnsw_ef_search: int | None = None
 
     def __init__(
         self,
@@ -628,6 +632,8 @@ class PostgresVectorStore:
         knn_lim = max(pool * 4, self.hnsw_candidates)
         iterative = self._pgvector_at_least(conn, (0, 8, 0))
         ef_search = _HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan else min(_HNSW_MAX_EF_SEARCH, knn_lim)
+        if self.hnsw_ef_search:  # measurement override (scripts/measure_hnsw_recall.py)
+            ef_search = max(ef_search, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
         rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of)
         if rows is None and not iterative and ef_search < _HNSW_MAX_EF_SEARCH:
             self._hnsw_wide_scan = True
@@ -647,7 +653,7 @@ class PostgresVectorStore:
         rows came back."""
         conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
         if iterative:
-            conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+            conn.execute("SELECT set_config('hnsw.iterative_scan', %s, true)", (self.hnsw_iterative_scan,))
         rows = conn.execute(
             """
             WITH nearest AS (

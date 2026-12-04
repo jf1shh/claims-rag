@@ -170,6 +170,17 @@ jobs:
       # versions kept in the corpus thin out what each scan returns. On pgvector
       # 0.6.0 this sent 90% of searches to the exact scan (correct results, about
       # twice the latency). With iterative scans the index must still fill the pool.
+      # Measurement only (no thresholds): which scan settings fill the pool best
+      # once retired documents thin out the index's usable rows.
+      - name: HNSW scan settings with retired documents (measurement)
+        run: |
+          for variant in "--iterative-scan relaxed_order" "--ef-search 400" "--iterative-scan relaxed_order --ef-search 400" "--ef-search 1000"; do
+            echo "=== variant: $variant ==="
+            .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN" \
+              --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4 \
+              --retire-share 0.3 $variant | grep -E 'recall|fallback_share|p50|p95|"min"'
+          done
+
       - name: HNSW recall with retired documents in the table
         run: >
           .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
