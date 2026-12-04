@@ -178,6 +178,10 @@ class Settings:
     metrics_enabled: bool = False
     metrics_token: str | None = None
     log_format: str = "text"  # "text" | "json" (one JSON object per line, with request_id)
+    # OpenTelemetry tracing. The exporter, sampler and service name come from the
+    # standard OTEL_* environment variables, read by the SDK.
+    tracing_enabled: bool = False
+    tracing_trust_incoming: bool = False  # continue a caller's W3C traceparent
     auth_providers: tuple[str, ...] = ("development",)  # "development" | "oidc" | "service-accounts" (Phase 4.1)
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
@@ -335,6 +339,8 @@ class Settings:
             metrics_enabled=_bool(env.get("METRICS_ENABLED"), False),
             metrics_token=(env.get("METRICS_TOKEN") or "").strip() or None,
             log_format=(env.get("LOG_FORMAT") or "text").strip().lower(),
+            tracing_enabled=_bool(env.get("TRACING_ENABLED"), False),
+            tracing_trust_incoming=_bool(env.get("TRACING_TRUST_INCOMING"), False),
             auth_providers=tuple(
                 provider.strip().lower()
                 for provider in env.get("AUTH_PROVIDERS", "development").split(",")

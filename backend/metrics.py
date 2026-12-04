@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 
+from backend import tracing as tracing_module
+
 # Seconds. Retrieval sits in the tens of milliseconds, reranking in the
 # hundreds, LLM synthesis in the tens of seconds (CHAT_DEADLINE_SECONDS is 180).
 _DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0)
@@ -152,28 +154,40 @@ def current() -> "Metrics | None":
 
 
 @contextmanager
-def stage(name: str) -> Iterator[None]:
-    """Times the block as pipeline step `name` on the request's metrics.
-    Records outcome "error" when the block raises ("cancelled" when a
-    streaming block's consumer goes away), and re-raises. Costs two
-    clock reads when no metrics object is bound."""
+def stage(name: str, *, detached: bool = False) -> Iterator[None]:
+    """Times the block as pipeline step `name` on the request's metrics and,
+    when the request is traced, wraps it in a span of the same name. Records
+    outcome "error" when the block raises ("cancelled" when a streaming
+    block's consumer goes away), and re-raises. Does nothing when neither a
+    metrics nor a tracing object is bound.
+
+    Pass `detached=True` when the block is inside a generator: see
+    `Tracing.start_stage`."""
     metrics = _current.get()
-    if metrics is None:
+    tracing = tracing_module.current()
+    if metrics is None and tracing is None:
         yield
         return
+    name = _label(name)
+    span = tracing.start_stage(name, detached) if tracing is not None else None
     started = time.perf_counter()
     outcome = "ok"
+    error_type = None
     try:
         yield
     except GeneratorExit:
         # A streaming step whose consumer went away (client disconnect).
         outcome = "cancelled"
         raise
-    except BaseException:
+    except BaseException as exc:
         outcome = "error"
+        error_type = type(exc).__name__
         raise
     finally:
-        metrics.observe_stage(name, time.perf_counter() - started, outcome)
+        if metrics is not None:
+            metrics.observe_stage(name, time.perf_counter() - started, outcome)
+        if span is not None:
+            tracing.end_stage(span, outcome, error_type)
 
 
 def timed(name: str):

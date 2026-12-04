@@ -25,6 +25,7 @@ from backend.authn import AuthenticationError
 from backend.rbac import require_permission
 from backend.rate_limit import RateLimitExceeded
 from backend import metrics as metrics_module
+from backend import tracing as tracing_module
 from backend.logging_setup import request_id_var
 from backend.ingestion import IngestionStatus
 from config import REPO_ROOT
@@ -143,10 +144,15 @@ def register_routes(app, runtime):
         # Bound for the request so `metrics.stage()` deep in the pipeline and
         # the JSON log formatter find them without being passed down.
         metrics = runtime._metrics
+        tracing = runtime._tracing  # None unless TRACING_ENABLED
+        method = request.method if request.method in metrics_module._HTTP_METHODS else "other"
         metrics_token = metrics_module.bind(metrics)
+        tracing_token = tracing_module.bind(tracing)
         log_token = request_id_var.set(request_id)
+        request_span = tracing.start_request(method, request.headers) if tracing is not None else None
         started = time.perf_counter()
         status_code = 500
+        response = None
         metrics.http_in_flight.inc()
         try:
             response = await call_next(request)
@@ -165,12 +171,24 @@ def register_routes(app, runtime):
                     logging.DEBUG if route in _QUIET_ROUTES else logging.INFO,
                     "request",
                     extra={"fields": {
-                        "method": request.method if request.method in metrics_module._HTTP_METHODS else "other",
-                        "route": route, "status": status_code, "duration_ms": round(elapsed * 1000, 1),
+                        "method": method, "route": route, "status": status_code,
+                        "duration_ms": round(elapsed * 1000, 1),
                     }},
                 )
+            if request_span is not None:
+                # With a response the span stays open until its body is sent.
+                tracing.finish_request(
+                    request_span, method=method, route=route, status=status_code,
+                    request_id=request_id, end=response is None,
+                )
             request_id_var.reset(log_token)
+            tracing_module.unbind(tracing_token)
             metrics_module.unbind(metrics_token)
+        if request_span is not None:
+            if hasattr(response, "body_iterator"):
+                response.body_iterator = tracing.end_after_body(request_span, response.body_iterator)
+            else:
+                request_span[0].end()
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

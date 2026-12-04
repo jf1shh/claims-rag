@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: observability, part 2: OpenTelemetry tracing
+
+Enterprise-readiness item 2, second half. Observability (metrics, logs, traces) is now complete for the request path.
+
+- `backend/tracing.py`: with `TRACING_ENABLED=true`, one server span per request and a child span for every step `metrics.stage()` already times (`embed_query`, `retrieval`, `rerank`, each LLM call and stream), exported by OTLP over HTTP. The collector, credentials, sampling and service name are the standard `OTEL_*` variables.
+- Spans carry an allowlist: method, route template, status, request id, step name and outcome. No tenant, user, claim id, filename, path, query string, text or exception message.
+- LLM requests carry `traceparent`; JSON log lines carry `trace_id` and `span_id`; a caller's `traceparent` is ignored unless `TRACING_TRUST_INCOMING=true`.
+- **FastAPI's built-in telemetry is switched off.** FastAPI 0.165.0 (merged the same day through Dependabot) traces requests itself once a global OpenTelemetry provider exists or `FASTAPI_OTEL_AUTO_CONFIGURE=true`, and puts the raw URL path and query string on the span. It was inert with the default configuration; `create_app` now disables it explicitly.
+- Operator notes: `docs/operations/local-and-production.md`, "Tracing". Contract and decision: `docs/architecture.md`. Three rules in `.claude/rules/backend-constraints.md`.
+
+Not done here: the ingestion worker is not traced (jobs run outside a request), and there are no spans for individual database or S3 calls.
+
+Enterprise-readiness order from here: live infrastructure proof (deployment manifests, real OIDC, S3 with KMS, the SQS hop, the 100k-document HNSW load test), then a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column; the tenant is fixed per process.
+
 ## 2026-12-04: observability, part 1: Prometheus metrics and JSON logs
 
 Enterprise-readiness item 2, first half. Before this there was no metrics code, and log lines could not be tied to a request.
@@ -13,9 +27,7 @@ Enterprise-readiness item 2, first half. Before this there was no metrics code, 
 - Operator notes and a first alert list: `docs/operations/local-and-production.md`, "Metrics and logs". Contract: `docs/architecture.md`, "Metrics contract".
 - Dependabot, same day: merged PRs 83, 85, 87, 88, 89, 90 (owner-approved); closed 84 (Python 3.15 base image; the image is not built in CI yet); PR 86 (`pypdf` 7) stays open until retrieval is re-measured on the real embedder, because extraction whitespace changed on all 15 sample PDFs.
 
-Not done here: distributed tracing (OpenTelemetry) is the second half and comes next. Metrics are per process, so run one uvicorn process per container.
-
-Enterprise-readiness order from here: tracing, then live infrastructure proof, a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column; the tenant is fixed per process.
+Tracing followed the same day (entry above). Metrics are per process, so run one uvicorn process per container.
 
 ## 2026-12-04: multi-replica state in Postgres (`STATE_STORE=postgres`)
 
