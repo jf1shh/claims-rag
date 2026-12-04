@@ -31,6 +31,8 @@ spec:
             - {name: OIDC_TOKEN_URL, value: "http://keycloak:8080/realms/claimsrag/protocol/openid-connect/token"}
             - {name: OIDC_OTHER_TENANT_CLIENT_ID, value: other-tenant-portal}
             - {name: STACK_USER_PASSWORD, value: stack-test-password}
+            # A claim the mounted holds file names (deploy/stack/legal_holds.json).
+            - {name: HELD_CLAIM_ID, value: STK-1002}
           volumeMounts:
             - name: stack-files
               mountPath: /stack

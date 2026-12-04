@@ -56,6 +56,7 @@ The application refuses to start on an incomplete production configuration, so a
 - **The ingestion worker runs inside each replica.** More replicas drain the queue faster; there is no separate worker Deployment.
 - **Memory.** The embedding model and the reranker load into each replica on first use (CPU). The request is 2 GiB and the limit 4 GiB; measure under your load before lowering them.
 - **`enableServiceLinks: false`.** Kubernetes otherwise injects `<SERVICE>_PORT=tcp://...` variables for every Service in the namespace, which can collide with an application's own settings (the moto emulator reads `MOTO_PORT` as its listen port).
+- **Legal holds.** The base mounts no holds file, because the file belongs to counsel or records management, not to the manifests. Mount yours from a ConfigMap or a Secret and set `LEGAL_HOLDS_FILE`; `overlays/kind/legal-holds-patch.yaml` is a working example, and the end-to-end Job checks that a held claim's documents survive a delete, a replacing upload and a purge on every replica ([retention-schedule.md](../governance/retention-schedule.md)).
 - **Egress is not restricted** by the base NetworkPolicy, because the destinations differ per installation. Add an egress policy in your overlay.
 - **Scaling to zero or one replica** is not supported by the HPA floor on purpose: the PodDisruptionBudget and the rolling update assume two.
 
@@ -69,7 +70,7 @@ kubectl apply -f deploy/k8s/overlays/kind/namespace.yaml
 kubectl -n claimsrag create configmap stack-files \
   --from-file=deploy/stack/llm_stub.py --from-file=deploy/stack/claims_stub.py --from-file=deploy/stack/init_aws.py \
   --from-file=deploy/stack/e2e.py --from-file=deploy/stack/init_db.sql \
-  --from-file=deploy/stack/keycloak/claimsrag-realm.json
+  --from-file=deploy/stack/keycloak/claimsrag-realm.json --from-file=deploy/stack/legal_holds.json
 kubectl apply -k deploy/k8s/overlays/kind
 kubectl -n claimsrag wait --for=condition=complete job/claimsrag-migrate job/stack-aws-init --timeout=5m
 kubectl -n claimsrag rollout status deployment/claimsrag --timeout=7m

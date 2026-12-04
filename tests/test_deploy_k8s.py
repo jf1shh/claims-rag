@@ -1,6 +1,7 @@
 """The Kubernetes manifests (deploy/k8s) are applied to a kind cluster in the
 `image` workflow, which is the only place they run. These tests keep them
 consistent with the application and with each other without a cluster."""
+import json
 from pathlib import Path
 
 import pytest
@@ -177,3 +178,31 @@ def test_given_the_end_to_end_job_then_it_reaches_the_app_through_the_service():
     issuer = _one(KIND / "config-patch.yaml")["data"]["OIDC_ISSUER"]
     assert environment["OIDC_TOKEN_URL"].startswith(issuer)
     assert job["spec"]["backoffLimit"] == 0  # a failed run is a failure, not a retry
+
+
+def test_given_the_kind_overlay_then_every_replica_reads_the_stack_s_legal_holds_file(base_config):
+    """Holds were proven on Compose only. The overlay mounts the same file from the ConfigMap
+    the workflow creates, and the end-to-end Job is told which claim it holds."""
+    assert "LEGAL_HOLDS_FILE" not in base_config  # an installation mounts its own
+    patch = _one(KIND / "legal-holds-patch.yaml")
+    spec = patch["spec"]["template"]["spec"]
+    (mount,) = spec["containers"][0]["volumeMounts"]
+    (volume,) = spec["volumes"]
+    assert spec["containers"][0]["name"] == "app" and mount["name"] == volume["name"] and mount["readOnly"] is True
+    (item,) = volume["configMap"]["items"]
+    assert volume["configMap"]["name"] == "stack-files" and item["key"] == "legal_holds.json"
+    configured = _one(KIND / "config-patch.yaml")["data"]["LEGAL_HOLDS_FILE"]
+    assert configured == f"{mount['mountPath']}/{item['path']}"
+    assert "legal-holds-patch.yaml" in [entry["path"] for entry in _one(KIND / "kustomization.yaml")["patches"]]
+
+    # The ConfigMap is created by hand before the overlay is applied: the file must be in it.
+    for path in (ROOT / ".github" / "workflows" / "image.yml", ROOT / "docs" / "operations" / "kubernetes.md",
+                 KIND / "kustomization.yaml"):
+        assert "--from-file=deploy/stack/legal_holds.json" in path.read_text(encoding="utf-8"), path.name
+
+    (e2e,) = _one(KIND / "e2e-job.yaml")["spec"]["template"]["spec"]["containers"]
+    held = {item["name"]: item["value"] for item in e2e["env"]}["HELD_CLAIM_ID"]
+    holds = json.loads((ROOT / "deploy" / "stack" / "legal_holds.json").read_text(encoding="utf-8"))
+    assert held in [hold["claim_id"] for hold in holds["holds"]]
+    compose = (ROOT / "deploy" / "stack" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert f"HELD_CLAIM_ID: {held}" in compose  # the same claim as the Compose run

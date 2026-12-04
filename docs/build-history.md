@@ -1678,3 +1678,13 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **`httpx` was an accidental dependency.** The test client imports it, but no file pinned it: it arrived through `openai` and `instructor`. Moving `openai` out of the runtime file would have left the next clean install of the runtime file alone without it, which is correct for the image and would have broken any test run against a runtime-only environment. Pinned in the dev file at the installed version.
 - **Runtime code calls the language model with `requests`, not the `openai` package** (`backend/llm_client.py`), which is why `openai` could move. Checked by an import scan of every shipped file, now a test.
 
+## 2026-12-04 — Legal holds in the Kubernetes test cluster
+
+- `deploy/k8s/overlays/kind/legal-holds-patch.yaml` (new): a strategic-merge patch on the Deployment that mounts `legal_holds.json` from the `stack-files` ConfigMap at `/etc/claimsrag/holds`, read-only. `config-patch.yaml` sets `LEGAL_HOLDS_FILE`; `e2e-job.yaml` sets `HELD_CLAIM_ID=STK-1002`, the claim the Compose run uses.
+- The `stack-files` ConfigMap is created by hand before the overlay is applied, so the file was added to that command in `.github/workflows/image.yml`, `docs/operations/kubernetes.md` and the comment in the overlay's `kustomization.yaml`; a test fails if one of the three is missed.
+- `tests/test_deploy_k8s.py` gained one test (13 in the file).
+
+### Debugging History
+
+- **Nothing failed.** The one thing checked before writing the patch: the migration Job and the end-to-end Job read the same ConfigMap, so they now see `LEGAL_HOLDS_FILE` without the file mounted. Neither loads application settings (`alembic/env.py` reads only `POSTGRES_DSN`; `e2e.py` reads its own variables), so a path that does not exist in those pods is harmless. A Job that builds the application's dependencies in the cluster would need the mount.
+
