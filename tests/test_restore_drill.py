@@ -190,9 +190,9 @@ def test_given_requests_arrive_while_the_drill_runs_then_it_still_compares_one_s
     """The dump and the comparison read the same snapshot, so a live database gives no false alarm."""
     real_run = restore_drill._run
 
-    def run_then_write(command, *, password_dsn):
-        real_run(command, password_dsn=password_dsn)
-        if command[0] == "pg_dump":  # an audit event lands after the dump, before the comparison
+    def run_then_write(command, **kwargs):
+        real_run(command, **kwargs)
+        if "pg_dump" in command:  # an audit event lands after the dump, before the comparison
             _record_events(live_dsn, "drill-tenant-late", 1, label="late")
 
     monkeypatch.setattr(restore_drill, "_run", run_then_write)
@@ -320,7 +320,7 @@ def test_given_a_password_in_the_dsn_then_it_reaches_the_client_tool_through_the
 
     def fake_run(command, env, **kwargs):
         seen.update(command=command, env=env)
-        return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
 
     monkeypatch.setattr(restore_drill.subprocess, "run", fake_run)
     dsn = "postgresql://backup:s3cret-value@db.internal:6543/claimsrag"
@@ -333,9 +333,42 @@ def test_given_a_password_in_the_dsn_then_it_reaches_the_client_tool_through_the
 
 def test_given_a_client_tool_fails_then_the_error_names_the_tool(monkeypatch):
     monkeypatch.setattr(restore_drill.subprocess, "run",
-                        lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "role does not exist"))
+                        lambda command, **kwargs: subprocess.CompletedProcess(command, 1, b"", b"role does not exist"))
     with pytest.raises(RuntimeError, match="pg_restore failed: role does not exist"):
-        restore_drill._run(["pg_restore", "x"], password_dsn="postgresql://u@h/db")
+        restore_drill._run(["docker", "exec", "-i", "db", "pg_restore", "x"], password_dsn="postgresql://u@h/db")
+
+
+def test_given_a_command_override_then_the_tool_runs_through_it(monkeypatch):
+    monkeypatch.setenv("PG_DUMP_COMMAND", "docker exec -i -e PGPASSWORD my-postgres pg_dump")
+    monkeypatch.delenv("PG_RESTORE_COMMAND", raising=False)
+
+    assert restore_drill._tool("pg_dump") == ["docker", "exec", "-i", "-e", "PGPASSWORD", "my-postgres", "pg_dump"]
+    assert restore_drill._tool("pg_restore") == ["pg_restore"]
+
+
+@needs_postgres
+@pytest.mark.parametrize("banner, expected", [
+    ("pg_dump (PostgreSQL) 99.1 (Ubuntu 99.1-1)", "is version 99 and the server is version"),
+    ("", "was not found"),
+])
+def test_given_client_tools_of_another_version_then_the_drill_says_so_before_it_dumps(
+        source_dsn, monkeypatch, capsys, banner, expected):
+    """A newer pg_restore writes settings an older server rejects; the reason must not be a failed restore."""
+    real = subprocess.run
+
+    def fake(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, banner, "")
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(restore_drill.subprocess, "run", fake)
+
+    with pytest.raises(RuntimeError, match=expected):
+        restore_drill.run(source_dsn)
+    assert restore_drill.main(["--source-dsn", source_dsn]) == 2
+    assert "COMMAND" in capsys.readouterr().err
+    left = _admin("SELECT count(*) FROM pg_database WHERE datname LIKE 'claimsrag_restore_drill_%'").fetchone()[0]
+    assert left == 0
 
 
 def test_given_no_dsn_then_the_command_line_says_what_is_missing(monkeypatch, capsys):

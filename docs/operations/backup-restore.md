@@ -49,7 +49,14 @@ It checks that every table has the same rows; that row-level security is still e
 
 The dump and the comparison read one snapshot of the source, so the drill is exact on a database that is serving requests.
 
-Run it from a host that has `pg_dump` and `pg_restore` of the server's major version. The application image carries no Postgres client tools, so from the image only the `--restored-dsn` form below works.
+**Client tools must be the server's major version.** A newer `pg_restore` writes settings an older server rejects (version 17 and later emit `SET transaction_timeout`, which a version 16 server does not know), and an older `pg_dump` refuses a newer server. The drill checks both tools first and stops with exit code 2 and the two version numbers if they differ. `PG_DUMP_COMMAND` and `PG_RESTORE_COMMAND` replace the tools with any command, so the server's own image can supply them. The dump travels through stdin and stdout, so that command needs no access to this host's files:
+
+```bash
+export PG_DUMP_COMMAND="docker run --rm -i --network host -e PGPASSWORD postgres:16 pg_dump"
+export PG_RESTORE_COMMAND="docker run --rm -i --network host -e PGPASSWORD postgres:16 pg_restore"
+```
+
+The application image carries no Postgres client tools, so from the image only the `--restored-dsn` form below works.
 
 **A provider restore** (a snapshot or a point-in-time restore) is not made by `pg_restore`, and the copy is older than the live database. Restore it to a new instance, then compare without the dump step:
 
@@ -95,6 +102,6 @@ python scripts/collect_source_garbage.py               # objects no document poi
 
 ## What CI proves
 
-- `tests/test_restore_drill.py` (the `postgres` job): a seeded two-tenant database is dumped, restored and compared; ten kinds of damage to the restored copy (a deleted row, row-level security switched off, a dropped policy, a disabled audit trigger, an edited audit event, a dropped vector index and others) each turn the matching check red; a write during the drill does not cause a false alarm; a rewritten audit history fails the prefix check; the application role is refused.
+- `tests/test_restore_drill.py` (the `postgres` job, with `pg_dump` and `pg_restore` taken from the Postgres container): a seeded two-tenant database is dumped, restored and compared; ten kinds of damage to the restored copy (a deleted row, row-level security switched off, a dropped policy, a disabled audit trigger, an edited audit event, a dropped vector index and others) each turn the matching check red; a write during the drill does not cause a false alarm; a rewritten audit history fails the prefix check; the application role is refused.
 - `tests/test_reconcile_storage.py`: a lost object is reported by key; an object deleted outside the application on a versioned bucket is restored; a delete through the application leaves no version behind.
 - The `image` workflow, after the end-to-end test on the Compose stack: a dump and restore of the database the two production-mode replicas just wrote to, compared by the drill, and a reconciliation of the index against the versioned bucket. That database holds the audit chain, job records and rate-limit rows but no documents by then (the test deletes what it uploads), so the vector checks are the ones in the `postgres` job.

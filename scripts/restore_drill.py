@@ -41,6 +41,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -61,15 +63,56 @@ def _with_database(dsn: str, database: str) -> str:
     return urlunsplit(parts._replace(path=f"/{database}"))
 
 
-def _run(command: list[str], *, password_dsn: str) -> None:
+def _tool(name: str) -> list[str]:
+    """The command for a Postgres client tool: PG_DUMP_COMMAND / PG_RESTORE_COMMAND, or the tool on PATH.
+
+    The override is a command prefix, so the server's own image can supply tools of the right
+    version: `PG_DUMP_COMMAND="docker exec -i -e PGPASSWORD my-postgres pg_dump"`. The drill
+    passes the dump through stdin and stdout, so the tool needs no access to this host's files.
+    """
+    return shlex.split(os.environ.get(f"{name.upper()}_COMMAND") or name)
+
+
+def _run(command: list[str], *, password_dsn: str, stdin=None, stdout=None) -> str:
     """Runs a Postgres client tool. The password goes through PGPASSWORD, not the command line."""
     parts = urlsplit(password_dsn)
     environment = dict(os.environ)
     if parts.password:
         environment["PGPASSWORD"] = parts.password
-    completed = subprocess.run(command, env=environment, capture_output=True, text=True, check=False)  # noqa: S603
+    completed = subprocess.run(  # noqa: S603
+        command, env=environment, stdin=stdin, stdout=stdout if stdout is not None else subprocess.PIPE,
+        stderr=subprocess.PIPE, check=False)
     if completed.returncode != 0:
-        raise RuntimeError(f"{command[0]} failed: {completed.stderr.strip()[-600:]}")
+        name = next((part for part in command if part in ("pg_dump", "pg_restore")), command[0])
+        raise RuntimeError(f"{name} failed: {completed.stderr.decode('utf-8', 'replace').strip()[-600:]}")
+    return (completed.stdout or b"").decode("utf-8", "replace") if stdout is None else ""
+
+
+def _require_matching_tools(server_dsn: str) -> None:
+    """pg_dump and pg_restore must be the restore target's major version.
+
+    A newer pg_restore writes settings an older server rejects (17 and later emit
+    `SET transaction_timeout`, which a version 16 server does not know), and an older pg_dump
+    refuses a newer server. Checked first, so the reason is stated instead of a failed restore.
+    """
+    import psycopg
+
+    with psycopg.connect(server_dsn, autocommit=True) as conn:
+        server = int(conn.execute("SHOW server_version_num").fetchone()[0]) // 10000
+    for name in ("pg_dump", "pg_restore"):
+        command = _tool(name)
+        try:
+            banner = subprocess.run([*command, "--version"], capture_output=True, text=True, check=False).stdout  # noqa: S603
+        except OSError:
+            banner = ""
+        found = re.search(r"\(PostgreSQL\) (\d+)", banner)
+        if not found:
+            raise RuntimeError(f"{name} was not found. Install the PostgreSQL {server} client tools, or set "
+                               f"{name.upper()}_COMMAND (see docs/operations/backup-restore.md)")
+        if int(found.group(1)) != server:
+            raise RuntimeError(
+                f"{name} is version {found.group(1)} and the server is version {server}. Use client tools of the "
+                f"server's major version: set {name.upper()}_COMMAND (see docs/operations/backup-restore.md)")
 
 
 def _connection_args(dsn: str) -> list[str]:
@@ -280,6 +323,7 @@ def run(source_dsn: str, *, admin_dsn: str | None = None, dump_file: str | None 
     admin_dsn = admin_dsn or _with_database(source_dsn, "postgres")
     scratch_db = scratch_db or f"claimsrag_restore_drill_{int(time.time())}"
     restored_dsn = _with_database(admin_dsn, scratch_db)
+    _require_matching_tools(admin_dsn)
 
     # One transaction on the source for the whole drill. A fresh dump is taken from this
     # transaction's snapshot, and the comparison reads the same snapshot, so requests served
@@ -291,8 +335,10 @@ def run(source_dsn: str, *, admin_dsn: str | None = None, dump_file: str | None 
             snapshot = source.execute("SELECT pg_export_snapshot()").fetchone()[0]
             dump_file = str(Path(work) / "database.dump")
             step = time.monotonic()
-            _run(["pg_dump", "--format=custom", f"--snapshot={snapshot}", "--file", dump_file,
-                  *_connection_args(source_dsn), urlsplit(source_dsn).path.lstrip("/")], password_dsn=source_dsn)
+            with open(dump_file, "wb") as out:
+                _run([*_tool("pg_dump"), "--format=custom", f"--snapshot={snapshot}",
+                      *_connection_args(source_dsn), urlsplit(source_dsn).path.lstrip("/")],
+                     password_dsn=source_dsn, stdout=out)
             timings["dump_seconds"] = round(time.monotonic() - step, 2)
         dump_bytes = Path(dump_file).stat().st_size
 
@@ -300,8 +346,9 @@ def run(source_dsn: str, *, admin_dsn: str | None = None, dump_file: str | None 
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(scratch_db)))
         try:
             step = time.monotonic()
-            _run(["pg_restore", "--exit-on-error", "--dbname", scratch_db, *_connection_args(admin_dsn), dump_file],
-                 password_dsn=admin_dsn)
+            with open(dump_file, "rb") as dump:
+                _run([*_tool("pg_restore"), "--exit-on-error", "--dbname", scratch_db, *_connection_args(admin_dsn)],
+                     password_dsn=admin_dsn, stdin=dump)
             timings["restore_seconds"] = round(time.monotonic() - step, 2)
             step = time.monotonic()
             with psycopg.connect(restored_dsn, autocommit=True) as restored:
