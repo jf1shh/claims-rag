@@ -163,6 +163,13 @@ def _extensions(conn) -> dict[str, str]:
 def _audit_chains(conn) -> dict[str, dict]:
     """Recomputes each tenant's audit hash chain. Same rule as `PgAuditSink.verify_chain`."""
     chains: dict[str, dict] = {}
+    # A tenant whose older events were archived starts from its newest checkpoint
+    # (scripts/archive_audit_log.py). A dump from before migration 0005 has no such table.
+    if conn.execute("SELECT to_regclass('public.audit_checkpoints')").fetchone()[0] is not None:
+        for tenant_id, head_hash, archived in conn.execute(
+                "SELECT DISTINCT ON (tenant_id) tenant_id, head_hash, events_archived FROM audit_checkpoints "
+                "ORDER BY tenant_id, id DESC"):
+            chains[tenant_id] = {"ok": True, "events": int(archived), "head_hash": head_hash, "first_bad_seq": None}
     rows = conn.execute("SELECT tenant_id, seq, payload, prev_hash, hash FROM audit_events ORDER BY tenant_id, seq")
     for tenant_id, seq, payload, prev_hash, stored in rows:
         chain = chains.setdefault(tenant_id, {"ok": True, "events": 0, "head_hash": GENESIS, "first_bad_seq": None})
@@ -208,14 +215,30 @@ def _sample_embeddings(conn) -> list[tuple[str, str]]:
 
 
 def _is_prefix(source, tenant_id: str, restored_chain: dict) -> bool:
-    """True when the restored chain's head is the source chain's event number `events`."""
+    """True when the restored chain's head is the source chain's event number `events`.
+
+    `events` counts every event the tenant ever recorded, archived ones included. If the source
+    has since archived past the restored head, only an archive boundary can still be matched
+    here; anything else has to be checked against the archive files.
+    """
     if restored_chain["events"] == 0:
+        return True
+    archived, boundary = 0, False
+    if source.execute("SELECT to_regclass('public.audit_checkpoints')").fetchone()[0] is not None:
+        row = source.execute(
+            "SELECT events_archived FROM audit_checkpoints WHERE tenant_id = %s ORDER BY id DESC LIMIT 1",
+            (tenant_id,)).fetchone()
+        archived = int(row[0]) if row else 0
+        boundary = source.execute(
+            "SELECT 1 FROM audit_checkpoints WHERE tenant_id = %s AND head_hash = %s AND events_archived = %s",
+            (tenant_id, restored_chain["head_hash"], restored_chain["events"])).fetchone() is not None
+    if boundary:
         return True
     row = source.execute(
         "SELECT count(*) FROM audit_events WHERE tenant_id = %s AND seq <= "
         "(SELECT min(seq) FROM audit_events WHERE tenant_id = %s AND hash = %s)",
         (tenant_id, tenant_id, restored_chain["head_hash"])).fetchone()
-    return int(row[0]) == restored_chain["events"]
+    return int(row[0]) > 0 and archived + int(row[0]) == restored_chain["events"]
 
 
 def compare(source, restored, *, allow_older: bool = False) -> dict:

@@ -242,7 +242,7 @@ Defaults are in `.env.example`; values are read once at startup.
 - **Database outage**: the rate limiter falls back to an in-process window on each node and logs a warning, retrying the database every 5 seconds. Audit writes do not fall back: an action that cannot be audited fails, as with the JSONL sink.
 - **Verifying the audit log**: `python scripts/verify_audit_chain.py` recomputes the chain for `TENANT_ID` and exits 1 at the first edited, removed or reordered row. It prints `events` and `head_hash`. The chain alone cannot show that the newest rows were removed, so store those two values outside the database and pass them to the next run with `--expect-events` and `--expect-head`.
 - **Backups**: the application role cannot take one (row-level security hides other tenants from it). See [backup-restore.md](backup-restore.md) for the backup role, the restore drill and the storage reconciliation.
-- **Audit retention**: the append-only trigger also blocks retention deletes. Expiring old audit rows is a deliberate operator action (archive, then drop the trigger inside a change-controlled migration); the application never deletes audit events.
+- **Audit retention**: old events leave through `scripts/archive_audit_log.py` (export to a file, verify, prune with a checkpoint), and the chain stays verifiable across the archives and the table. See [audit-retention.md](audit-retention.md). The application itself never deletes audit events.
 - **Existing local state is not migrated.** Job rows expire after `JOB_RETENTION_DAYS` anyway; keep the old `audit.log.jsonl` as its own archived record.
 - **Still per node, by design**: the chat and upload concurrency caps (`MAX_CONCURRENT_*`) protect one node's CPU and LLM slots; the reranker batch queue; the JWKS and model-list caches. The in-process ingestion queue is per node too, which is why production async ingestion requires SQS.
 - **Still one tenant per process**: `TENANT_ID` is fixed at startup. Serving several tenants means one deployment (or one set of replicas) per tenant against the same database; row-level security keeps them apart.
@@ -318,6 +318,7 @@ FastAPI 0.165 and later ship their own OpenTelemetry integration. The app switch
 
 - [backup-restore.md](backup-restore.md): what holds state, how to back it up, `scripts/restore_drill.py`, `scripts/reconcile_storage.py`, and the order to put a deployment back in.
 - [incident-runbook.md](incident-runbook.md): severities, evidence to preserve first, and a section per alert.
+- [audit-retention.md](audit-retention.md): archiving and expiring old audit events without breaking the chain.
 
 ## Runtime data
 

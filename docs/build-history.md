@@ -1573,3 +1573,19 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **First CI run: every restore failed with `unrecognized configuration parameter "transaction_timeout"`.** The hosted runner (now `ubuntu-26.04`) ships a Postgres client newer than the version 16 server, and `pg_restore` 17 and later emit a setting that server does not know. The sandbox had matching versions, so it passed locally. This is the same trap an operator would hit, so the fix is in the tool, not only in CI: the drill checks both tools' major version against the server before it dumps and says what to do, `PG_DUMP_COMMAND` and `PG_RESTORE_COMMAND` can point at any command, and the dump now travels through stdin and stdout so that command can be `docker exec` into the server's own container (which is what the `postgres` job does).
 - **promtool could not be run in the sandbox** (no Docker, and no package source for it was usable), so the rule file and its unit tests were first executed by CI. The Python test file checks what can be checked without it: YAML structure, metric names against a registry with every optional gauge registered, runbook anchors, and that expected alerts in the promtool file are copies of the rules.
 - **The application image has no `pg_dump`.** Adding the Debian client would tie the image to one server major version and add packages to the vulnerability scan, so the CI drill dumps and restores inside the Postgres container and uses `--restored-dsn` from the application image.
+
+## 2026-12-04 — Compliance pack, part 2a: audit log archive and expiry
+
+- **`alembic/versions/0005_audit_checkpoints.py`** (new): `audit_checkpoints` with its own append-only triggers and forced row-level security.
+- **`backend/audit_archive.py`** (new): `export`, `verify_archive`, `verify_history`, `plan_prune`, `prune`, `AuditArchiveError`. **`backend/pg_state.py`**: `chain_start`; `record`, `verify_chain` and `hash_at` start from it; `archived_events()`.
+- **`scripts/archive_audit_log.py`** (new, in the image): `export`, `verify`, `prune [--yes] [--min-age-days]`. **`scripts/verify_audit_chain.py`**: `--archive FILE...`, `archived_events`, `full_history_verified`. **`scripts/restore_drill.py`**: chains start from checkpoints; the prefix check accepts an archive boundary.
+- **Docs**: `docs/operations/audit-retention.md` (new); `local-and-production.md`, `backup-restore.md`, `incident-runbook.md`, `SECURITY.md`, `docs/architecture.md`, `CONTEXT.md`, one backend rule.
+- **Tests**: `tests/test_audit_archive.py` (24), four additions to `tests/test_restore_drill.py`, `tests/test_pg_state.py` (the chain result gained `archived_events`).
+
+### Debugging History
+
+- **A bypass switch in the trigger was considered and rejected.** A setting the trigger function honours (`SET claimsrag.audit_prune = on`) would let any session that can run SQL as the application role delete audit events. Disabling the trigger inside the prune's own transaction needs the table owner and is invisible to every other session: `ALTER TABLE ... DISABLE TRIGGER` holds a lock that blocks writers until the commit, by which time the trigger is enabled again.
+- **`record()` read "the previous event's hash, or the genesis hash".** With every older event pruned, the next event would have started a second chain from genesis. It now falls back to the newest checkpoint; a test prunes a tenant's whole log and records again.
+- **Tests that say "this event is 800 days old" must use the real clock for "now"**, because the command line does. A fixed test date would have made the "recent" events old enough to archive a year later.
+- **`verify_chain()` gained a key**, which broke one equality assertion in `tests/test_pg_state.py`. Callers that compare the whole dict need `archived_events`.
+

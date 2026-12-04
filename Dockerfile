@@ -65,7 +65,7 @@ COPY alembic/ alembic/
 COPY alembic.ini ./
 COPY generate_auto_pdfs.py create_sample_files.py ingest_all.py ./
 COPY scripts/seed_demo.py scripts/collect_source_garbage.py scripts/verify_audit_chain.py \
-     scripts/restore_drill.py scripts/reconcile_storage.py scripts/
+     scripts/restore_drill.py scripts/reconcile_storage.py scripts/archive_audit_log.py scripts/
 
 # Runtime data (rag_store.db, stored_documents/, jobs.db, audit.log.jsonl)
 # defaults to relative paths under /app per .env.example; docker-compose.yml

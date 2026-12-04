@@ -10,6 +10,7 @@ What has to be backed up in a production deployment (`VECTOR_STORE=postgres`, `S
 |---|---|---|---|
 | Index: documents, parent and child chunks, embeddings | Postgres | Search and citations, until every document is uploaded again | Database backup |
 | Audit log (`audit_events`) | Postgres | The record of who asked, uploaded, downloaded and deleted what. It cannot be rebuilt | Database backup, plus the head hash you keep outside the database |
+| Archived audit events | The files `scripts/archive_audit_log.py` wrote ([audit-retention.md](audit-retention.md)) | The events themselves: after a prune the archive is the only copy | Write-once storage of your choosing |
 | Ingestion job records, rate-limit window | Postgres | Job status for recent uploads; rate limits restart empty. Both recover on their own | Database backup (not worth a separate one) |
 | Source documents | S3 bucket, one prefix per tenant, SSE-KMS | Downloads of the original file. Indexed text and citations keep working | Bucket versioning, and replication if you need a second region |
 | The KMS key | KMS | Every source document: without the key the objects cannot be read | KMS (never schedule the key for deletion while the bucket holds data) |

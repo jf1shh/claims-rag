@@ -378,6 +378,7 @@ def test_given_incomplete_or_foreign_tenant_event_then_it_is_rejected(make_pool,
     assert sink.read_events() == []
     assert sink.verify_chain() == {
         "ok": True, "events": 0, "head_hash": AUDIT_GENESIS_HASH, "first_bad_seq": None, "reason": None,
+        "archived_events": 0,
     }
 
 

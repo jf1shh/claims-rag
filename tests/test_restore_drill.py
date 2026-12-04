@@ -282,6 +282,84 @@ def test_given_an_older_copy_whose_audit_log_was_rewritten_then_the_prefix_check
 
 
 # --------------------------------------------------------------------------- #
+# Audit events that were archived out of the table (scripts/archive_audit_log.py)
+# --------------------------------------------------------------------------- #
+
+
+def _archive_everything(dsn: str, tenant_id: str, out_dir: Path) -> dict:
+    """Archives and prunes every event the tenant has right now. Returns the manifest."""
+    from datetime import datetime, timedelta, timezone
+
+    from backend import audit_archive
+    from backend.pg_state import PgStatePool
+
+    pool = PgStatePool(dsn, tenant_id, max_size=2)
+    try:
+        manifest = audit_archive.export(pool, datetime.now(timezone.utc) + timedelta(days=1), out_dir)
+        audit_archive.prune(pool, out_dir / manifest["archive_name"], min_age_days=0)
+        return manifest
+    finally:
+        pool.close()
+
+
+@needs_postgres
+def test_given_archived_audit_events_then_the_drill_verifies_each_chain_from_its_checkpoint(live_dsn, tmp_path):
+    _archive_everything(live_dsn, TENANTS[0], tmp_path)
+    _record_events(live_dsn, TENANTS[0], 2, label="after-archive")
+
+    result = restore_drill.run(live_dsn)
+
+    assert result["ok"], _failed(result)
+    assert result["rows"]["audit_checkpoints"] == 1
+    assert result["audit"][TENANTS[0]]["events"] == 6  # four in the archive, two in the table
+    assert result["audit"][TENANTS[1]]["events"] == 4
+
+
+@needs_postgres
+def test_given_a_checkpoint_removed_from_a_restored_copy_then_its_chain_no_longer_verifies(live_dsn, tmp_path):
+    from psycopg import sql
+
+    _archive_everything(live_dsn, TENANTS[0], tmp_path)
+    _record_events(live_dsn, TENANTS[0], 1, label="after-archive")
+    name = f"drill_restored_{uuid.uuid4().hex[:10]}"
+    assert restore_drill.run(live_dsn, scratch_db=name, keep=True)["ok"]
+    try:
+        failed = _compare_after(
+            live_dsn, _database(POSTGRES_DSN, name),
+            "ALTER TABLE audit_checkpoints DISABLE TRIGGER audit_checkpoints_no_update_delete",
+            "DELETE FROM audit_checkpoints")
+    finally:
+        _admin(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+
+    assert "every tenant's audit chain verifies in the restored copy" in failed
+    assert "audit_checkpoints: rows and content match" in failed
+
+
+@needs_postgres
+def test_given_the_source_archived_since_the_backup_then_an_older_copy_still_matches_at_a_boundary_or_in_the_table(
+        live_dsn, restored_dsn, tmp_path):
+    """The restored copy holds four events per tenant and no checkpoint."""
+    _record_events(live_dsn, TENANTS[1], 2, label="later")
+    _archive_everything(live_dsn, TENANTS[0], tmp_path)  # tenant a: the restored head is an archive boundary
+
+    assert _compare_after(live_dsn, restored_dsn, allow_older=True) == set()
+
+    _record_events(live_dsn, TENANTS[0], 2, label="later")  # tenant a: boundary still on record after more events
+    assert _compare_after(live_dsn, restored_dsn, allow_older=True) == set()
+
+
+@needs_postgres
+def test_given_the_source_archived_past_the_restored_head_in_one_archive_then_the_prefix_check_cannot_pass(
+        live_dsn, restored_dsn, tmp_path):
+    """Only the archive files can vouch for a copy that ends inside an archived range."""
+    _record_events(live_dsn, TENANTS[0], 2, label="later")
+    _archive_everything(live_dsn, TENANTS[0], tmp_path)  # one archive of six: the copy's head (event 4) is inside it
+
+    assert _compare_after(live_dsn, restored_dsn, allow_older=True) == {
+        "each restored audit chain is a prefix of the source chain"}
+
+
+# --------------------------------------------------------------------------- #
 # Who may run it, and how it reports
 # --------------------------------------------------------------------------- #
 
