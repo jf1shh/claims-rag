@@ -28,19 +28,36 @@ Two things are measured, both against the golden query set in golden_queries.py:
    that simply isn't in the terse reference text. Faithfulness already
    covers unsupported/fabricated claims; recall is the missing piece.
 
-Judge model: whatever's currently loaded in Lemonade, detected the same way
-the app itself does. Run this with the backend server already running
-(`uvicorn backend.app:app --port 8000`) and Lemonade serving a model.
+Generator: whatever model the app is using (the one loaded in Lemonade).
+Judge: named separately by the EVAL_JUDGE_* settings (eval/judge_config.py). Left
+unset, the judge is the generator's own model, as before, and the results file
+says so (`judge_is_generator: true`): a model grading its own answers.
+
+The run has two stages, so one GPU can use a different judge:
+
+  --stage answers   retrieval and /api/chat for every question; writes an answers
+                    file (questions, retrieved passages, answers). Needs the app
+                    and the generator. No judge.
+  --stage judge     scores an answers file. Needs only the judge endpoint. Run it
+                    again with another judge, or with EVAL_JUDGE_REPEATS, to judge
+                    the very same answers twice.
+  --stage all       both, in one go (the default, and the old behaviour).
 
 Usage:
-    .venv/Scripts/python.exe eval/run_eval.py
+    .venv/bin/python eval/run_eval.py
+    .venv/bin/python eval/run_eval.py --stage answers --answers eval/answers.json
+    EVAL_JUDGE_MODEL=<judge> .venv/bin/python eval/run_eval.py --stage judge \
+        --answers eval/answers.json --out eval/results-<date>.json --require-separate-judge
+
+Guide: docs/operations/evaluation-runs.md
 """
+import argparse
 import asyncio
 import json
 import os
-import statistics
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -48,8 +65,12 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from golden_queries import GOLDEN_QUERIES
-from ragas_lm_studio import get_lm_studio_judge
+import eval_stats  # noqa: E402 - after the sys.path lines above
+from golden_queries import GOLDEN_QUERIES  # noqa: E402
+from judge_config import DEFAULT_BASE_URL, JudgeConfigError, resolve_judge  # noqa: E402
+
+ANSWERS_KIND = "claimsrag-eval-answers"
+JUDGED_METRICS = ("naive_precision", "naive_recall", "hybrid_precision", "hybrid_recall", "faithfulness", "correctness")
 
 APP_URL = os.environ.get("EVAL_APP_URL", "http://127.0.0.1:8000")
 LM_STUDIO_URL = "http://127.0.0.1:13305"
@@ -170,129 +191,257 @@ async def score_correctness(correctness_metric, response, reference):
         return None
 
 
-async def main():
-    print("=== ClaimsRAG Domain-Grounded Evaluation ===\n")
+def select_rows(group: str = "golden", ids=None) -> list[dict]:
+    """The questions to run: the original golden set, the hard group, or both."""
+    rows = []
+    if group in ("golden", "all"):
+        rows += [dict(row, group="golden") for row in GOLDEN_QUERIES]
+    if group in ("hard", "all"):
+        from golden_hard_queries import HARD_GOLDEN_QUERIES
+        rows += [dict(row, group="hard") for row in HARD_GOLDEN_QUERIES]
+    if ids:
+        wanted = set(ids)
+        unknown = wanted - {row["id"] for row in rows}
+        if unknown:
+            raise ValueError(f"unknown question id(s) in group {group!r}: {', '.join(sorted(unknown))}")
+        rows = [row for row in rows if row["id"] in wanted]
+    return rows
 
-    model = get_loaded_model()
-    print(f"Judge model (Lemonade): {model}\n")
 
-    from ragas.metrics.collections import ContextPrecision, ContextRecall, Faithfulness, FactualCorrectness
+def _as_list(value) -> list:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
 
-    judge = get_lm_studio_judge(model)
-    precision_metric = ContextPrecision(llm=judge)
-    recall_metric = ContextRecall(llm=judge)
-    faithfulness_metric = Faithfulness(llm=judge)
-    # mode="recall" (not the default "f1"): a first f1 run showed verbose-but-
-    # correct answers scoring low because precision penalizes any elaboration
-    # not in the terse `reference` text (extra true context pulled from other
-    # retrieved sources counts as an unsupported claim). Faithfulness already
-    # catches unsupported/fabricated claims against retrieved context; what's
-    # missing and worth adding here is recall — did the answer cover every
-    # fact the reference says it must — which is exactly the failure mode
-    # (chen-custom-equipment-cap: one line item reasoned about, one dropped)
-    # that motivated this metric in the first place.
-    correctness_metric = FactualCorrectness(llm=judge, mode="recall")
 
-    sem = asyncio.Semaphore(JUDGE_CONCURRENCY)
-
-    async def bounded_context_score(*args):
-        async with sem:
-            return await score_context_metrics(precision_metric, recall_metric, *args)
-
-    async def bounded_faithfulness(*args):
-        async with sem:
-            return await score_faithfulness(faithfulness_metric, *args)
-
-    async def bounded_correctness(*args):
-        async with sem:
-            return await score_correctness(correctness_metric, *args)
-
-    results = []
-    start = time.time()
-
-    for i, q in enumerate(GOLDEN_QUERIES):
-        print(f"[{i+1}/{len(GOLDEN_QUERIES)}] {q['id']}")
-
-        naive_matches = search(q["query"], q["claim_id"], "naive")
-        hybrid_matches = search(q["query"], q["claim_id"], "hybrid_rerank")
-        naive_contexts = [m["content"] for m in naive_matches]
-        hybrid_contexts = [m["content"] for m in hybrid_matches]
-
-        naive_prec, naive_rec = await bounded_context_score(q["query"], q["reference"], naive_contexts)
-        hybrid_prec, hybrid_rec = await bounded_context_score(q["query"], q["reference"], hybrid_contexts)
-
-        chat_result = None
-        faithfulness = None
-        correctness = None
+def collect_answers(rows, *, generator_model, search_fn=None, chat_fn=None, log=print) -> dict:
+    """Stage 1: retrieval in both modes and the live answer for every question. No judge."""
+    search_fn, chat_fn = search_fn or search, chat_fn or chat
+    collected = []
+    for index, q in enumerate(rows):
+        log(f"[{index + 1}/{len(rows)}] {q['id']}")
+        naive = search_fn(q["query"], q["claim_id"], "naive")
+        hybrid = search_fn(q["query"], q["claim_id"], "hybrid_rerank")
+        item = {
+            "id": q["id"], "group": q.get("group", "golden"), "claim_id": q["claim_id"], "query": q["query"],
+            "reference": q["reference"], "source": _as_list(q.get("source")), "avoid": _as_list(q.get("avoid")),
+            "naive_top_filenames": [m["filename"] for m in naive], "naive_contexts": [m["content"] for m in naive],
+            "hybrid_top_filenames": [m["filename"] for m in hybrid], "hybrid_contexts": [m["content"] for m in hybrid],
+            "answer": None, "answer_contexts": [], "chat_error": None,
+        }
         try:
-            chat_result = chat(q["query"], q["claim_id"])
-            answer = chat_result.get("answer", "")
-            sources = [s["content"] for s in chat_result.get("sources", [])]
+            result = chat_fn(q["query"], q["claim_id"])
+            item["answer"] = result.get("answer", "")
+            contexts = [s["content"] for s in result.get("sources", [])]
             # The LLM is also grounded in the claim dossier markdown injected
             # directly into its prompt (not a search result, so it isn't in
             # `sources`). Score against both, or claim-scoped answers that
             # correctly cite dossier figures look unfaithful when they aren't.
-            dossier = chat_result.get("claim_dossier")
-            if dossier:
-                sources = sources + [dossier]
-            faithfulness = await bounded_faithfulness(q["query"], answer, sources)
-            correctness = await bounded_correctness(answer, q["reference"])
+            if result.get("claim_dossier"):
+                contexts = contexts + [result["claim_dossier"]]
+            item["answer_contexts"] = contexts
         except Exception as e:
-            print(f"    ! /api/chat failed: {e}")
+            log(f"    ! /api/chat failed: {e}")
+            item["chat_error"] = f"{type(e).__name__}: {e}"
+        collected.append(item)
+    return {"kind": ANSWERS_KIND, "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "generator_model": generator_model, "top_k": TOP_K, "rows": collected}
 
-        row = {
-            "id": q["id"],
-            "claim_id": q["claim_id"],
-            "query": q["query"],
-            "naive_precision": naive_prec,
-            "naive_recall": naive_rec,
-            "hybrid_precision": hybrid_prec,
-            "hybrid_recall": hybrid_rec,
-            "faithfulness": faithfulness,
-            "correctness": correctness,
-            "naive_top_filenames": [m["filename"] for m in naive_matches],
-            "hybrid_top_filenames": [m["filename"] for m in hybrid_matches],
-        }
-        results.append(row)
 
-        print(f"    naive  P={naive_prec} R={naive_rec}")
-        print(f"    hybrid P={hybrid_prec} R={hybrid_rec}")
-        print(f"    faithfulness={faithfulness}  correctness={correctness}")
+def load_answers(path) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("kind") != ANSWERS_KIND or not isinstance(data.get("rows"), list):
+        raise ValueError(f"{path} is not an answers file written by --stage answers")
+    return data
 
-    elapsed = time.time() - start
-    print(f"\nCompleted {len(GOLDEN_QUERIES)} queries in {elapsed:.1f}s\n")
 
-    def avg(key):
-        vals = [r[key] for r in results if isinstance(r[key], (int, float))]
-        return round(statistics.mean(vals), 3) if vals else None
+def build_metrics(judge):
+    """The four Ragas metrics, all on one judge."""
+    # ragas_lm_studio first: it installs a shim that the ragas import needs.
+    from ragas_lm_studio import get_lm_studio_judge  # isort: skip
+    from ragas.metrics.collections import ContextPrecision, ContextRecall, FactualCorrectness, Faithfulness
 
-    summary = {
-        "model": model,
-        "n_queries": len(GOLDEN_QUERIES),
-        "naive_precision_avg": avg("naive_precision"),
-        "naive_recall_avg": avg("naive_recall"),
-        "hybrid_precision_avg": avg("hybrid_precision"),
-        "hybrid_recall_avg": avg("hybrid_recall"),
-        "faithfulness_avg": avg("faithfulness"),
-        "correctness_avg": avg("correctness"),
-        "elapsed_seconds": round(elapsed, 1),
-        "metric_samples": {key: {"scored": sum(isinstance(r[key], (int, float)) for r in results),
-                                 "failed": sum(not isinstance(r[key], (int, float)) for r in results)}
-                           for key in ("naive_precision", "naive_recall", "hybrid_precision", "hybrid_recall", "faithfulness", "correctness")},
-        "correctness_mode": "recall (reference-fact coverage)",
+    llm = get_lm_studio_judge(judge.model, base_url=judge.base_url, api_key=judge.api_key)
+    return {
+        "precision": ContextPrecision(llm=llm),
+        "recall": ContextRecall(llm=llm),
+        "faithfulness": Faithfulness(llm=llm),
+        # mode="recall" (not the default "f1"): a first f1 run showed verbose-but-
+        # correct answers scoring low because precision penalizes any elaboration
+        # not in the terse `reference` text (extra true context pulled from other
+        # retrieved sources counts as an unsupported claim). Faithfulness already
+        # catches unsupported/fabricated claims against retrieved context; what's
+        # missing and worth adding here is recall — did the answer cover every
+        # fact the reference says it must — which is exactly the failure mode
+        # (chen-custom-equipment-cap: one line item reasoned about, one dropped)
+        # that motivated this metric in the first place.
+        "correctness": FactualCorrectness(llm=llm, mode="recall"),
     }
 
-    print("=== Summary ===")
-    print(f"Context Precision:  naive={summary['naive_precision_avg']}  hybrid+rerank={summary['hybrid_precision_avg']}")
-    print(f"Context Recall:     naive={summary['naive_recall_avg']}  hybrid+rerank={summary['hybrid_recall_avg']}")
-    print(f"Faithfulness (live agentic answers): {summary['faithfulness_avg']}")
-    print(f"Factual Correctness (live agentic answers vs. reference): {summary['correctness_avg']}")
 
-    out_path = Path(__file__).resolve().parent / "results.json"
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"summary": summary, "results": results}, f, indent=2)
+def _settle(runs: list) -> tuple:
+    """`(score, runs)` for one metric of one answer: the mean of the repeats that scored."""
+    return eval_stats.mean(runs, digits=4), runs
+
+
+async def judge_answers(answers: dict, metrics: dict, *, repeats: int = 1, log=print) -> list[dict]:
+    """Stage 2: scores every row of an answers file. Each metric is judged `repeats` times."""
+    sem = asyncio.Semaphore(JUDGE_CONCURRENCY)
+
+    async def bounded(coroutine):
+        async with sem:
+            return await coroutine
+
+    results = []
+    rows = answers["rows"]
+    for index, item in enumerate(rows):
+        log(f"[{index + 1}/{len(rows)}] {item['id']}")
+        runs = {key: [] for key in JUDGED_METRICS}
+        for _ in range(repeats):
+            for mode in ("naive", "hybrid"):
+                precision, recall = await bounded(score_context_metrics(
+                    metrics["precision"], metrics["recall"], item["query"], item["reference"], item[f"{mode}_contexts"]))
+                runs[f"{mode}_precision"].append(precision)
+                runs[f"{mode}_recall"].append(recall)
+            answer = item.get("answer")
+            runs["faithfulness"].append(await bounded(score_faithfulness(
+                metrics["faithfulness"], item["query"], answer, item.get("answer_contexts") or [])))
+            runs["correctness"].append(await bounded(score_correctness(metrics["correctness"], answer, item["reference"])))
+
+        row = {"id": item["id"], "group": item.get("group", "golden"), "claim_id": item["claim_id"], "query": item["query"]}
+        for key in JUDGED_METRICS:
+            row[key], scored = _settle(runs[key])
+            if repeats > 1:
+                row[f"{key}_runs"] = scored
+                row[f"{key}_spread"] = eval_stats.spread(scored)
+        row["naive_top_filenames"] = item["naive_top_filenames"]
+        row["hybrid_top_filenames"] = item["hybrid_top_filenames"]
+        # Decided by filenames alone, so no judge can move them.
+        if item.get("source"):
+            row["source_in_top"] = all(name in item["hybrid_top_filenames"] for name in item["source"])
+        if item.get("avoid"):
+            row["avoid_ranked_first"] = bool(item["hybrid_top_filenames"]) and item["hybrid_top_filenames"][0] in item["avoid"]
+        if item.get("chat_error"):
+            row["chat_error"] = item["chat_error"]
+        results.append(row)
+        log(f"    naive  P={row['naive_precision']} R={row['naive_recall']}")
+        log(f"    hybrid P={row['hybrid_precision']} R={row['hybrid_recall']}")
+        log(f"    faithfulness={row['faithfulness']}  correctness={row['correctness']}")
+    return results
+
+
+def summarise(results: list[dict], *, provenance: dict, elapsed: float, answers_created_utc=None) -> dict:
+    summary = {
+        # `model` stays the generator, as it always was; the judge is named beside it.
+        "model": provenance.get("generator_model"),
+        **provenance,
+        "n_queries": len(results),
+        "groups": sorted({row.get("group", "golden") for row in results}),
+    }
+    for key in JUDGED_METRICS:
+        summary[f"{key}_avg"] = eval_stats.mean(row[key] for row in results)
+        summary[f"{key}_ci95"] = eval_stats.bootstrap_ci(row[key] for row in results)
+    if provenance.get("judge_repeats", 1) > 1:
+        # Mean over answers of the spread between repeated judgings of the same answer.
+        summary["judge_spread"] = {key: eval_stats.mean(row.get(f"{key}_spread") for row in results) for key in JUDGED_METRICS}
+    with_source = [row for row in results if "source_in_top" in row]
+    if with_source:
+        summary["source_in_top_rate"] = round(sum(row["source_in_top"] for row in with_source) / len(with_source), 3)
+    with_avoid = [row for row in results if "avoid_ranked_first" in row]
+    if with_avoid:
+        summary["avoid_ranked_first"] = sum(row["avoid_ranked_first"] for row in with_avoid)
+    summary.update({
+        "elapsed_seconds": round(elapsed, 1),
+        "answers_created_utc": answers_created_utc,
+        "judged_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "metric_samples": {key: {"scored": sum(isinstance(r[key], (int, float)) for r in results),
+                                 "failed": sum(not isinstance(r[key], (int, float)) for r in results)}
+                           for key in JUDGED_METRICS},
+        "correctness_mode": "recall (reference-fact coverage)",
+    })
+    return summary
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def main(argv=None) -> int:
+    here = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description="ClaimsRAG golden-set evaluation (see docs/operations/evaluation-runs.md).")
+    parser.add_argument("--stage", choices=("all", "answers", "judge"), default="all")
+    parser.add_argument("--group", choices=("golden", "hard", "all"), default="golden",
+                        help="golden: the original set. hard: eval/golden_hard_queries.py (ingest eval/hard_corpus first)")
+    parser.add_argument("--ids", default="", help="comma-separated question ids, to run a few")
+    parser.add_argument("--answers", default=None,
+                        help="answers file: written by --stage answers (default eval/answers.json), read by --stage judge, "
+                             "also written by --stage all when given")
+    parser.add_argument("--out", default=str(here / "results.json"), help="results file (stages all and judge)")
+    parser.add_argument("--require-separate-judge", action="store_true",
+                        help="refuse to score when the judge is the model that wrote the answers")
+    args = parser.parse_args(argv)
+
+    print("=== ClaimsRAG Domain-Grounded Evaluation ===\n")
+    start = time.time()
+    try:
+        if args.stage == "judge":
+            if not args.answers:
+                parser.error("--stage judge needs --answers FILE")
+            answers = load_answers(args.answers)
+        else:
+            rows = select_rows(args.group, [i.strip() for i in args.ids.split(",") if i.strip()])
+            generator_model = get_loaded_model()
+            print(f"Generator model (Lemonade): {generator_model}\n")
+            answers = collect_answers(rows, generator_model=generator_model)
+            if args.stage == "answers" or args.answers:
+                answers_path = Path(args.answers or here / "answers.json")
+                _write_json(answers_path, answers)
+                print(f"\nAnswers written to {answers_path}")
+            if args.stage == "answers":
+                print("Swap in the judge model, then run: eval/run_eval.py --stage judge --answers", answers_path)
+                return 0
+
+        generator_model = answers.get("generator_model")
+        environ = dict(os.environ)
+        judge_on_local_server = not environ.get("EVAL_JUDGE_BASE_URL")
+        if args.stage == "judge" and judge_on_local_server and not environ.get("EVAL_JUDGE_MODEL"):
+            # The model was swapped between the stages: the judge is what is loaded now.
+            environ["EVAL_JUDGE_MODEL"] = get_loaded_model()
+        judge = resolve_judge(environ, generator_model=generator_model, generator_base_url=f"{LM_STUDIO_URL}/v1"
+                              if LM_STUDIO_URL else DEFAULT_BASE_URL, require_separate=args.require_separate_judge)
+    except (JudgeConfigError, ValueError, RuntimeError, OSError, requests.RequestException) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    provenance = judge.provenance(generator_model)
+    print(f"Judge model: {judge.model} at {judge.host}" + (f", {judge.repeats} judgings per answer" if judge.repeats > 1 else ""))
+    if provenance["judge_is_generator"]:
+        print("NOTE: the judge is the model that wrote the answers. This run is self-graded.")
+    print()
+
+    results = asyncio.run(judge_answers(answers, build_metrics(judge), repeats=judge.repeats))
+    elapsed = time.time() - start
+    print(f"\nCompleted {len(results)} queries in {elapsed:.1f}s\n")
+    summary = summarise(results, provenance=provenance, elapsed=elapsed, answers_created_utc=answers.get("created_utc"))
+
+    def shown(key):
+        interval = summary.get(f"{key}_ci95")
+        return f"{summary[f'{key}_avg']}" + (f" (95% interval {interval[0]} to {interval[1]})" if interval else "")
+
+    print("=== Summary ===")
+    print(f"Context Precision:  naive={shown('naive_precision')}  hybrid+rerank={shown('hybrid_precision')}")
+    print(f"Context Recall:     naive={shown('naive_recall')}  hybrid+rerank={shown('hybrid_recall')}")
+    print(f"Faithfulness (live agentic answers): {shown('faithfulness')}")
+    print(f"Factual Correctness (live agentic answers vs. reference): {shown('correctness')}")
+    if "judge_spread" in summary:
+        print(f"Judge spread between repeated judgings of one answer: {summary['judge_spread']}")
+
+    out_path = Path(args.out)
+    _write_json(out_path, {"summary": summary, "results": results})
     print(f"\nFull results written to {out_path}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(main())

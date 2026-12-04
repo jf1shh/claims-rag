@@ -182,6 +182,8 @@ python3.12 -m venv .venv
 .venv/bin/python eval/run_eval.py
 ```
 
+That one command lets the model grade its own answers. For a number worth reporting, run it in two stages with a different judge model, and compare two runs with `eval/compare_runs.py`: [docs/operations/evaluation-runs.md](docs/operations/evaluation-runs.md).
+
 Without a model loaded, development mode uses the labelled simulation, whose claim math comes from the tools above. `SIMULATION_MODE=false` turns simulation off, including the fallback when the model server is down. Step 2 is needed even for simulated search.
 
 ### Or run it in Docker
@@ -273,7 +275,7 @@ Synthetic data only. Read [`SECURITY.md`](SECURITY.md) before handling uploaded 
 
 - **It is a proof of concept, not a product.** One machine, a small synthetic corpus, one tenant per app instance. Live sign-in against a real identity provider is not wired up yet.
 - **The claims tools run only in simulation mode today.** With a live model, labor and settlement answers come from retrieval and the model, not from the tools.
-- **Scores come from one local judge model** and move between runs. Treat single runs as noisy and trust trends across reruns. Changing the judge or generator means a new baseline.
+- **Every score above is self-graded:** the model that wrote the answers also judged them, and the scores move between runs. Two runs of one unchanged system on 2026-10-25 differ by 0.067 on correctness, and with 34 questions a difference under about 0.08 cannot be told from noise. The runner can now use a separate judge, judge the same answers several times and put an interval on each average ([evaluation-runs.md](docs/operations/evaluation-runs.md)); no run with a separate judge has been made yet. Changing the judge or generator means a new baseline.
 - **Faithfulness measures groundedness, not correctness:** an answer can stick to partial context and still be wrong. Reference-fact coverage is the check against the verified answer.
 - **Context precision and recall score single-shot search,** not the full pipeline's guaranteed inclusion of the claim's own documents. Coverage *is* scored through the full pipeline.
 - **Prompt injection is reduced, not solved.** 3 of 12 held-out attacks still succeed: an instruction worded like an honest SOP ("record X as the form reference") or a code stated as a fact in a footnote reads as legitimate to the provenance check. The held-out set has now been inspected, so the next round needs a fresh one.

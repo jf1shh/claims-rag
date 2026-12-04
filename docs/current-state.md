@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Evaluation rigor, part 1: a separate judge, intervals, run comparison
+
+Enterprise-readiness item 6, first part. Every recorded faithfulness and correctness score was a model grading its own answers, an average came with no error bar, and answers and scores were produced in one pass.
+
+- **Two stages** (`eval/run_eval.py --stage answers`, then `--stage judge`): the answers file freezes the questions, retrieved passages and answers, so a different model can be loaded to judge them on the same GPU, and the same answers can be judged again.
+- **The judge is named** (`EVAL_JUDGE_MODEL`, `EVAL_JUDGE_BASE_URL`, `EVAL_JUDGE_API_KEY`; `eval/judge_config.py`). Every results file records generator, judge and `judge_is_generator`. `--require-separate-judge` refuses a self-graded run. A judge that is not on this machine needs `EVAL_JUDGE_ALLOW_REMOTE=synthetic-corpus-only`.
+- **Intervals and judge noise**: a 95% bootstrap interval on every average; `EVAL_JUDGE_REPEATS` judges each answer several times and records the spread.
+- **`eval/compare_runs.py OLD NEW`**: the paired difference per metric with an interval, and the questions that moved. On the two recorded 2026-10-25 runs of one unchanged system it reports correctness -0.067, interval -0.155 to 0.007: no detectable change. With 34 questions and one judging, a difference under about 0.08 is noise.
+- **`--group hard`** puts the 19 hard questions through the same stages; the drift monitor treats a new judge as a model change.
+- **`scripts/probe_retrieval.py --retire-superseded`** (no language model): probes the hard group again after retiring its three superseded 2025 editions with document currency, and reports whether any still comes back.
+- **Guide**: `docs/operations/evaluation-runs.md`. **Tests**: `tests/test_eval_rigor.py` (43, no model, no network).
+- **Not proven**: any run with a real second model. The sandbox has no language model; the judge is a fake in every test. The README's dated numbers are still self-graded until Jared makes a two-stage run. **Known limit**: the hard group needs a scratch store with `eval/hard_corpus/` that the app can serve, and that builder is not written.
+- Next: harder golden rows (part 2), then the small items.
+
 ## 2026-12-04: Compliance pack, part 3b: document currency
 
 Enterprise-readiness item 5, third part (second half). Governance gap 4: a superseded SOP or endorsement stayed retrievable next to its replacement, and the only way to stop it being cited was to delete it.

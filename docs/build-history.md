@@ -1652,3 +1652,17 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **Re-uploading a retired document would have put it back into answers** if `add_document` wrote a fresh row. Both stores carry the three values across a same-scope replacement, and a test pins it.
 - **Where the permission sits was a choice.** Retiring removes a document from every answer, so it needs `documents:delete` and not `documents:upload`. It is not blocked by a legal hold, because the hold protects the record, which retiring keeps.
 
+## 2026-12-04 — Evaluation rigor, part 1: a separate judge, intervals, run comparison
+
+- **`eval/run_eval.py`**: `select_rows`, `collect_answers`, `load_answers`, `build_metrics`, `judge_answers`, `summarise`, `main(argv)` with `--stage`, `--group`, `--ids`, `--answers`, `--out`, `--require-separate-judge`. `get_loaded_model`, `search`, `chat` and the three scoring helpers are unchanged, and other scripts still import them.
+- **`scripts/probe_retrieval.py --retire-superseded`**, `eval/golden_hard_queries.SUPERSEDED_EDITIONS`; two tests in `tests/test_probe_retrieval.py`.
+- **`eval/judge_config.py`** (new), **`eval/eval_stats.py`** (new, stdlib), **`eval/compare_runs.py`** (new). **`eval/ragas_lm_studio.py`**: `api_key` argument. **`eval/drift_monitor.py`**: a different `judge_model` is a model change.
+- **Tests**: `tests/test_eval_rigor.py` (43). **Docs**: `docs/operations/evaluation-runs.md` (new), README, model register, drift-monitoring, `docs/architecture.md`, `CONTEXT.md`.
+
+### Debugging History
+
+- **`ragas_lm_studio` must be imported before `ragas`.** It installs a shim module that the ragas import needs. Moving the judge construction into `build_metrics` put the ragas import first; the order is now pinned with a comment.
+- **An October design (`docs/superpowers/specs/2026-10-16-frontier-reference-profile-design.md`) proposes a hosted frontier judge.** This part builds what both a local and a hosted judge need (frozen answers, a named judge, the record of who judged) and stops short of a hosted adapter: that needs a key, a budget and the owner's decision.
+- **The first comparison of the two recorded same-day runs is the evidence for the set's resolution.** Their correctness averages differ by 0.067 and the paired interval contains zero. A fixed tolerance of 0.05 (the drift monitor's) would have called that a regression.
+- **A failed judging must stay out of the arithmetic.** `None` is skipped in means, intervals, spreads and pairings, and `True` is not a number here.
+
