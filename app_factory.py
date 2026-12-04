@@ -137,6 +137,17 @@ def _build_queue(settings: Settings):
     )
 
 
+def _build_tracing(settings: Settings):
+    """A `Tracing` (OTLP exporter configured from the OTEL_* environment)
+    when TRACING_ENABLED is set, else None. OpenTelemetry is imported only
+    in the first case."""
+    if not settings.tracing_enabled:
+        return None
+    from backend.tracing import Tracing
+
+    return Tracing(trust_incoming=settings.tracing_trust_incoming)
+
+
 def _build_state_pool(settings: Settings):
     """Connection pool for shared operational state (STATE_STORE=postgres):
     job records, rate-limit windows and the audit log on the migration-0004
@@ -368,6 +379,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ingestion_job_store=dependencies.job_store, _ingestion_worker=None,
         _state_pool=dependencies.state_pool,
         _metrics=Metrics(),
+        _tracing=_build_tracing(resolved),
         _async_blob_store=dependencies.vector_store.blob_store or LocalDocumentBlobStore(
             resolved.stored_documents_dir / "ingest_queue"),
     )
@@ -400,6 +412,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dependencies.queue.close()
             if dependencies.state_pool is not None:
                 dependencies.state_pool.close()
+            if runtime._tracing is not None:
+                runtime._tracing.shutdown()  # flushes spans still in the batch
 
     # Outside development/test, the interactive docs/schema are not served:
     # they map the whole API surface for an unauthenticated caller.
@@ -407,7 +421,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         {} if resolved.app_env in {"development", "test"}
         else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     )
-    app = FastAPI(title="ClaimsRAG API", lifespan=lifespan, **docs_kwargs)
+    # FastAPI's own OpenTelemetry integration (0.165+) is switched off, whatever
+    # the environment says. When a global provider is configured, or
+    # FASTAPI_OTEL_AUTO_CONFIGURE=true, it would put the raw URL path and query
+    # string (claim ids, filenames) on every span and export unhandled
+    # exceptions with their messages and stack traces. backend/tracing.py
+    # emits the request and pipeline spans instead, from an allowlist.
+    app = FastAPI(
+        title="ClaimsRAG API", lifespan=lifespan,
+        telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
+        **docs_kwargs,
+    )
     app.state.settings = resolved
     app.state.dependencies = dependencies
     app.state.runtime = runtime

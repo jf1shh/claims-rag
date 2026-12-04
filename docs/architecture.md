@@ -54,6 +54,7 @@ claims-rag/
 │   ├── audit.py                ← append-only JsonlAuditSink + read_events() (Phase 4.3)
 │   ├── rate_limit.py           ← per-principal sliding-window request limiter (Phase 4.4)
 │   ├── pg_state.py             ← STATE_STORE=postgres: shared job store, rate limiter, hash-chained audit sink (2026-12-04)
+│   ├── tracing.py              ← OpenTelemetry tracing: per-app provider, allowlisted span attributes, driven by metrics.stage() (2026-12-04)
 │   ├── metrics.py              ← Prometheus metrics: per-app registry, request-scoped stage() timers, /metrics (2026-12-04)
 │   ├── llm_client.py           ← ChatClient seam: OpenAICompatibleClient + per-stage model routing (Phase 5.1); complete_stream() SSE token streaming (Phase 5.3)
 │   ├── health.py / audit.py / contracts.py / tenant_context.py / harness.py  ← Phase 0 foundation
@@ -93,6 +94,7 @@ claims-rag/
 | How does the router say "not found"? (2026-10-25) | Optional answerability gate (`ANSWERABILITY_GATE=llm`): one local-model call reads the served passages together and returns P(yes) from first-token logprobs; below 0.5 the answer is refused before synthesis | Retrieval always returns top_k passages, so a question the corpus cannot answer was drafted from lookalikes. The best cross-encoder score could not separate them (keeping every answerable question it caught 3/16 absent ones); the joint judge caught 15/16 with 26/26 answerable kept (`eval/answerability-probe-2026-10-25.json`). One call over all passages beat one call per passage, which could not see answers that combine two passages. After Subworkflow's "RAG vs JAG" (judgement-augmented generation), run on the local model, never a cloud judge. |
 | Where does shared operational state live? (2026-12-04) | Postgres (`STATE_STORE=postgres`): job records, rate-limit windows and the audit log on the database the deployment already runs | Running two replicas needs one answer for job status, one request allowance and one audit record. Redis is the usual home for rate limits, but it would be a second stateful service to deploy, secure and back up for an on-premises carrier install, for a check that costs one short transaction at 60 requests a minute per user. The audit log belongs in the database of record, where it gets the same backups and row-level security. The local adapters stay the default so the demo and CI need nothing new. |
 | How is the service monitored? (2026-12-04) | Prometheus pull metrics from `/metrics` (`prometheus-client`), off by default, with a scrape token; a metrics object per app, reached from pipeline code through a context variable | Prometheus exposition is what on-premises and cloud monitoring stacks both scrape, and it needs no outbound connection from the app. A registry per app (not the library's global one) lets one process build several apps, which the test suite does. A context variable lets `stage("rerank")` deep in the pipeline record without threading a metrics argument through the router and both stores. Labels are held to route templates and fixed names because a tenant, claim id or filename label would put claim data in the monitoring system and create a series per value. |
+| Who creates the trace spans? (2026-12-04) | `backend/tracing.py`, from an allowlist of attributes; FastAPI's built-in OpenTelemetry integration (0.165+) is switched off in `create_app` | FastAPI's own server span records `url.path` and `url.query`, which here hold claim ids and filenames, and its log signal exports exception messages and stack traces. It also turns on from the environment (`FASTAPI_OTEL_AUTO_CONFIGURE`, or any global provider), and a later FastAPI release can add attributes without a code change here. An allowlist the app owns cannot grow by a dependency bump. Cost: no automatic spans for dependency resolution or response serialization. |
 | How to handle scanned (image-only) PDFs? (2026-10-31) | Optional Docling OCR fallback (`OCR_FALLBACK=auto`, off by default), run as a subprocess under an isolated `.venv-docling/` interpreter, never installed in the main venv or CI | `pypdf` silently returns empty text for image-only PDFs. Docling needs `torch`/`torchvision`, which is too heavy and too likely to collide (ABI mismatches were the actual root cause of an earlier session's crash) to add to the main venv or the CI dependency set. Isolating it in its own venv, invoked only as a subprocess with a scrubbed env, keeps the main install and CI untouched. Fails open on any OCR error so a flaky best-effort enhancement can never turn an already-successful upload into a hard failure. |
 
 ## Shared state contract (2026-12-04)
@@ -124,6 +126,21 @@ raises reports NaN. Label values pass through `_label()` (lowercase identifier o
 the method is held to the standard verbs, and `route` is the matched template or `"unmatched"`.
 `/metrics` is registered only when `METRICS_ENABLED=true`. Operator view:
 `docs/operations/local-and-production.md`, "Metrics and logs".
+
+## Tracing contract (2026-12-04)
+
+`create_app` builds one `backend.tracing.Tracing` (own `TracerProvider`, batch OTLP/HTTP exporter
+configured by the SDK from `OTEL_*`) as `runtime._tracing` when `TRACING_ENABLED=true`, else
+`None`, and shuts it down in the lifespan. The request middleware calls `start_request` (server
+span, made current; a client `traceparent` is the parent only with `TRACING_TRUST_INCOMING`),
+then `finish_request` (name `METHOD route-template`, status, request id) and wraps the response
+body with `end_after_body` so the span ends with the last byte. `metrics.stage(name)` opens a
+child span of the same name through `start_stage`/`end_stage`, so there is no second set of
+instrumentation points. `stage(..., detached=True)` is for a block inside a generator: its span
+is not made current, because each step of a streamed body runs in a different context copy.
+`inject_headers` adds `traceparent` (W3C trace context only, no baggage) to LLM requests, and
+`current_ids` feeds `trace_id`/`span_id` to the JSON log formatter. Spans never record
+exceptions; an error sets status `ERROR` with the exception's type name.
 
 ## Claims tools contract (2026-10-16)
 

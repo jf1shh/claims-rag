@@ -8,6 +8,8 @@ import logging
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from backend.tracing import current_ids as current_trace_ids
+
 # Set by the HTTP middleware for the life of a request; None outside one.
 request_id_var: ContextVar[str | None] = ContextVar("claimsrag_request_id", default=None)
 
@@ -42,7 +44,8 @@ class RedactDocumentPathsFilter(logging.Filter):
 
 class JsonLogFormatter(logging.Formatter):
     """One JSON object per line: `ts` (UTC, ISO 8601), `level`, `logger`,
-    `message`, plus `request_id` inside a request, `exception` when the
+    `message`, plus `request_id` inside a request, `trace_id` and `span_id`
+    inside a traced one, `exception` when the
     record carries one, and the keys of `extra={"fields": {...}}` when the
     call site passed them (they cannot replace the keys above). The message
     and fields are whatever the call site logged; this formatter adds no
@@ -61,6 +64,9 @@ class JsonLogFormatter(logging.Formatter):
         request_id = request_id_var.get()
         if request_id:
             payload["request_id"] = request_id
+        trace_ids = current_trace_ids()
+        if trace_ids:
+            payload["trace_id"], payload["span_id"] = trace_ids
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         fields = getattr(record, "fields", None)

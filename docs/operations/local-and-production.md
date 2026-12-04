@@ -219,9 +219,22 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 
 A first set of alerts: 5xx share of `claimsrag_http_requests_total`; p95 of `claimsrag_stage_duration_seconds{stage="llm_synthesis"}`; any rise in `claimsrag_audit_write_failures_total` or `claimsrag_rate_limit_fallback_checks`; `claimsrag_request_rejections_total{reason="capacity"}`; `requests_waiting` on either pool. The worker and reranker gauges are counters that reset on restart, so use `rate()`-style functions that tolerate resets.
 
-`LOG_FORMAT=json` writes one JSON object per line (`ts` in UTC, `level`, `logger`, `message`, `exception` when there is one) and adds `request_id` to every line logged while a request is being handled, including lines from worker threads. It also writes one `claimsrag.request` line per request with `method`, `route` (the template), `status` and `duration_ms`; health probes and metric scrapes log at DEBUG. The same `request_id` is in the `X-Request-ID` response header and in the audit event, so the three can be joined. Uvicorn's own access line is written after the request has ended and carries no id; start uvicorn with `--no-access-log` in JSON mode to avoid two lines per request. The default `LOG_FORMAT=text` is unchanged.
+`LOG_FORMAT=json` writes one JSON object per line (`ts` in UTC, `level`, `logger`, `message`, `exception` when there is one) and adds `request_id` to every line logged while a request is being handled, including lines from worker threads (plus `trace_id` and `span_id` when the request is traced). It also writes one `claimsrag.request` line per request with `method`, `route` (the template), `status` and `duration_ms`; health probes and metric scrapes log at DEBUG. The same `request_id` is in the `X-Request-ID` response header and in the audit event, so the three can be joined. Uvicorn's own access line is written after the request has ended and carries no id; start uvicorn with `--no-access-log` in JSON mode to avoid two lines per request. The default `LOG_FORMAT=text` is unchanged.
 
-Distributed tracing (OpenTelemetry) is not built yet.
+### Tracing
+
+`TRACING_ENABLED=true` (2026-12-04) sends OpenTelemetry spans by OTLP over HTTP (`backend/tracing.py`). It is off by default; while it is off the OpenTelemetry SDK is not loaded.
+
+- **Where spans go**: the standard OpenTelemetry variables, read by the SDK. `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector (default `http://localhost:4318`), `OTEL_EXPORTER_OTLP_HEADERS` its credentials, `OTEL_SERVICE_NAME` the service name (default `claimsrag`). Point it at a collector you run; the app holds spans in a bounded queue and drops them if the collector is down, and a request never waits on the export.
+- **Sampling**: every request is traced unless you set `OTEL_TRACES_SAMPLER=parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.1` (10%).
+- **What a trace looks like**: one server span per request, named by method and route template (`POST /api/chat`), with child spans for the same steps the stage histogram times: `embed_query`, `retrieval` (containing `rerank`) and one `llm_<stage>` or `llm_<stage>_stream` per model call. For a streamed answer the server span ends when the last byte is sent.
+- **What a span carries**: `http.request.method`, `http.route`, `http.response.status_code`, `claimsrag.request_id`, `claimsrag.stage` and `claimsrag.outcome`. A failed step records the exception's type name. There is no tenant, user, claim id, filename, URL path or query string, question, document text, model output, exception message or stack trace on any span.
+- **Joining with logs and audit**: `LOG_FORMAT=json` lines gain `trace_id` and `span_id` inside a traced request, and the server span's `claimsrag.request_id` is the id in the `X-Request-ID` header and the audit event.
+- **Model server**: outgoing LLM calls carry a W3C `traceparent` header (ids only), so a model server that emits spans appears in the same trace.
+- **Upstream traces**: a caller's `traceparent` is ignored unless `TRACING_TRUST_INCOMING=true`. Set it only when a gateway you control starts the trace; otherwise any caller could choose trace ids and force their requests to be sampled.
+- **Not traced yet**: the ingestion worker (jobs run outside a request), and individual database or S3 calls.
+
+FastAPI 0.165 and later ship their own OpenTelemetry integration. The app switches it off, because its request span records the raw URL path and query string (claim ids and filenames) and its log signal exports exception messages. `FASTAPI_OTEL_AUTO_CONFIGURE` therefore has no effect here. Do not add the `opentelemetry-instrumentation-fastapi` or `-asgi` packages either: they create their own request spans with the raw path.
 
 ## Runtime data
 

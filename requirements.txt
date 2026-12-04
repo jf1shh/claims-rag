@@ -42,6 +42,12 @@ pgvector==0.5.1
 # Metrics exposition (/metrics, METRICS_ENABLED)
 prometheus-client==0.26.0
 
+# Tracing (TRACING_ENABLED). opentelemetry-api is also a FastAPI dependency (0.165+);
+# keep the three on one version.
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+
 # Evaluation harness (eval/)
 ragas==0.4.4
 openai==2.46.0

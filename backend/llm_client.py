@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Callable, Iterator
 
 from backend.metrics import stage as metrics_stage
+from backend.tracing import inject_headers as inject_trace_headers
 
 
 class ChatClientError(Exception):
@@ -224,7 +225,9 @@ class OpenAICompatibleClient(ChatClient):
         h = {"Content-Type": "application/json"}
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
-        return h
+        # W3C traceparent (trace and span ids only) when the request is traced,
+        # so a model server that emits spans joins the same trace.
+        return inject_trace_headers(h)
 
     def _first_choice(self, payload: dict, stage: str) -> dict:
         with metrics_stage(f"llm_{stage}"):
@@ -282,7 +285,7 @@ class OpenAICompatibleClient(ChatClient):
     def complete_stream(self, messages, *, model, temperature, max_tokens, stage="synthesis"):
         # Timed from the request until the stream ends; a client that
         # disconnects mid-stream is recorded with outcome "cancelled".
-        with metrics_stage(f"llm_{stage}_stream"):
+        with metrics_stage(f"llm_{stage}_stream", detached=True):
             yield from self._complete_stream_untimed(
                 messages, model=model, temperature=temperature, max_tokens=max_tokens, stage=stage
             )
