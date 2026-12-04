@@ -43,4 +43,10 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    ignore:
+      # The interpreter version has to move in the Dockerfile, the CI
+      # setup-python step and the local venvs together, with torch wheels
+      # available for it. Patch releases of the pinned minor still arrive.
+      - dependency-name: python
+        update-types: [version-update:semver-minor, version-update:semver-major]
     labels: [dependencies]

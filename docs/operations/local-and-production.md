@@ -108,6 +108,7 @@ The repository is public, so `.github/workflows/tests.yml` runs both jobs on Git
   - `pytest-linux` runs `ruff check .`, the foundation gates, the full `pytest tests/` suite, and the retrieval-parity self-check.
   - `postgres` starts `pgvector/pgvector:pg16` in a workflow step and runs the full suite with `POSTGRES_DSN` set (so PG-gated cases execute), then `parity_runner --backend-b postgres --tolerance 0.9`.
   - There is no Windows job; the two Windows-only traversal cases skip on Linux.
+  - `.github/workflows/image.yml` (2026-12-04) builds the Docker image on every pull request, on `main`, and weekly. It checks that the unconfigured image refuses to start, that it starts and answers one chat request in the development profile as a non-root user, and scans it with Trivy. The scan fails on a HIGH or CRITICAL vulnerability that has a fixed version (unfixed findings are not reported, the same rule as the pip-audit gate). The weekly run exists because new vulnerabilities are published against an unchanged image. The Trivy action is pinned to a commit SHA: its tags were force-pushed to malicious commits in March 2026. It is not a required check yet. To keep it green the Dockerfile applies Debian security updates at build time (`apt-get upgrade`) and removes pip once the dependencies are installed, so the image has no package installer: `pip` inside a running container is not available, by design. Rebuild the image to change a dependency.
 - **Dependency audit blocks on a fixable vulnerability** (2026-12-04): the foundation gate runs `pip-audit -r requirements.txt`. A vulnerability with a published fix version fails the gate until the pin moves or the id is added, with a written reason, to `_DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS` in `backend/harness.py`. A vulnerability with no published fix stays advisory. Because the advisory database changes without a commit, `main` can go red on a newly published fix; the remedy is the pin bump. `.github/dependabot.yml` opens weekly update PRs for pip (patch releases grouped), GitHub Actions and the Docker base image; `torch` is excluded and `sentence-transformers`/`ragas` take patch releases only, since those move eval numbers.
 - **No model downloads**: the workflow sets `HF_HUB_OFFLINE=1` and hosted runners start with an empty model cache, so any test that constructs the real embedding/reranker model fails there. API tests must stub `_get_embedding_engine` as well as the router (see the Critical Constraints in `CLAUDE.md`). Reproduce locally with an empty `HF_HOME` and `HF_HUB_OFFLINE=1`.
 - **Docker Hub pulls**: hosted runners share Docker Hub's anonymous pull limit, which can fail the `postgres` job before any test runs (`toomanyrequests`). Set the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a read-only Docker Hub access token) under Settings → Secrets and variables → Actions. The start step logs in only when both are set; otherwise (forks, or before they exist) it pulls anonymously. The image is started as a step rather than a `services:` container because a service container's `credentials:` rejects empty secrets instead of skipping login.
@@ -153,6 +154,23 @@ Defaults are in `.env.example`; values are read once at startup.
 | `LLM_CHECK_TIMEOUT_SECONDS` | 30 | Per-call timeout for the provenance and conflict check stages. A timeout there degrades the check; it does not fail the answer. |
 | `SQS_VISIBILITY_TIMEOUT_SECONDS` | 60 | Visibility timeout for dequeued ingestion messages. The worker extends it every half period while parsing and renews the job claim (lease = 2x this value). |
 | `JOB_RETENTION_DAYS` | 30 (min 1) | Terminal ingestion job rows (indexed, failed, deleted) older than this are deleted at startup, hourly by the ingestion worker, and by `scripts/purge_claim.py --sweep-jobs`. |
+
+## Vector search at scale (HNSW)
+
+`POSTGRES_VECTOR_SEARCH_MODE=exact` (the default) scans every child chunk the tenant can see. `hnsw` reads the nearest `POSTGRES_HNSW_CANDIDATES` chunks (default 100) through the HNSW index instead. Measured on 100,000 documents on 2026-12-04 (`eval/hnsw-recall-2026-12-04.json`; cloud sandbox, synthetic vectors, pgvector 0.6.0, so read the ratios and not the milliseconds):
+
+| Table | Mode | Candidates returned (of 15) | Recall@15 against exact | p50 per search |
+|---|---|---|---|---|
+| One tenant, 100k documents | exact | 15 | 1.0 | 188 ms |
+| One tenant, 100k documents | hnsw | 15 | 1.0 | 5.6 ms |
+| 8 tenants sharing 100k documents | exact | 15 | 1.0 | 60 ms |
+| 8 tenants sharing 100k documents | hnsw | 15 | 0.97 | 28 ms |
+
+- **Use `hnsw` when one tenant holds tens of thousands of documents or more.** Below that the exact scan is already a few milliseconds and is exact.
+- **Run pgvector 0.8.0 or newer when tenants share the database.** The index is not tenant-aware: Postgres filters its output by tenant and claim afterwards. From 0.8.0 the store turns on iterative scans, which keep reading the index until enough rows remain. On older versions it can only widen one scan to pgvector's maximum (the 28 ms row above), and beyond roughly ten tenants of similar size that is no longer enough.
+- **A short index scan is answered by the exact scan.** Results stay correct; the search just costs what exact mode costs. `claimsrag_postgres_hnsw_exact_fallbacks` counts those searches. If it rises with traffic, HNSW mode is not helping that deployment: upgrade pgvector, or go back to `exact`.
+- **Before this fix (2026-11-22 to 2026-12-04)** HNSW mode returned about 5 candidates instead of 15 on the shared table (recall@15 0.34), because `hnsw.ef_search` was left at its default of 40. Nothing failed; answers were drawn from fewer passages. The default mode (`exact`) was never affected.
+- **Re-measure on your data**: `python scripts/measure_hnsw_recall.py --postgres-dsn ... --seed --count 100000 --tenants 8` seeds a synthetic corpus and prints recall, candidate counts, fallbacks and latency for both modes. The CI `postgres` job runs it at 20,000 documents (`--clusters 100`) on pgvector 0.8+ and fails on recall below 0.9 or more than 5% fallbacks. Keep at least `--pool` documents per tenant per cluster (count / tenants / clusters; the script refuses less): below that the exact top 15 is padded with unrelated documents, which no approximate index finds reliably, and recall at 15 stops meaning anything.
 
 ## Running more than one replica
 
@@ -215,6 +233,7 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 | `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). |
 | `claimsrag_reranker_*` | gauge | | Local rerank batcher: submitted requests, dispatched batches, overload rejections, batch failures. |
 | `claimsrag_rate_limit_fallback_checks` | gauge | | Rate-limit checks answered by the per-node fallback because the database was unreachable (`STATE_STORE=postgres`). |
+| `claimsrag_postgres_hnsw_exact_fallbacks` | gauge | | Searches in HNSW mode answered by the exact scan because the index scan came back short (see Vector search at scale). |
 | `claimsrag_postgres_<state|vector_store>_pool_size`, `_pool_available`, `_requests_waiting` | gauge | | Connection pool use. `requests_waiting` above 0 for long means the pool is too small. |
 
 A first set of alerts: 5xx share of `claimsrag_http_requests_total`; p95 of `claimsrag_stage_duration_seconds{stage="llm_synthesis"}`; any rise in `claimsrag_audit_write_failures_total` or `claimsrag_rate_limit_fallback_checks`; `claimsrag_request_rejections_total{reason="capacity"}`; `requests_waiting` on either pool. The worker and reranker gauges are counters that reset on restart, so use `rate()`-style functions that tolerate resets.

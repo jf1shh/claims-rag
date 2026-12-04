@@ -2,6 +2,23 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: 100k-document HNSW load test run; HNSW mode fixed
+
+Enterprise-readiness item 3 (deployment proof), first part. The Phase 6.1 HNSW measurement that was still unrun has been run, and it found a defect in the opt-in HNSW mode.
+
+- **Finding**: with `POSTGRES_VECTOR_SEARCH_MODE=hnsw`, 100,000 documents and 8 tenants sharing the table, a search got a mean of 5.07 candidates instead of 15 (recall@15 0.34 against the exact scan). `hnsw.ef_search` was never set, so one index scan returned at most 40 rows, and the tenant filter runs after the scan. The default `exact` mode was not affected.
+- **Fix** (`backend/postgres_store.py`): the HNSW leg sets `hnsw.ef_search` to its LIMIT, turns on iterative scans on pgvector 0.8.0+, retries at the widest scan on older versions, and uses the exact scan when the index still comes back short. After: 15 candidates, recall@15 0.97 (shared table) and 1.0 (single tenant); 5.6 ms against 188 ms for the exact scan at 100k documents in one tenant.
+- **Evidence and guard**: `eval/hnsw-recall-2026-12-04.json`; `scripts/measure_hnsw_recall.py`; a CI step in the `postgres` job (20,000 documents, 8 tenants, 100 topic clusters, pgvector 0.8+); the `claimsrag_postgres_hnsw_exact_fallbacks` gauge.
+- **Caveats**: synthetic vectors on a 4-vCPU sandbox with pgvector 0.6.0. The iterative-scan path is exercised only in CI. Re-measure recall on real embeddings before choosing production settings.
+- Operator notes: `docs/operations/local-and-production.md`, "Vector search at scale (HNSW)".
+- **Container image in CI** (`.github/workflows/image.yml`): build, fail-closed check, development-profile smoke request, Trivy scan that blocks on a fixable HIGH or CRITICAL finding. Its first run found five (Debian `libzstd1`; `setuptools` 78.1.0 with its vendored `wheel` and `jaraco.context`; the `setuptools` 70.3.0 `pkg_resources` inside pip). The Dockerfile now applies Debian security updates and removes pip from the finished image, and `requirements.txt` pins `setuptools`.
+
+Owner decision (2026-12-04): there is no AWS account or identity provider to test against, so the rest of the deployment proof is simulated: the real image against emulators (Postgres with pgvector, S3 and KMS, SQS, an OIDC server) in CI, and Kubernetes manifests.
+
+Also in this change: `.github/workflows/image.yml` builds the Docker image in CI, checks that it fails closed and starts, and scans it with Trivy (blocking on fixable HIGH or CRITICAL findings).
+
+Next: the simulated production stack with an end-to-end test; deployment manifests. Then a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: an embedding `model_id` column; tracing for the ingestion worker; the tenant is fixed per process.
+
 ## 2026-12-04: observability, part 2: OpenTelemetry tracing
 
 Enterprise-readiness item 2, second half. Observability (metrics, logs, traces) is now complete for the request path.

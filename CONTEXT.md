@@ -19,6 +19,7 @@
 | Add or change a metric, a timed or traced pipeline step, a span attribute, or log format | `backend/metrics.py`, `backend/tracing.py`, `backend/logging_setup.py`, `backend/api.py` (`request_id_middleware`, `_audit`, `/metrics`) | `docs/operations/local-and-production.md` (Metrics and logs), `docs/architecture.md` (Metrics contract, Tracing contract), `tests/test_metrics.py`, `tests/test_tracing.py` |
 | Change auth, RBAC, or rate limits | `backend/authn.py`, `backend/rbac.py`, `backend/rate_limit.py` | `SECURITY.md`, `tests/test_authn.py`, `tests/test_api_auth.py`, `tests/test_rbac.py`, `tests/test_api_rbac.py`, `tests/test_rate_limit.py`, `tests/test_api_limits.py` |
 | Run unit tests | `tests/` | `README.md` |
+| Change the Postgres vector leg or HNSW mode | `backend/postgres_store.py` (`_vector_leg_exact`, `_vector_leg_hnsw`) | `docs/operations/local-and-production.md` (Vector search at scale), `scripts/measure_hnsw_recall.py`, `eval/hnsw-recall-2026-12-04.json`, `tests/test_postgres_store.py` |
 | Run retrieval parity | `eval/parity_runner.py` | `docs/enterprise-migration.md` |
 | Check an eval run for drift, or accept a new baseline | `eval/drift_monitor.py`, `eval/drift_baselines.json` | `docs/operations/drift-monitoring.md` |
 | Run foundation gates | `scripts/run_foundation_gates.py` | `stages/verify/CONTEXT.md` |
