@@ -27,6 +27,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Debian publishes security fixes between rebuilds of the python base image;
+# take them at build time (the image scan in .github/workflows/image.yml blocks
+# on a fixable HIGH or CRITICAL finding).
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # Layer-cache the (heavy: torch/transformers) dependency install separately
 # from application code so code-only changes don't reinstall everything.
 COPY requirements.txt .
@@ -41,6 +48,10 @@ RUN pip install --upgrade pip
 # torch==2.13.0 in requirements.txt without a second install).
 RUN pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install -r requirements.txt
+# Nothing installs packages after this point, and a running container never
+# should. Removing pip also removes the old setuptools pkg_resources it carries
+# inside itself (setuptools 70.3.0 as of pip 26.3), which image scanners report.
+RUN pip uninstall -y pip
 
 # Pre-cache the embedding + cross-encoder reranker models (network required
 # here only -- never again at runtime).

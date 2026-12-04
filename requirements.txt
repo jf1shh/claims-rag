@@ -9,6 +9,10 @@
 # torch==2.13.0 CPU build in an earlier layer/step before this file; local GPU dev installs its own
 # ROCm build the same way (see docs/enterprise-migration.md, "Spec: re-verify GPU reranker numbers").
 torch==2.13.0
+# torch requires setuptools at runtime and does not cap it. Unpinned, the Dockerfile's CPU-wheel
+# index supplied 78.1.0 (CVE-2025-47273, and vendored wheel/jaraco.context with CVE-2026-24049 and
+# CVE-2026-23949), which the image scan blocks on. Nothing else in this project imports it.
+setuptools==84.2.1
 
 # Runtime
 fastapi==0.165.0

@@ -20,6 +20,15 @@ other, at varying distances). That is enough to compare the two modes on one
 corpus. It is not a claim about recall on real embeddings; re-run with a real
 corpus before choosing production settings.
 
+Each tenant needs at least `--pool` documents per cluster (count / tenants /
+clusters), and the script refuses to run otherwise. With fewer, the exact
+top `pool` runs out of related documents and is filled with unrelated ones at
+near-zero similarity; no approximate index finds those reliably, and recall
+at the pool then measures the recovery of documents that do not matter.
+(Seen 2026-12-04: 20,000 documents, 8 tenants, 500 clusters is 5 per tenant
+per cluster; recall at 4 was 0.99 and recall at 15 was 0.85.) Measure a seeded
+corpus with the same `--count`, `--tenants` and `--clusters` it was seeded with.
+
 Run:
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --count 100000 --tenants 8 --out result.json
@@ -170,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--count", type=int, default=100_000, help="documents in the corpus")
     parser.add_argument("--tenants", type=int, default=8, help="tenants sharing the tables")
     parser.add_argument("--tenant-prefix", default="hnsw-recall-tenant")
+    parser.add_argument("--clusters", type=int, default=500,
+                        help="topic clusters in the corpus; keep count / tenants / clusters at or above --pool")
     parser.add_argument("--seed", action="store_true", help="insert the corpus, then measure")
     parser.add_argument("--queries", type=int, default=50, help="queries per measured tenant")
     parser.add_argument("--measure-tenants", type=int, default=4, help="how many of the tenants to query")
@@ -182,12 +193,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-fallback-share", type=float, default=None,
                         help="exit 1 when more than this share of HNSW searches fell back to the exact scan")
     args = parser.parse_args(argv)
-    if min(args.count, args.tenants, args.queries, args.pool, args.hnsw_candidates, args.measure_tenants) <= 0:
+    if min(args.count, args.tenants, args.clusters, args.queries, args.pool, args.hnsw_candidates,
+           args.measure_tenants) <= 0:
         parser.error("counts must be positive")
+    per_tenant_cluster = args.count // (args.tenants * args.clusters)
+    if per_tenant_cluster < args.pool:
+        parser.error(
+            f"{args.count} documents over {args.tenants} tenants and {args.clusters} clusters is "
+            f"{per_tenant_cluster} per tenant per cluster, fewer than --pool {args.pool}: the exact top "
+            f"{args.pool} would be padded with unrelated documents and recall at the pool would measure "
+            "those. Lower --clusters or raise --count."
+        )
 
-    embedder = ClusteredEmbedder()
+    embedder = ClusteredEmbedder(clusters=args.clusters)
     tenants = tenant_ids(args.tenants, args.tenant_prefix)
-    result: dict = {"documents": args.count, "tenants": args.tenants}
+    result: dict = {"documents": args.count, "tenants": args.tenants, "clusters": args.clusters,
+                    "documents_per_tenant_per_cluster": per_tenant_cluster}
     if args.seed:
         result["seed_docs_per_second"] = round(seed(args.postgres_dsn, args.count, tenants, embedder, args.log_every), 1)
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,

@@ -148,10 +148,14 @@ jobs:
       # image's pgvector (0.8+, iterative scans) the index must return a full
       # candidate set on its own: at most 5% of searches may fall back to the
       # exact scan, and the results must agree with it.
+      # --clusters 100 gives each tenant 25 related documents per topic, the
+      # same density as the recorded 100,000-document run. The default 500
+      # would give 5, and recall at 15 would then count unrelated documents
+      # (the script refuses that combination).
       - name: HNSW recall on a shared table
         run: >
           .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
-          --seed --count 20000 --tenants 8 --queries 25 --measure-tenants 4
+          --seed --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4
           --min-recall 0.9 --max-fallback-share 0.05
 
       # Self-hosted runners keep Docker state between jobs.
