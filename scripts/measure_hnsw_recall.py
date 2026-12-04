@@ -29,6 +29,28 @@ at the pool then measures the recovery of documents that do not matter.
 per cluster; recall at 4 was 0.99 and recall at 15 was 0.85.) Measure a seeded
 corpus with the same `--count`, `--tenants` and `--clusters` it was seeded with.
 
+`--retire-share 0.3` first marks about that share of every tenant's documents as no
+longer in force (docs/governance/document-currency.md). Search drops those after the
+index scan, as it drops other tenants' rows, so a corpus that keeps its old versions
+gives each index scan fewer usable rows. Run it to see whether the index still fills
+the candidate pool on your pgvector version.
+
+Every run asks the planner (EXPLAIN) whether the HNSW read went through the HNSW index,
+before and after each tenant's queries, and reports it as `hnsw_plan_uses_index`. With a
+small tenant the planner may prefer the tenant's B-tree and a sort: that answer is exact,
+and its recall of 1.0 says nothing about the index. So there are two questions, and two ways
+to run:
+
+* what a search returns, with the planner left alone (the default). `--require-index` fails
+  the run when the planner did not use the index;
+* what the index returns when it is used: `--force-index` makes any plan that sorts
+  prohibitively expensive on the HNSW store's connections (`enable_sort = off`), so the
+  rows have to come from the index in order. This is what a larger tenant gets, where the
+  planner does choose the index.
+
+The tables are analysed after a seed or a retirement, so the plan does not change part-way
+through a measurement.
+
 Run:
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --count 100000 --tenants 8 --out result.json
@@ -73,6 +95,11 @@ class ClusteredEmbedder:
         vector = self._centres[digest % len(self._centres)] + scale * rng.standard_normal(DIMENSIONS)
         return (vector / np.linalg.norm(vector)).astype(np.float32)
 
+    def cluster(self, text: str) -> int:
+        """Which topic centre `text` was drawn around."""
+        digest = int.from_bytes(hashlib.md5((text or "").encode(), usedforsecurity=False).digest(), "big")
+        return digest % len(self._centres)
+
     def embed_chunks(self, chunks):
         return [self._vec(chunk) for chunk in chunks]
 
@@ -107,6 +134,47 @@ def seed(dsn: str, count: int, tenants: list[str], embedder: ClusteredEmbedder, 
     return count / (time.perf_counter() - started)
 
 
+def retire(dsn: str, tenants: list[str], share: float) -> int:
+    """Marks about `share` of each tenant's seeded documents as no longer in force (and the
+    rest as in force), chosen by a hash of the filename so a re-run picks the same ones.
+    Search leaves retired documents out after the index scan, like the tenant filter, so this
+    shows what a corpus with old versions kept in it costs the HNSW path. Returns how many
+    documents are now retired."""
+    retired = 0
+    for tenant in tenants:
+        store = PostgresVectorStore(dsn=dsn, tenant_id=tenant)
+        try:
+            conn = store._connect()
+            try:
+                retired += conn.execute(
+                    # Only rows whose date changes are written: rewriting all of them on every run
+                    # bloats the table and moves the planner's statistics between measurements.
+                    "WITH wanted AS (SELECT id, CASE WHEN (hashtext(filename) & 1023) < %s THEN DATE '2000-01-01' END AS ends "
+                    "FROM documents WHERE tenant_id = %s AND filename LIKE 'hnsw\\_doc\\_%%'), "
+                    "changed AS (UPDATE documents d SET effective_to = w.ends FROM wanted w "
+                    "WHERE d.id = w.id AND d.effective_to IS DISTINCT FROM w.ends RETURNING 1) "
+                    "SELECT (SELECT count(*) FROM wanted WHERE ends IS NOT NULL), (SELECT count(*) FROM changed)",
+                    (int(round(share * 1024)), tenant)).fetchone()[0]
+                conn.commit()
+            finally:
+                conn.close()
+        finally:
+            store.close()
+    return retired
+
+
+def settle_statistics(dsn: str) -> None:
+    """ANALYZE the three tables, so the planner's statistics are the same from the first measured
+    query to the last. Without it autovacuum analyses the tables some time after a seed or a
+    retirement, and the plan can change in the middle of a measurement."""
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("ANALYZE documents")
+        conn.execute("ANALYZE parent_chunks")
+        conn.execute("ANALYZE child_chunks")
+
+
 def pgvector_version(dsn: str) -> str | None:
     import psycopg
 
@@ -120,52 +188,109 @@ def _percentile(values: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(round(share * (len(ordered) - 1))))]
 
 
+def disable_sorts(store: PostgresVectorStore) -> PostgresVectorStore:
+    """Sets `enable_sort = off` on every connection `store` opens from now on (call it before the
+    store's first query). The planner then cannot answer the HNSW read from the tenant's B-tree
+    and a sort, so the rows come from the vector index in order. The results of the store's
+    other statements are unchanged; only their plans are."""
+    configure = store._configure_connection
+
+    def configure_without_sorts(conn) -> None:
+        configure(conn)
+        conn.execute("SET enable_sort = off")
+        # The penalty on sorts makes every plan look expensive enough to compile; that would add
+        # about 100 ms to each query and make the latency figures meaningless.
+        conn.execute("SET jit = off")
+        conn.commit()
+
+    store._configure_connection = configure_without_sorts
+    return store
+
+
 def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: int, pool: int,
-            hnsw_candidates: int) -> dict:
+            hnsw_candidates: int, iterative_scan: str | None = None, ef_search: int | None = None,
+            force_index: bool = False) -> dict:
     """Runs the same queries through an exact-mode and an hnsw-mode store per
     tenant and compares what comes back."""
     latency = {"exact": [], "hnsw": []}
     returned = {"exact": [], "hnsw": []}
     recall_top4: list[float] = []
     recall_pool: list[float] = []
+    recall_related: list[float] = []
+    padded = 0
     fallbacks = 0
+    plans: list[dict] = []  # the plan of the HNSW read, before and after each tenant's queries
     for tenant in tenants:
         stores = {
             "exact": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="exact"),
             "hnsw": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="hnsw",
                                         hnsw_candidates=hnsw_candidates),
         }
+        if force_index:
+            disable_sorts(stores["hnsw"])
+        if iterative_scan:
+            stores["hnsw"].hnsw_iterative_scan = iterative_scan
+        if ef_search:
+            stores["hnsw"].hnsw_ef_search = ef_search
         try:
             for store in stores.values():  # open the pooled connection outside the timings
                 store.search_similarity(embedder.embed_query("warm up"), "warm up", top_k=pool, use_fts=False,
                                         candidate_pool=pool)
             warm_up_fallbacks = getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0)
+            plans.append(stores["hnsw"].explain_hnsw_scan(embedder.embed_query("plan check"), pool=pool))
             for number in range(queries):
                 text = f"load query {number} for {tenant}"
                 vector = embedder.embed_query(text)
                 ids = {}
+                topic = embedder.cluster(text)
+                related: list = []
                 for mode, store in stores.items():
                     started = time.perf_counter()
                     rows = store.search_similarity(vector, text, top_k=pool, use_fts=False, candidate_pool=pool)
                     latency[mode].append((time.perf_counter() - started) * 1000.0)
                     ids[mode] = [row["id"] for row in rows]
                     returned[mode].append(len(rows))
+                    if mode == "exact":
+                        related = [row["id"] for row in rows if embedder.cluster(row.get("content", "")) == topic]
                 if ids["exact"]:
                     recall_pool.append(len(set(ids["hnsw"]) & set(ids["exact"])) / len(ids["exact"]))
                     top4 = ids["exact"][:4]
                     recall_top4.append(len(set(ids["hnsw"]) & set(top4)) / len(top4))
+                    padded += len(related) < len(ids["exact"])
+                if related:
+                    recall_related.append(len(set(ids["hnsw"]) & set(related)) / len(related))
             fallbacks += getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0) - warm_up_fallbacks
+            plans.append(stores["hnsw"].explain_hnsw_scan(embedder.embed_query("plan check"), pool=pool))
         finally:
             for store in stores.values():
                 store.close()
     return {
         "queries": len(recall_pool),
+        # A recall figure describes the index only if the planner read through it. Asked directly
+        # (EXPLAIN), before and after each tenant's queries: with a wide scan and a small tenant the
+        # planner may prefer the tenant's B-tree and a sort, which is exact and is not this index.
+        "hnsw_plan_uses_index": bool(plans) and all(plan["uses_hnsw_index"] for plan in plans),
+        "hnsw_plan": {
+            "checks": len(plans),
+            "used_hnsw_index": sum(1 for plan in plans if plan["uses_hnsw_index"]),
+            "child_chunks_indexes": sorted({name for plan in plans for name in plan["child_chunks_indexes"]}),
+            "child_chunks_node_types": sorted({name for plan in plans for name in plan["child_chunks_node_types"]}),
+            "ef_search": sorted({plan["ef_search"] for plan in plans}),
+            "knn_lim": sorted({plan["knn_lim"] for plan in plans}),
+        },
         "hnsw_exact_fallbacks": fallbacks,
         "pool": pool,
         "hnsw_candidates": hnsw_candidates,
         "recall_at_4": round(statistics.fmean(recall_top4), 4) if recall_top4 else None,
         "recall_at_pool": round(statistics.fmean(recall_pool), 4) if recall_pool else None,
         "min_recall_at_pool": round(min(recall_pool), 4) if recall_pool else None,
+        # Of the exact scan's results on the query's own topic, how many the HNSW path returned.
+        # When a tenant has fewer than `pool` documents in force on a topic, the exact scan pads
+        # its results with unrelated documents, which no approximate index is expected to find:
+        # `queries_padded` counts those queries, and this figure leaves the padding out.
+        "recall_related": round(statistics.fmean(recall_related), 4) if recall_related else None,
+        "min_recall_related": round(min(recall_related), 4) if recall_related else None,
+        "queries_padded": padded,
         "returned": {mode: {"mean": round(statistics.fmean(values), 2), "min": min(values)}
                      for mode, values in returned.items() if values},
         "latency_ms": {mode: {"p50": round(_percentile(values, 0.50), 2), "p95": round(_percentile(values, 0.95), 2)}
@@ -186,21 +311,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--measure-tenants", type=int, default=4, help="how many of the tenants to query")
     parser.add_argument("--pool", type=int, default=15, help="candidate pool (RERANK_CANDIDATE_POOL)")
     parser.add_argument("--hnsw-candidates", type=int, default=100, help="POSTGRES_HNSW_CANDIDATES")
+    parser.add_argument("--retire-share", type=float, default=None,
+                        help="before measuring, mark this share (0 to 0.9) of each tenant's seeded documents as "
+                             "no longer in force and the rest as in force; omit to leave the corpus as it is")
+    parser.add_argument("--iterative-scan", choices=("strict_order", "relaxed_order"), default=None,
+                        help="measure this hnsw.iterative_scan mode instead of the store's own (pgvector 0.8.0+)")
+    parser.add_argument("--ef-search", type=int, default=None,
+                        help="measure with hnsw.ef_search set to this (1 to 1000) instead of the store's own")
+    parser.add_argument("--force-index", action="store_true",
+                        help="measure the index itself: make sorting plans prohibitively expensive for the HNSW "
+                             "store, so the planner cannot answer from the tenant's B-tree and a sort")
+    parser.add_argument("--require-index", action="store_true",
+                        help="exit 1 when the planner did not read through the HNSW index on every plan check")
     parser.add_argument("--log-every", type=int, default=10_000)
     parser.add_argument("--out", default=None, help="write the result as JSON to this path")
     parser.add_argument("--min-recall", type=float, default=None,
                         help="exit 1 when recall at the pool size is below this")
+    parser.add_argument("--min-related-recall", type=float, default=None,
+                        help="exit 1 when recall over the query's own topic (padding left out) is below this")
     parser.add_argument("--max-fallback-share", type=float, default=None,
                         help="exit 1 when more than this share of HNSW searches fell back to the exact scan")
     args = parser.parse_args(argv)
     if min(args.count, args.tenants, args.clusters, args.queries, args.pool, args.hnsw_candidates,
            args.measure_tenants) <= 0:
         parser.error("counts must be positive")
-    per_tenant_cluster = args.count // (args.tenants * args.clusters)
+    if args.retire_share is not None and not 0 <= args.retire_share <= 0.9:
+        parser.error("--retire-share must be between 0 and 0.9")
+    # What matters is how many documents in force each tenant has per topic.
+    per_tenant_cluster = int(args.count * (1 - (args.retire_share or 0.0))) // (args.tenants * args.clusters)
     if per_tenant_cluster < args.pool:
         parser.error(
             f"{args.count} documents over {args.tenants} tenants and {args.clusters} clusters is "
-            f"{per_tenant_cluster} per tenant per cluster, fewer than --pool {args.pool}: the exact top "
+            f"{per_tenant_cluster} in force per tenant per cluster, fewer than --pool {args.pool}: the exact top "
             f"{args.pool} would be padded with unrelated documents and recall at the pool would measure "
             "those. Lower --clusters or raise --count."
         )
@@ -211,16 +353,34 @@ def main(argv: list[str] | None = None) -> int:
                     "documents_per_tenant_per_cluster": per_tenant_cluster}
     if args.seed:
         result["seed_docs_per_second"] = round(seed(args.postgres_dsn, args.count, tenants, embedder, args.log_every), 1)
+    if args.retire_share is not None:
+        result["retire_share"] = args.retire_share
+        result["retired_documents"] = retire(args.postgres_dsn, tenants, args.retire_share)
+    if args.seed or args.retire_share is not None:
+        settle_statistics(args.postgres_dsn)
+        # Fewer documents in force per topic means more queries whose exact results are padded
+        # with unrelated documents: read `recall_related`, not `recall_at_pool`, for this run.
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
-                          args.hnsw_candidates))
+                          args.hnsw_candidates, args.iterative_scan, args.ef_search, args.force_index))
+    result["index_forced"] = args.force_index
+    result["iterative_scan"] = args.iterative_scan or PostgresVectorStore.hnsw_iterative_scan
+    result["ef_search_override"] = args.ef_search
     result["pgvector"] = pgvector_version(args.postgres_dsn)
     result["hnsw_fallback_share"] = round(result["hnsw_exact_fallbacks"] / max(1, result["queries"]), 4)
     text = json.dumps(result, indent=2)
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
+    if args.require_index and not result["hnsw_plan_uses_index"]:
+        print("FAIL: the planner did not read through the HNSW index on every check "
+              f"({result['hnsw_plan']}), so the recall figures do not describe the index", file=sys.stderr)
+        return 1
     if args.min_recall is not None and (result["recall_at_pool"] or 0.0) < args.min_recall:
         print(f"FAIL: recall at pool {result['recall_at_pool']} is below {args.min_recall}", file=sys.stderr)
+        return 1
+    if args.min_related_recall is not None and (result["recall_related"] or 0.0) < args.min_related_recall:
+        print(f"FAIL: recall on the query's own topic {result['recall_related']} is below {args.min_related_recall}",
+              file=sys.stderr)
         return 1
     if args.max_fallback_share is not None and result["hnsw_fallback_share"] > args.max_fallback_share:
         print(f"FAIL: {result['hnsw_fallback_share']:.0%} of HNSW searches fell back to the exact scan "

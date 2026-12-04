@@ -13,6 +13,8 @@ way a client would, and then looks behind it at the emulated AWS services:
 * the stored object is encrypted with the configured KMS key (SSE-KMS);
 * the queue and its dead-letter queue are empty afterwards;
 * /metrics refuses a request without its token and serves one with it;
+* document currency: a retired document stays listed and downloadable and is
+  never a source, on either replica, until its dates are cleared;
 * deletion removes the document from the index and the object from S3.
 
 Everything is configured by environment variables so the same script runs
@@ -195,6 +197,43 @@ def legal_hold(supervisor: dict[str, str], run: str) -> None:
     check("the document is still there", filename in listed, f"{response.status_code} {listed}")
 
 
+def document_currency(supervisor: dict[str, str], adjuster: dict[str, str], filename: str, question: str) -> None:
+    """A retired document stays stored and listed, and stops being retrieved on every replica."""
+    print("document currency (a retired document is kept but never cited)")
+
+    def sources() -> list:
+        response = requests.post(f"{APP_URL_2}/api/chat", headers=adjuster, timeout=120,
+                                 json={"query": question, "engine": "lm-studio"})
+        return [s.get("filename") for s in response.json().get("sources", [])] if response.status_code == 200 \
+            else [f"chat failed: {response.status_code}"]
+
+    retire = {"filename": filename, "effective_to": "2020-01-01"}
+    response = requests.post(f"{APP_URL}/api/documents/currency", headers=adjuster, json=retire, timeout=TIMEOUT)
+    check("an adjuster may not retire a document", response.status_code == 403, response.status_code)
+    response = requests.post(f"{APP_URL}/api/documents/currency", headers=supervisor, timeout=TIMEOUT,
+                             json={"filename": filename, "effective_from": "2021-01-01", "effective_to": "2020-01-01"})
+    check("an end date before the start date is 400", response.status_code == 400, response.status_code)
+    response = requests.post(f"{APP_URL}/api/documents/currency", headers=supervisor, json=retire, timeout=TIMEOUT)
+    row = response.json() if response.status_code == 200 else {}
+    check("a supervisor retires it", response.status_code == 200 and row.get("currency") == "retired",
+          f"{response.status_code} {response.text}")
+    found = sources()
+    check("the retired document is not a source (asked on the other replica)", filename not in found, found)
+    response = requests.get(f"{APP_URL_2}/api/documents", headers=adjuster, timeout=TIMEOUT)
+    listed = {r.get("filename"): r.get("currency") for r in response.json()} if response.status_code == 200 else {}
+    check("it is still listed, marked retired", listed.get(filename) == "retired", listed.get(filename))
+    response = requests.get(f"{APP_URL_2}/api/documents/download/{filename}", headers=adjuster, timeout=TIMEOUT,
+                            allow_redirects=False)
+    check("and it can still be downloaded", response.status_code in {302, 307}, response.status_code)
+    response = requests.post(f"{APP_URL_2}/api/documents/currency", headers=supervisor, json={"filename": filename},
+                             timeout=TIMEOUT)
+    row = response.json() if response.status_code == 200 else {}
+    check("clearing the dates makes it current", response.status_code == 200 and row.get("currency") == "current",
+          f"{response.status_code} {response.text}")
+    found = sources()
+    check("and it is a source again", filename in found, found)
+
+
 def queue_depth(sqs, url: str) -> int:
     attributes = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=[
         "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
@@ -323,6 +362,8 @@ def main() -> int:
               and "claimsrag_http_requests_total" in response.text, response.status_code)
         check("metrics carry no tenant, subject or filename",
               TENANT not in response.text and "supervisor-sam" not in response.text and filename not in response.text)
+
+    document_currency(supervisor, adjuster, filename, question)
 
     print("deletion")
     response = requests.post(f"{APP_URL_2}/api/delete", headers=supervisor, json={"filename": filename}, timeout=TIMEOUT)

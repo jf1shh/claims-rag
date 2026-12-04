@@ -86,6 +86,15 @@ class DeleteRequest(BaseModel):
     claim_id: Optional[str] = None
 
 
+class DocumentCurrencyRequest(BaseModel):
+    """When a document is in force. Every date is YYYY-MM-DD; null clears it."""
+    filename: str
+    claim_id: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    superseded_by: Optional[str] = None
+
+
 class SearchRequest(BaseModel):
     query: str
     claim_id: Optional[str] = None
@@ -564,6 +573,50 @@ def register_routes(app, runtime):
         """Lists all processed documents."""
         require_permission_403(principal, "documents:read")
         return runtime.vector_store.get_all_documents()
+
+
+    @app.post("/api/documents/currency", dependencies=[Depends(get_current_tenant)])
+    def set_document_currency(request: Request, req: DocumentCurrencyRequest, principal=Depends(get_current_tenant)):  # noqa: B008 - idiomatic FastAPI dependency injection
+        """Sets when a document is in force: `effective_from` (first day in force), `effective_to`
+        (first day it no longer is) and `superseded_by` (the filename that replaced it). The request
+        states all three; a field left out or null is cleared. A document that is not in force
+        today is never retrieved, so it can never be cited, but it is kept and can still be
+        listed, read and downloaded. Needs `documents:delete`: retiring a document removes it
+        from every answer, as deleting it would."""
+        from backend.rag_engine import clean_iso_date
+
+        require_permission_403(principal, "documents:delete")
+        _rate_limit_429(principal)
+        try:
+            filename = safe_filename(req.filename)
+            superseded_by = safe_filename(req.superseded_by) if req.superseded_by else None
+            effective_from = clean_iso_date(req.effective_from, "effective_from")
+            effective_to = clean_iso_date(req.effective_to, "effective_to")
+            if effective_from and effective_to and effective_from >= effective_to:
+                raise ValueError("effective_to must be later than effective_from")
+            if superseded_by == filename:
+                raise ValueError("a document cannot supersede itself")
+        except ValueError as exc:
+            _audit(request, principal, "document_currency", outcome="invalid", claim_id=req.claim_id)
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
+            authorize_document(principal, filename, req.claim_id)
+        except HTTPException as exc:
+            _audit(request, principal, "document_currency", outcome="not_found" if exc.status_code == 404 else "denied",
+                   filename=filename, claim_id=req.claim_id)
+            raise
+        if superseded_by and runtime.vector_store.get_document_metadata(superseded_by, req.claim_id) is None:
+            _audit(request, principal, "document_currency", outcome="invalid", filename=filename, claim_id=req.claim_id)
+            raise HTTPException(status_code=400, detail="superseded_by names a document that is not in the same scope.")
+        document = runtime.vector_store.set_document_currency(
+            filename, req.claim_id, effective_from=effective_from, effective_to=effective_to, superseded_by=superseded_by)
+        if document is None:  # deleted between the lookup and the update
+            _audit(request, principal, "document_currency", outcome="not_found", filename=filename, claim_id=req.claim_id)
+            raise HTTPException(status_code=404, detail="Document not found.")
+        _audit(request, principal, "document_currency", outcome="updated", filename=filename, claim_id=req.claim_id,
+               effective_from=effective_from, effective_to=effective_to, superseded_by=superseded_by,
+               currency=document["currency"])
+        return document
 
 
     @app.get("/api/claims", dependencies=[Depends(get_current_tenant)])

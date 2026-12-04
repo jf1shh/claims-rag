@@ -469,6 +469,7 @@ function renderDocuments() {
                         <span>${formatBytes(doc.file_size)}</span>
                         <span>•</span>
                         <span>${doc.uploaded_at.split(' ')[0]}</span>
+                        <span class="doc-currency" hidden></span>
                     </div>
                 </div>
             </div>
@@ -483,6 +484,7 @@ function renderDocuments() {
         nameSpan.textContent = doc.filename;
         nameSpan.title = doc.filename;
         nameSpan.addEventListener('click', () => openDocumentViewer(doc.filename));
+        showDocumentCurrency(li.querySelector('.doc-currency'), doc);
 
         // Delete button logic
         li.querySelector('.btn-delete').addEventListener('click', async (e) => {
@@ -1078,6 +1080,22 @@ function updatePromptPreview(query, sources) {
 }
 
 // Helper Utilities
+// A document that is not in force today is kept but never retrieved, so answers cannot
+// cite it (POST /api/documents/currency). Say so next to its name. The server computes
+// `currency`; the dates and the replacement's filename are set as text, never as HTML.
+function showDocumentCurrency(badge, doc) {
+    if (!badge || !doc.currency || doc.currency === 'current') return;
+    const retired = doc.currency === 'retired';
+    badge.textContent = retired ? 'Retired' : 'Scheduled';
+    badge.classList.add(retired ? 'retired' : 'scheduled');
+    let detail = retired
+        ? `Not in force since ${doc.effective_to}. Answers do not use it.`
+        : `In force from ${doc.effective_from}. Answers do not use it yet.`;
+    if (doc.superseded_by) detail += ` Replaced by ${doc.superseded_by}.`;
+    badge.title = detail;
+    badge.hidden = false;
+}
+
 function formatBytes(bytes, decimals = 1) {
     if (bytes === 0) return '0 Bytes';
     const k = 1024;
@@ -1426,6 +1444,7 @@ function renderClaimDocuments(docs, claimId) {
             <div class="doc-info">
                 <span>${icon}</span>
                 <span class="doc-name clickable"></span>
+                <span class="doc-currency" hidden></span>
             </div>
             <div class="doc-actions">
                 <button class="btn-delete">🗑️</button>
@@ -1440,6 +1459,7 @@ function renderClaimDocuments(docs, claimId) {
         nameSpan.textContent = doc.filename;
         nameSpan.title = doc.filename;
         nameSpan.addEventListener('click', () => openDocumentViewer(doc.filename, null, claimId));
+        showDocumentCurrency(li.querySelector('.doc-currency'), doc);
         li.querySelector('.btn-delete').addEventListener('click', () => deleteClaimDocument(doc.filename, claimId));
 
         claimDocsList.appendChild(li);

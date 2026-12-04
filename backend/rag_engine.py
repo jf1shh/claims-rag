@@ -405,6 +405,47 @@ def fts_terms(query_text):
     return seen[:FTS_MAX_TERMS]
 
 
+CURRENCY_FIELDS = ("effective_from", "effective_to", "superseded_by")
+
+
+def today_iso() -> str:
+    """Today's date as retrieval sees it (the server's local date, like `uploaded_at`)."""
+    return time.strftime("%Y-%m-%d")
+
+
+def clean_iso_date(value, field):
+    """A `YYYY-MM-DD` date, or None. ISO dates compare correctly as text, which both stores rely on."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError(f"{field} must be a date written YYYY-MM-DD")
+    try:
+        time.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError(f"{field} is not a real date") from None
+    return value
+
+
+def currency_status(effective_from, effective_to, as_of=None) -> str:
+    """`scheduled` before `effective_from`, `retired` from `effective_to` on, else `current`.
+    A document with no dates is always current."""
+    as_of = as_of or today_iso()
+    if effective_to and str(effective_to) <= as_of:
+        return "retired"
+    if effective_from and str(effective_from) > as_of:
+        return "scheduled"
+    return "current"
+
+
+def document_row(filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by):
+    """The listing shape both stores return for a document."""
+    effective_from = str(effective_from) if effective_from else None
+    effective_to = str(effective_to) if effective_to else None
+    return {"filename": filename, "file_type": file_type, "file_size": file_size, "uploaded_at": uploaded_at,
+            "effective_from": effective_from, "effective_to": effective_to, "superseded_by": superseded_by,
+            "currency": currency_status(effective_from, effective_to)}
+
+
 def fts_match_query(query_text, joiner=" OR "):
     """The keyword leg's query: every content term quoted and OR'ed.
 
@@ -473,6 +514,12 @@ class VectorStore(ABC):
         ``newest_uploaded_at`` (the stored text timestamp). Used by the retention run."""
         raise NotImplementedError
 
+    def set_document_currency(self, filename, claim_id=None, *, effective_from=None, effective_to=None,
+                              superseded_by=None):
+        """Sets when a document is in force. Returns its listing row, or None when it does not
+        exist. Search leaves out a document that is not in force on the search's `as_of` date."""
+        raise NotImplementedError
+
     @abstractmethod
     def get_claim_chunks(self, claim_id):
         """Every parent chunk of a claim's own documents, unranked (score=1.0 sentinel)."""
@@ -482,7 +529,7 @@ class VectorStore(ABC):
         """Reconstructs a document's full text by joining its parent chunks in order."""
 
     @abstractmethod
-    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
+    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50, as_of=None):
         """Hybrid retrieval (vector + keyword + RRF), optionally reranked."""
 
 
@@ -591,7 +638,8 @@ class SQLiteVectorStore(VectorStore):
                 "SELECT value FROM store_meta WHERE key = 'vector_generation'"
             ).fetchone()[0]
             cursor.execute("""
-                SELECT c.embedding, p.id, d.filename, d.file_type, d.claim_id, d.id, d.document_version
+                SELECT c.embedding, p.id, d.filename, d.file_type, d.claim_id, d.id, d.document_version,
+                       d.effective_from, d.effective_to
                 FROM child_chunks c
                 JOIN parent_chunks p ON c.parent_id = p.id
                 JOIN documents d ON p.document_id = d.id
@@ -609,10 +657,10 @@ class SQLiteVectorStore(VectorStore):
             conn.close()
 
         vectors, parent_content_idx, filenames, file_types, parent_ids, claim_ids = [], [], [], [], [], []
-        doc_ids, versions = [], []
+        doc_ids, versions, effective_from, effective_to = [], [], [], []
         parent_contents = []
         parent_content_index_by_id = {}
-        for emb_bytes, p_id, filename, file_type, claim_id, doc_id, version in rows:
+        for emb_bytes, p_id, filename, file_type, claim_id, doc_id, version, starts, ends in rows:
             vec = np.frombuffer(emb_bytes, dtype=np.float32)
             if vec.shape[0] != 384:
                 continue
@@ -629,6 +677,8 @@ class SQLiteVectorStore(VectorStore):
             claim_ids.append(claim_id)
             doc_ids.append(str(doc_id))
             versions.append(version or "legacy-unversioned")
+            effective_from.append(starts or "")
+            effective_to.append(ends or "")
 
         if vectors:
             matrix = np.vstack(vectors).astype(np.float32)
@@ -649,6 +699,10 @@ class SQLiteVectorStore(VectorStore):
             "document_ids": doc_ids, "document_versions": versions,
             "claim_ids": np.array(claim_ids, dtype=object),
             "global_mask": np.array([cid is None for cid in claim_ids], dtype=bool),
+            # "" means no date. Fixed-width text so the in-force mask is one vectorized comparison.
+            "effective_from": np.array(effective_from, dtype="U10"),
+            "effective_to": np.array(effective_to, dtype="U10"),
+            "dated": any(effective_from) or any(effective_to),
         }
 
         with self._vector_cache_lock:
@@ -691,7 +745,7 @@ class SQLiteVectorStore(VectorStore):
         """)
 
         columns = {row[1] for row in cursor.execute("PRAGMA table_info(documents)")}
-        for column in ("storage_key", "document_version"):
+        for column in ("storage_key", "document_version", *CURRENCY_FIELDS):
             if column not in columns:
                 cursor.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
 
@@ -739,7 +793,10 @@ class SQLiteVectorStore(VectorStore):
                         uploaded_at TEXT,
                         claim_id TEXT,
                         storage_key TEXT,
-                        document_version TEXT
+                        document_version TEXT,
+                        effective_from TEXT,
+                        effective_to TEXT,
+                        superseded_by TEXT
                     )
                 """)
                 cursor.execute("""
@@ -897,11 +954,16 @@ class SQLiteVectorStore(VectorStore):
             # (claim_id, filename); a NULL claim_id is the global scope). Must
             # run against current DB state inside this transaction, i.e. after
             # embedding above.
-            cursor.execute("SELECT id, storage_key FROM documents WHERE filename = ? AND claim_id IS ?", (filename, claim_id))
+            cursor.execute(
+                "SELECT id, storage_key, effective_from, effective_to, superseded_by FROM documents "
+                "WHERE filename = ? AND claim_id IS ?", (filename, claim_id))
             existing = cursor.fetchone()
             replaced_storage_key = None
+            # A re-upload replaces the content, not the decision about when the document is in
+            # force: a retired document stays retired until someone clears its dates.
+            currency = (None, None, None)
             if existing:
-                doc_id, replaced_storage_key = existing
+                doc_id, replaced_storage_key, *currency = existing
                 # Delete FTS index
                 cursor.execute("DELETE FROM parent_chunks_fts WHERE rowid IN (SELECT id FROM parent_chunks WHERE document_id = ?)", (doc_id,))
                 # Delete document (its versioned blob is deleted after commit, below)
@@ -910,8 +972,9 @@ class SQLiteVectorStore(VectorStore):
             # Insert document
             uploaded_at = time.strftime("%Y-%m-%d %H:%M:%S")
             cursor.execute(
-                "INSERT INTO documents (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version)
+                "INSERT INTO documents (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version, "
+                "effective_from, effective_to, superseded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version, *currency)
             )
             doc_id = cursor.lastrowid
 
@@ -1040,18 +1103,11 @@ class SQLiteVectorStore(VectorStore):
         """Returns list of all uploaded global reference documents (claim_id is NULL)."""
         conn = self._connect()
         cursor = conn.cursor()
-        cursor.execute("SELECT filename, file_type, file_size, uploaded_at FROM documents WHERE claim_id IS NULL ORDER BY uploaded_at DESC")
+        cursor.execute("SELECT filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by "
+                       "FROM documents WHERE claim_id IS NULL ORDER BY uploaded_at DESC")
         rows = cursor.fetchall()
         conn.close()
-        return [
-            {
-                "filename": r[0],
-                "file_type": r[1],
-                "file_size": r[2],
-                "uploaded_at": r[3]
-            }
-            for r in rows
-        ]
+        return [document_row(*r) for r in rows]
 
     def claim_document_summary(self):
         conn = self._connect()
@@ -1068,18 +1124,11 @@ class SQLiteVectorStore(VectorStore):
         """Returns list of all documents attached to a specific claim."""
         conn = self._connect()
         cursor = conn.cursor()
-        cursor.execute("SELECT filename, file_type, file_size, uploaded_at FROM documents WHERE claim_id = ? ORDER BY uploaded_at DESC", (claim_id,))
+        cursor.execute("SELECT filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by "
+                       "FROM documents WHERE claim_id = ? ORDER BY uploaded_at DESC", (claim_id,))
         rows = cursor.fetchall()
         conn.close()
-        return [
-            {
-                "filename": r[0],
-                "file_type": r[1],
-                "file_size": r[2],
-                "uploaded_at": r[3]
-            }
-            for r in rows
-        ]
+        return [document_row(*r) for r in rows]
 
     def get_claim_chunks(self, claim_id):
         """Returns every parent chunk belonging to a claim's own documents, unranked.
@@ -1142,6 +1191,28 @@ class SQLiteVectorStore(VectorStore):
         finally:
             conn.close()
 
+    def set_document_currency(self, filename, claim_id=None, *, effective_from=None, effective_to=None,
+                              superseded_by=None):
+        filename = safe_filename(filename)
+        conn = self._connect()
+        try:
+            # The UPDATE trigger on `documents` bumps vector_generation, so every process
+            # rebuilds its cache and the new dates take effect on its next search.
+            updated = conn.execute(
+                "UPDATE documents SET effective_from = ?, effective_to = ?, superseded_by = ? "
+                "WHERE filename = ? AND claim_id IS ?",
+                (effective_from, effective_to, superseded_by, filename, claim_id)).rowcount
+            conn.commit()
+            if not updated:
+                return None
+            row = conn.execute(
+                "SELECT filename, file_type, file_size, uploaded_at, effective_from, effective_to, superseded_by "
+                "FROM documents WHERE filename = ? AND claim_id IS ?", (filename, claim_id)).fetchone()
+        finally:
+            conn.close()
+        self._invalidate_vector_cache()
+        return document_row(*row)
+
     def get_blob_key(self, filename, claim_id=None):
         from backend.rag_engine import _blob_key
         metadata = self.get_document_metadata(filename, claim_id)
@@ -1151,12 +1222,16 @@ class SQLiteVectorStore(VectorStore):
 
 
     @timed("retrieval")
-    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
+    def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50, as_of=None):
         """Computes hybrid similarity (Vector + FTS5) with RRF and optional Cross-Encoder reranking scoped by claim_id.
 
         use_fts=False skips keyword search/RRF entirely and returns pure vector-only
         results, used by the eval harness to produce a naive baseline for comparison.
+
+        Documents not in force on `as_of` (a YYYY-MM-DD date, today by default) are left out of
+        both legs: a retired or not-yet-effective document can never be a source.
         """
+        as_of = clean_iso_date(as_of, "as_of") or today_iso()
         conn = self._connect()
         cursor = conn.cursor()
 
@@ -1170,6 +1245,9 @@ class SQLiteVectorStore(VectorStore):
             mask = cache["global_mask"]
             if claim_id is not None:
                 mask = mask | (cache["claim_ids"] == claim_id)
+            if cache["dated"]:
+                starts, ends = cache["effective_from"], cache["effective_to"]
+                mask = mask & ((starts == "") | (starts <= as_of)) & ((ends == "") | (ends > as_of))
 
             selected = np.where(mask)[0]
             if selected.size > 0:
@@ -1232,10 +1310,12 @@ class SQLiteVectorStore(VectorStore):
                     JOIN documents d ON p.document_id = d.id
                     JOIN parent_chunks_fts f ON p.id = f.rowid
                     WHERE (d.claim_id IS NULL OR d.claim_id = ?)
+                      AND (d.effective_from IS NULL OR d.effective_from <= ?)
+                      AND (d.effective_to IS NULL OR d.effective_to > ?)
                       AND parent_chunks_fts MATCH ?
                     ORDER BY rank
                     LIMIT 40
-                """, (claim_id, clean_query))
+                """, (claim_id, as_of, as_of, clean_query))
                 fts_rows = cursor.fetchall()
 
                 for content, filename, file_type, p_id, doc_id, version, fts_claim_id in fts_rows:

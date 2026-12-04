@@ -4,7 +4,8 @@ Takes a `pg_dump` of the database (or uses a dump file you already have), restor
 scratch database, and proves the restored copy is the same and still protected:
 
 1. every table has the same rows (count and content digest);
-2. row-level security is still enabled and forced on every tenant table, with the same policies;
+2. row-level security is still enabled and forced on every tenant table, with the same policies,
+   and the check constraints are the same;
 3. the audit log is still append-only (same triggers; an UPDATE is rejected) and every
    tenant's hash chain verifies to the same head as in the source;
 4. the pgvector extension and every index are back, a nearest-neighbour query returns the same
@@ -148,7 +149,10 @@ def _security(conn) -> dict:
     triggers = [list(row) for row in conn.execute(
         "SELECT tgrelid::regclass::text, tgname, tgenabled::text FROM pg_trigger "
         "WHERE NOT tgisinternal ORDER BY 1, 2").fetchall()]
-    return {"row_level_security": flags, "policies": policies, "triggers": triggers}
+    constraints = [list(row) for row in conn.execute(
+        "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE contype = 'c' AND connamespace = 'public'::regnamespace ORDER BY 1, 2").fetchall()]
+    return {"row_level_security": flags, "policies": policies, "triggers": triggers, "constraints": constraints}
 
 
 def _indexes(conn) -> list[list[str]]:
@@ -276,6 +280,8 @@ def compare(source, restored, *, allow_older: bool = False) -> dict:
           [policy[:2] for policy in after["policies"]])
     check("triggers are the same and enabled", before["triggers"] == after["triggers"]
           and all(trigger[2] != "D" for trigger in after["triggers"]), after["triggers"])
+    check("check constraints are the same", before["constraints"] == after["constraints"],
+          [constraint[:2] for constraint in after["constraints"]])
     rejected = _audit_rejects_update(restored)
     check("an UPDATE of a restored audit event is rejected", rejected is not False,
           "no audit event to try" if rejected is None else "rejected")

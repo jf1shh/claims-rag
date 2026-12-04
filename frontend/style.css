@@ -386,6 +386,25 @@ body {
     border-radius: 10px;
 }
 
+.doc-currency {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 10px;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: #fff;
+}
+
+/* Darker than the status accents so white 10px text stays readable. */
+.doc-currency.retired {
+    background: #b91c1c;
+}
+
+.doc-currency.scheduled {
+    background: var(--brand-primary);
+}
+
 .document-list-container {
     flex: 1;
     overflow-y: auto;

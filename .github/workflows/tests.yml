@@ -162,7 +162,36 @@ jobs:
         run: >
           .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
           --seed --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4
-          --min-recall 0.9 --max-fallback-share 0.05
+          --min-recall 0.9 --max-fallback-share 0.05 --require-index
+
+      # The same table with about 30% of every tenant's documents retired
+      # (docs/governance/document-currency.md). Search drops documents that are
+      # not in force after the index scan, like other tenants' rows, so old
+      # versions kept in the corpus thin out what each scan returns.
+      # Read `recall_related`: with fewer documents in force per topic, the exact
+      # scan pads many queries' results with unrelated documents, which an
+      # approximate index does not find reliably (`queries_padded`).
+      #
+      # Every run asks the planner (EXPLAIN) whether it read through the HNSW
+      # index (`hnsw_plan_uses_index`), after an ANALYZE. For tenants this
+      # small the planner can prefer the tenant's B-tree and a sort, which is
+      # exact: a recall of 1.0 then says nothing about the index (it happened
+      # on 2026-12-04 and was read as an improvement). So two things are
+      # enforced separately: what a search returns with the planner left
+      # alone, and what the index returns when it is used (--force-index),
+      # which is what a larger tenant gets.
+      - name: HNSW mode with retired documents in the table (what a search returns)
+        run: >
+          .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
+          --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4
+          --retire-share 0.3 --min-related-recall 0.9 --max-fallback-share 0.05
+
+      - name: HNSW index recall with retired documents in the table (index forced)
+        run: >
+          .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
+          --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4
+          --retire-share 0.3 --force-index --require-index
+          --min-related-recall 0.9 --max-fallback-share 0.05
 
       # Self-hosted runners keep Docker state between jobs.
       - name: Stop Postgres

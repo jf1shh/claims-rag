@@ -803,17 +803,21 @@ def test_postgres_vector_search_mode_sql_and_validation():
     _search(_scripted_store(hnsw, "hnsw"))
     (sql, params), = [(sql, params) for sql, params in hnsw.queries if "WITH nearest AS" in sql]
     assert "ORDER BY c.embedding <=> %(q)s" in sql
+    assert "WITH nearest AS MATERIALIZED" in sql and "ORDER BY sim DESC" in sql
     assert params["knn_lim"] == 120 and params["lim"] == 15 and params["t"] == "t1"
 
 
 @pytest.mark.parametrize(("version", "candidates", "expected"), [
     ("0.8.1", 120, "120"),
+    ("0.8.1", 250, "250"),
     ("0.8.1", 5000, "1000"),  # 1000 is pgvector's maximum
     ("0.6.0", 120, "120"),
 ])
 def test_given_hnsw_mode_then_the_index_scan_is_widened_to_the_limit(version, candidates, expected):
     """ef_search caps what one index scan returns (40 by default). Left
-    alone, LIMIT 100 got at most 40 rows before the tenant filter."""
+    alone, LIMIT 100 got at most 40 rows before the tenant filter. Not wider
+    than the LIMIT: a wider scan costs more in the planner's estimate, and it
+    then leaves the index for a small tenant (measured 2026-12-04)."""
     conn = _ScriptedConn(pgvector_version=version, scanned=candidates)
     _search(_scripted_store(conn, "hnsw", hnsw_candidates=candidates))
     assert conn.settings()["hnsw.ef_search"] == expected
@@ -848,7 +852,9 @@ def test_given_pgvector_version_then_iterative_scan_is_set_only_where_it_exists(
     pg_store = _scripted_store(conn, "hnsw")
     _search(pg_store)
     _search(pg_store)
-    assert (conn.settings().get("hnsw.iterative_scan") == "strict_order") is iterative
+    # relaxed_order: strict order discards a closer row found on a later pass (lower recall),
+    # and the query sorts the materialized rows itself.
+    assert (conn.settings().get("hnsw.iterative_scan") == "relaxed_order") is iterative
     assert len([sql for sql, _ in conn.queries if "extversion" in sql]) == 1  # read once per store
 
 
@@ -904,6 +910,27 @@ def test_given_two_tenants_then_hnsw_mode_returns_what_exact_mode_returns():
                 for index in range(30):
                     pg_store.delete_document(f"note{index}.txt")
             pg_store.close()
+
+
+@needs_postgres
+def test_given_hnsw_mode_then_the_plan_of_its_read_can_be_asked_for():
+    """`scripts/measure_hnsw_recall.py` asks whether the planner read through the HNSW index:
+    a recall figure from a sequential scan and a sort describes nothing about the index.
+    Which plan a small test table gets is the planner's business; the report must be
+    consistent with it and must not run the query."""
+    from backend.postgres_store import PostgresVectorStore
+
+    pg_store = PostgresVectorStore(dsn=POSTGRES_DSN, tenant_id=f"hnsw-plan-{uuid.uuid4().hex[:8]}",
+                                   vector_search_mode="hnsw", hnsw_candidates=20)
+    try:
+        report = pg_store.explain_hnsw_scan(_FakeEmbedder().embed_query("labor rate"), pool=5)
+    finally:
+        pg_store.close()
+    assert report["knn_lim"] == 20 and report["ef_search"] == 20
+    assert report["child_chunks_node_types"], "the plan reads child_chunks"
+    assert report["uses_hnsw_index"] == ("ix_child_chunks_embedding_hnsw" in report["child_chunks_indexes"])
+    assert report["iterative_scan"] in (None, "relaxed_order")
+    assert pg_store.hnsw_exact_fallbacks == 0  # nothing was executed
 
 
 @needs_postgres
