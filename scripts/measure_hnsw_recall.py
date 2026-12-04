@@ -44,7 +44,7 @@ to run:
 * what a search returns, with the planner left alone (the default). `--require-index` fails
   the run when the planner did not use the index;
 * what the index returns when it is used: `--force-index` makes any plan that sorts
-  prohibitively expensive for the HNSW store's connections (`enable_sort = off`), so the
+  prohibitively expensive on the HNSW store's connections (`enable_sort = off`), so the
   rows have to come from the index in order. This is what a larger tenant gets, where the
   planner does choose the index.
 
@@ -188,10 +188,20 @@ def _percentile(values: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(round(share * (len(ordered) - 1))))]
 
 
-def with_sorts_disabled(dsn: str) -> str:
-    """`dsn` with `enable_sort = off` for every connection made from it (a URL DSN is expected)."""
-    separator = "&" if "?" in dsn else "?"
-    return f"{dsn}{separator}options=-c%20enable_sort%3Doff"
+def disable_sorts(store: PostgresVectorStore) -> PostgresVectorStore:
+    """Sets `enable_sort = off` on every connection `store` opens from now on (call it before the
+    store's first query). The planner then cannot answer the HNSW read from the tenant's B-tree
+    and a sort, so the rows come from the vector index in order. The results of the store's
+    other statements are unchanged; only their plans are."""
+    configure = store._configure_connection
+
+    def configure_without_sorts(conn) -> None:
+        configure(conn)
+        conn.execute("SET enable_sort = off")
+        conn.commit()
+
+    store._configure_connection = configure_without_sorts
+    return store
 
 
 def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: int, pool: int,
@@ -210,9 +220,11 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
     for tenant in tenants:
         stores = {
             "exact": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="exact"),
-            "hnsw": PostgresVectorStore(dsn=with_sorts_disabled(dsn) if force_index else dsn, tenant_id=tenant,
-                                        vector_search_mode="hnsw", hnsw_candidates=hnsw_candidates),
+            "hnsw": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="hnsw",
+                                        hnsw_candidates=hnsw_candidates),
         }
+        if force_index:
+            disable_sorts(stores["hnsw"])
         if iterative_scan:
             stores["hnsw"].hnsw_iterative_scan = iterative_scan
         if ef_search:
