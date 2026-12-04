@@ -1447,7 +1447,7 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **`backend/api.py`**: the request middleware binds metrics and the request id, counts in-flight requests and observes each request by route template; `_acquire_slot` and `_rate_limit_429` count rejections; `_audit` counts audited and answer-check actions and audit write failures; `GET /metrics` (only with `METRICS_ENABLED=true`, Bearer `METRICS_TOKEN`, constant-time compare, `Cache-Control: no-store`); one `claimsrag.request` log line per request in JSON mode.
 - **Timed steps**: `embed_query`, `retrieval` and `rerank` in `rag_engine.py` and `postgres_store.py`; `llm_<stage>` and `llm_<stage>_stream` in `llm_client.py`.
 - **`backend/logging_setup.py`**: `request_id_var`, `JsonLogFormatter`, `configure_logging(level, format)`. **`config.py`**: `METRICS_ENABLED`, `METRICS_TOKEN` (16+ characters; required in production when metrics are on), `LOG_FORMAT` (`text` | `json`).
-- **Tests**: `tests/test_metrics.py` (33).
+- **Tests**: `tests/test_metrics.py` (32).
 - **Verified** in the cloud sandbox: without `POSTGRES_DSN` 1506 passed, 53 skipped, 1 xfailed; with it 1558 passed, 1 skipped, 1 xfailed; `ruff` clean; gate 0 blocking (46 advisory); parity PASS 1.0 (SQLite self-check) and 0.9398 (Postgres, tolerance 0.9). A Postgres-profile app served `/metrics` with pool, reranker and fallback gauges, 401 without the token.
 
 ### Debugging History
