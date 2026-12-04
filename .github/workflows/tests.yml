@@ -19,8 +19,8 @@ jobs:
   pytest-linux:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted", "linux", "claimsrag"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         if: ${{ !github.event.repository.private }}
         with:
           python-version: '3.12'
@@ -109,8 +109,8 @@ jobs:
           docker logs "$PG_CONTAINER"
           exit 1
 
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         if: ${{ !github.event.repository.private }}
         with:
           python-version: '3.12'
