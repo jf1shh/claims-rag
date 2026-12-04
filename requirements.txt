@@ -19,7 +19,7 @@ setuptools==84.2.1
 
 # Runtime
 fastapi==0.165.0
-starlette==1.9.0  # fastapi does not pin it; CI and local drifted (PR #25)
+starlette==1.10.0  # fastapi does not pin it; CI and local drifted (PR #25)
 uvicorn==0.55.0
 pypdf==6.21.4
 reportlab==5.1.2
