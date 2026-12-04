@@ -38,7 +38,7 @@ cryptography==50.0.2
 
 # Postgres + pgvector backend (Phase 1)
 sqlalchemy==2.1.9
-alembic==1.19.1
+alembic==1.20.1
 psycopg[binary]==3.3.9
 psycopg-pool==3.3.3
 pgvector==0.5.1
