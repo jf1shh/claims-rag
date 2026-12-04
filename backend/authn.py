@@ -76,13 +76,21 @@ class OIDCAuthenticator(Authenticator):
     The JWKS fetcher is injectable so tests can serve a locally-generated
     keypair without any HTTP or live IdP (mirrors the moto pattern used for
     S3/SQS) -- the verification logic itself is the real thing.
+
+    With no ``jwks_url`` the key set's location comes from the issuer's
+    discovery document (``<issuer>/.well-known/openid-configuration``,
+    ``jwks_uri``): identity providers do not agree on the path (Keycloak
+    ``/protocol/openid-connect/certs``, Entra ``/discovery/v2.0/keys``, Okta
+    ``/v1/keys``). The document must name this issuer. If discovery fails,
+    ``<issuer>/.well-known/jwks.json`` is tried (the default before 2026-12-04)
+    and discovery is attempted again on the next refresh.
     """
 
     def __init__(
         self,
         issuer: str,
         client_id: str,
-        jwks_url: str,
+        jwks_url: str | None = None,
         roles_claim: str = "roles",
         tenant_claim: str = "tenant_id",
         cache_ttl_seconds: int = 300,
@@ -106,6 +114,26 @@ class OIDCAuthenticator(Authenticator):
     _FETCH_BACKOFF_SECONDS = 30
     _UNKNOWN_KID_REFETCH_SECONDS = 60
 
+    def _resolve_jwks_url(self) -> str:
+        if self.jwks_url:
+            return self.jwks_url
+        issuer = self.issuer.rstrip("/")
+        try:
+            document = self._jwks_fetcher(f"{issuer}/.well-known/openid-configuration")
+            if str(document.get("issuer", "")).rstrip("/") != issuer:
+                raise ValueError("discovery document names a different issuer")
+            jwks_uri = document["jwks_uri"]
+            if not isinstance(jwks_uri, str) or not jwks_uri.startswith(("https://", "http://")):
+                raise ValueError("discovery document has no usable jwks_uri")
+        except Exception as exc:
+            logger.warning(
+                "OIDC discovery failed (%s); trying <issuer>/.well-known/jwks.json. "
+                "Set OIDC_JWKS_URL if the issuer has no discovery document.", type(exc).__name__,
+            )
+            return f"{issuer}/.well-known/jwks.json"
+        self.jwks_url = jwks_uri
+        return jwks_uri
+
     def _get_jwks(self, force_refresh: bool = False) -> dict[str, Any]:
         now = self._clock()
         stale = self._jwks is None or (now - self._jwks_fetched_at) >= self.cache_ttl_seconds
@@ -123,7 +151,7 @@ class OIDCAuthenticator(Authenticator):
             return self._jwks
         try:
             try:
-                self._jwks = self._jwks_fetcher(self.jwks_url)
+                self._jwks = self._jwks_fetcher(self._resolve_jwks_url())
                 self._jwks_fetched_at = self._clock()
                 self._last_fetch_failure_at = -float("inf")
             except Exception as exc:
@@ -268,8 +296,7 @@ def build_authenticator(settings: Any) -> Authenticator:
                 OIDCAuthenticator(
                     issuer=settings.oidc_issuer,
                     client_id=settings.oidc_client_id,
-                    jwks_url=settings.oidc_jwks_url
-                    or f"{settings.oidc_issuer.rstrip('/')}/.well-known/jwks.json",
+                    jwks_url=settings.oidc_jwks_url,  # None: found through OIDC discovery
                     roles_claim=settings.oidc_roles_claim,
                     tenant_claim=settings.oidc_tenant_claim,
                     cache_ttl_seconds=settings.oidc_cache_ttl_seconds,

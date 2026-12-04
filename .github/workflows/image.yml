@@ -44,6 +44,10 @@ jobs:
             echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
           fi
 
+      # Before the long build, so a bad tag in the stack file fails in seconds.
+      - name: Pull the production stack's emulator images
+        run: docker compose -f deploy/stack/docker-compose.yml pull postgres moto keycloak llm
+
       - name: Build image
         run: docker build -t "$IMAGE" .
 
@@ -77,6 +81,26 @@ jobs:
             -d '{"query": "What is the glass deductible?", "engine": "simulated"}' > /dev/null \
             || { docker logs claimsrag-ci; exit 1; }
           docker rm -f claimsrag-ci
+
+      # The same image with APP_ENV=production, two replicas, against emulators
+      # for everything outside it: Postgres with pgvector, S3 with SSE-KMS and
+      # SQS (moto), an OIDC issuer (Keycloak) and an OpenAI-compatible model
+      # endpoint (a stub). deploy/stack/e2e.py drives it through the public API
+      # and then checks the bucket, the key and the queues behind it.
+      # `run e2e` waits for both replicas to be healthy before it starts.
+      - name: Production profile end to end on the emulated stack
+        env:
+          CLAIMSRAG_IMAGE: ${{ env.IMAGE }}
+        run: |
+          compose="docker compose -f deploy/stack/docker-compose.yml"
+          $compose up -d || { $compose ps -a; $compose logs --no-color --tail 200; exit 1; }
+          $compose run --rm e2e || { $compose ps -a; $compose logs --no-color --tail 200 init app app2 keycloak moto; exit 1; }
+          # Both replicas wrote to one audit log; its hash chain must be intact.
+          $compose exec -T app python scripts/verify_audit_chain.py
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f deploy/stack/docker-compose.yml down -v || true
 
       # The scanner below is third-party code: drop the registry login first.
       - name: Log out of Docker Hub

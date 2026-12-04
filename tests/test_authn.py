@@ -308,6 +308,82 @@ def test_given_chain_with_no_authenticators_when_built_then_error():
         ChainAuthenticator([])
 
 
+# --- OIDC discovery (no OIDC_JWKS_URL) ----------------------------------------
+
+
+def _discovering(pages, **kwargs):
+    """An authenticator with no jwks_url whose fetcher serves `pages` (url ->
+    document, or an exception to raise) and records every URL it was asked for."""
+    asked = []
+
+    def fetcher(url):
+        asked.append(url)
+        page = pages.get(url)
+        if page is None:
+            raise RuntimeError("404")
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    oidc = OIDCAuthenticator(issuer=ISSUER, client_id=AUDIENCE, jwks_fetcher=fetcher,
+                             clock=kwargs.pop("clock", lambda: 1000.0), **kwargs)
+    return oidc, asked
+
+
+def test_given_no_jwks_url_when_authenticating_then_the_discovery_document_locates_the_keys():
+    private_key, jwks = _make_keypair()
+    keys_url = f"{ISSUER}/protocol/openid-connect/certs"  # Keycloak's path, not /.well-known/jwks.json
+    oidc, asked = _discovering({
+        f"{ISSUER}/.well-known/openid-configuration": {"issuer": ISSUER, "jwks_uri": keys_url},
+        keys_url: jwks,
+    })
+    request = _FakeRequest({"Authorization": f"Bearer {_mint(private_key)}"})
+
+    assert oidc.authenticate(request).subject == "user-42"
+    assert asked == [f"{ISSUER}/.well-known/openid-configuration", keys_url]
+    assert oidc.jwks_url == keys_url  # remembered: a later refresh does not rediscover
+
+
+def test_given_a_discovery_document_for_another_issuer_then_its_keys_are_not_used():
+    private_key, jwks = _make_keypair()
+    elsewhere = "https://attacker.example.com/keys"
+    oidc, asked = _discovering({
+        f"{ISSUER}/.well-known/openid-configuration": {"issuer": "https://attacker.example.com", "jwks_uri": elsewhere},
+        elsewhere: jwks,
+    })
+
+    with pytest.raises(AuthenticationError):
+        oidc.authenticate(_FakeRequest({"Authorization": f"Bearer {_mint(private_key)}"}))
+    assert elsewhere not in asked
+
+
+def test_given_no_discovery_document_then_the_previous_default_path_still_works():
+    private_key, jwks = _make_keypair()
+    oidc, asked = _discovering({f"{ISSUER}/.well-known/jwks.json": jwks})
+
+    principal = oidc.authenticate(_FakeRequest({"Authorization": f"Bearer {_mint(private_key)}"}))
+
+    assert principal.subject == "user-42"
+    assert asked == [f"{ISSUER}/.well-known/openid-configuration", f"{ISSUER}/.well-known/jwks.json"]
+    assert oidc.jwks_url is None  # not remembered: discovery is tried again on the next refresh
+
+
+def test_given_an_explicit_jwks_url_then_discovery_is_not_attempted():
+    private_key, jwks = _make_keypair()
+    oidc, asked = _discovering({"https://idp.example.com/keys": jwks}, jwks_url="https://idp.example.com/keys")
+
+    oidc.authenticate(_FakeRequest({"Authorization": f"Bearer {_mint(private_key)}"}))
+
+    assert asked == ["https://idp.example.com/keys"]
+
+
+def test_given_oidc_settings_without_a_jwks_url_when_building_then_discovery_is_left_to_the_authenticator():
+    authenticator = build_authenticator(
+        _FakeSettings(auth_providers=("oidc",), oidc_issuer=ISSUER, oidc_client_id=AUDIENCE)
+    )
+    assert authenticator.jwks_url is None
+
+
 # --- build_authenticator (config-driven wiring) ------------------------------
 
 
