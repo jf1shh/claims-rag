@@ -33,6 +33,7 @@ with the index.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -96,10 +97,29 @@ def _redact_dsn(dsn: str) -> str:
 _HNSW_MAX_EF_SEARCH = 1000
 # The first index scan collects this many times the rows the query needs. Tenant, claim and
 # in-force-date filters drop rows after the scan, so a scan sized to the LIMIT starts short and
-# has to resume many times. Measured on pgvector 0.8.7 (20,000 documents, 8 tenants, 30% retired):
-# 1x strict_order gave recall at 15 of 0.884; 4x 0.926; relaxed_order alone 0.932; both 1.0, and
-# faster than 1x because the scan resumes less often.
+# has to resume many times. What was measured, and how far it can be trusted, is in
+# docs/governance/document-currency.md ("Retired documents stay in the vector index").
 _HNSW_EF_SEARCH_FACTOR = 4
+
+_HNSW_SCAN_SQL = """
+    WITH nearest AS MATERIALIZED (
+        SELECT c.parent_id, 1.0 - (c.embedding <=> %(q)s) AS sim
+        FROM child_chunks c
+        JOIN parent_chunks p ON c.parent_id = p.id
+        JOIN documents d ON p.document_id = d.id
+        WHERE c.tenant_id = %(t)s
+          AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+          AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
+          AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
+        ORDER BY c.embedding <=> %(q)s
+        LIMIT %(knn_lim)s
+    )
+    SELECT parent_id, max(sim) AS sim, (SELECT count(*) FROM nearest) AS scanned
+    FROM nearest
+    GROUP BY parent_id
+    ORDER BY sim DESC
+    LIMIT %(lim)s
+"""
 
 
 class PostgresVectorStore:
@@ -638,12 +658,7 @@ class PostgresVectorStore:
         only fewer of them, so "fewer than `knn_lim` rows" is a reliable sign
         that the scan was cut short (or that the tenant simply has fewer
         chunks than that, where an exact scan is cheap anyway)."""
-        knn_lim = max(pool * 4, self.hnsw_candidates)
-        iterative = self._pgvector_at_least(conn, (0, 8, 0))
-        ef_search = (_HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan
-                     else min(_HNSW_MAX_EF_SEARCH, knn_lim * _HNSW_EF_SEARCH_FACTOR))
-        if self.hnsw_ef_search and not self._hnsw_wide_scan:  # measurement override (scripts/measure_hnsw_recall.py)
-            ef_search = max(1, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
+        knn_lim, ef_search, iterative = self._hnsw_settings(conn, pool)
         rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of)
         if rows is None and not iterative and ef_search < _HNSW_MAX_EF_SEARCH:
             self._hnsw_wide_scan = True
@@ -658,32 +673,70 @@ class PostgresVectorStore:
             self.hnsw_exact_fallbacks += 1
         return rows
 
-    def _hnsw_scan(self, conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of):
-        """One HNSW-ordered read. Returns None when fewer than `knn_lim` child
-        rows came back."""
+    def _hnsw_settings(self, conn, pool):
+        """`(knn_lim, ef_search, iterative)` for one HNSW read of `pool` parents."""
+        knn_lim = max(pool * 4, self.hnsw_candidates)
+        iterative = self._pgvector_at_least(conn, (0, 8, 0))
+        ef_search = (_HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan
+                     else min(_HNSW_MAX_EF_SEARCH, knn_lim * _HNSW_EF_SEARCH_FACTOR))
+        if self.hnsw_ef_search and not self._hnsw_wide_scan:  # measurement override (scripts/measure_hnsw_recall.py)
+            ef_search = max(1, min(_HNSW_MAX_EF_SEARCH, int(self.hnsw_ef_search)))
+        return knn_lim, ef_search, iterative
+
+    def _hnsw_session(self, conn, ef_search, iterative):
         conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
         if iterative:
             conn.execute("SELECT set_config('hnsw.iterative_scan', %s, true)", (self.hnsw_iterative_scan,))
+
+    def explain_hnsw_scan(self, query_embedding, claim_id=None, pool=50, as_of=None) -> dict:
+        """The plan Postgres chooses for the HNSW read, with the settings a search would use.
+
+        For `scripts/measure_hnsw_recall.py`: a recall figure says nothing about the index if
+        the planner answered with a sequential scan and a sort. Returns the index names the
+        plan reads `child_chunks` through and whether one of them is an HNSW index. Nothing
+        is executed (plain EXPLAIN)."""
+        from backend.rag_engine import clean_iso_date, today_iso
+
+        as_of = clean_iso_date(as_of, "as_of") or today_iso()
+        query = np.asarray(query_embedding, dtype=np.float32)
+        conn = self._connect()
+        try:
+            with conn.transaction():
+                knn_lim, ef_search, iterative = self._hnsw_settings(conn, pool)
+                self._hnsw_session(conn, ef_search, iterative)
+                plan = conn.execute(
+                    "EXPLAIN (FORMAT JSON) " + _HNSW_SCAN_SQL,
+                    {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool, "asof": as_of},
+                ).fetchone()[0]
+                hnsw_indexes = {row[0] for row in conn.execute(
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
+                    "AND tablename = 'child_chunks' AND indexdef ILIKE '%USING hnsw%'").fetchall()}
+        finally:
+            conn.close()
+        if isinstance(plan, str):
+            plan = json.loads(plan)
+        nodes, stack = [], [plan[0]["Plan"]]
+        while stack:
+            node = stack.pop()
+            nodes.append(node)
+            stack.extend(node.get("Plans", []))
+        child_reads = [n for n in nodes if n.get("Relation Name") == "child_chunks"]
+        indexes = sorted({n["Index Name"] for n in child_reads if n.get("Index Name")})
+        return {
+            "child_chunks_node_types": sorted({n.get("Node Type", "") for n in child_reads}),
+            "child_chunks_indexes": indexes,
+            "uses_hnsw_index": any(name in hnsw_indexes for name in indexes),
+            "ef_search": ef_search,
+            "iterative_scan": self.hnsw_iterative_scan if iterative else None,
+            "knn_lim": knn_lim,
+        }
+
+    def _hnsw_scan(self, conn, query, claim_id, pool, knn_lim, ef_search, iterative, as_of):
+        """One HNSW-ordered read. Returns None when fewer than `knn_lim` child
+        rows came back."""
+        self._hnsw_session(conn, ef_search, iterative)
         rows = conn.execute(
-            """
-            WITH nearest AS MATERIALIZED (
-                SELECT c.parent_id, 1.0 - (c.embedding <=> %(q)s) AS sim
-                FROM child_chunks c
-                JOIN parent_chunks p ON c.parent_id = p.id
-                JOIN documents d ON p.document_id = d.id
-                WHERE c.tenant_id = %(t)s
-                  AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
-                  AND (d.effective_from IS NULL OR d.effective_from <= %(asof)s::date)
-                  AND (d.effective_to IS NULL OR d.effective_to > %(asof)s::date)
-                ORDER BY c.embedding <=> %(q)s
-                LIMIT %(knn_lim)s
-            )
-            SELECT parent_id, max(sim) AS sim, (SELECT count(*) FROM nearest) AS scanned
-            FROM nearest
-            GROUP BY parent_id
-            ORDER BY sim DESC
-            LIMIT %(lim)s
-            """,
+            _HNSW_SCAN_SQL,
             {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool, "asof": as_of},
         ).fetchall()
         scanned = rows[0][2] if rows else 0

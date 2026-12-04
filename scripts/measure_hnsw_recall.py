@@ -35,6 +35,13 @@ index scan, as it drops other tenants' rows, so a corpus that keeps its old vers
 gives each index scan fewer usable rows. Run it to see whether the index still fills
 the candidate pool on your pgvector version.
 
+Every run asks the planner (EXPLAIN) whether the HNSW read went through the HNSW index,
+before and after each tenant's queries, and reports it as `hnsw_plan_uses_index`. With a
+small tenant the planner may prefer the tenant's B-tree and a sort: that answer is exact,
+and its recall of 1.0 says nothing about the index. A run with `--min-recall` or
+`--min-related-recall` fails when the index was not used. The tables are analysed after a
+seed or a retirement, so the plan does not change part-way through a measurement.
+
 Run:
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --count 100000 --tenants 8 --out result.json
@@ -147,6 +154,18 @@ def retire(dsn: str, tenants: list[str], share: float) -> int:
     return retired
 
 
+def settle_statistics(dsn: str) -> None:
+    """ANALYZE the three tables, so the planner's statistics are the same from the first measured
+    query to the last. Without it autovacuum analyses the tables some time after a seed or a
+    retirement, and the plan can change in the middle of a measurement."""
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("ANALYZE documents")
+        conn.execute("ANALYZE parent_chunks")
+        conn.execute("ANALYZE child_chunks")
+
+
 def pgvector_version(dsn: str) -> str | None:
     import psycopg
 
@@ -171,6 +190,7 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
     recall_related: list[float] = []
     padded = 0
     fallbacks = 0
+    plans: list[dict] = []  # the plan of the HNSW read, before and after each tenant's queries
     for tenant in tenants:
         stores = {
             "exact": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="exact"),
@@ -186,6 +206,7 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
                 store.search_similarity(embedder.embed_query("warm up"), "warm up", top_k=pool, use_fts=False,
                                         candidate_pool=pool)
             warm_up_fallbacks = getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0)
+            plans.append(stores["hnsw"].explain_hnsw_scan(embedder.embed_query("plan check"), pool=pool))
             for number in range(queries):
                 text = f"load query {number} for {tenant}"
                 vector = embedder.embed_query(text)
@@ -208,11 +229,24 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
                 if related:
                     recall_related.append(len(set(ids["hnsw"]) & set(related)) / len(related))
             fallbacks += getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0) - warm_up_fallbacks
+            plans.append(stores["hnsw"].explain_hnsw_scan(embedder.embed_query("plan check"), pool=pool))
         finally:
             for store in stores.values():
                 store.close()
     return {
         "queries": len(recall_pool),
+        # A recall figure describes the index only if the planner read through it. Asked directly
+        # (EXPLAIN), before and after each tenant's queries: with a wide scan and a small tenant the
+        # planner may prefer the tenant's B-tree and a sort, which is exact and is not this index.
+        "hnsw_plan_uses_index": bool(plans) and all(plan["uses_hnsw_index"] for plan in plans),
+        "hnsw_plan": {
+            "checks": len(plans),
+            "used_hnsw_index": sum(1 for plan in plans if plan["uses_hnsw_index"]),
+            "child_chunks_indexes": sorted({name for plan in plans for name in plan["child_chunks_indexes"]}),
+            "child_chunks_node_types": sorted({name for plan in plans for name in plan["child_chunks_node_types"]}),
+            "ef_search": sorted({plan["ef_search"] for plan in plans}),
+            "knn_lim": sorted({plan["knn_lim"] for plan in plans}),
+        },
         "hnsw_exact_fallbacks": fallbacks,
         "pool": pool,
         "hnsw_candidates": hnsw_candidates,
@@ -286,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.retire_share is not None:
         result["retire_share"] = args.retire_share
         result["retired_documents"] = retire(args.postgres_dsn, tenants, args.retire_share)
+    if args.seed or args.retire_share is not None:
+        settle_statistics(args.postgres_dsn)
         # Fewer documents in force per topic means more queries whose exact results are padded
         # with unrelated documents: read `recall_related`, not `recall_at_pool`, for this run.
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
@@ -294,14 +330,15 @@ def main(argv: list[str] | None = None) -> int:
     result["ef_search_override"] = args.ef_search
     result["pgvector"] = pgvector_version(args.postgres_dsn)
     result["hnsw_fallback_share"] = round(result["hnsw_exact_fallbacks"] / max(1, result["queries"]), 4)
-    # An approximate index does not return the unrelated padding. If it matched the exact scan
-    # on every padded query, the planner most likely answered without the index.
-    result["suspect_exact_plan"] = bool(result["queries_padded"] >= 5 and result["recall_at_pool"] == 1.0
-                                        and result["hnsw_exact_fallbacks"] == 0)
     text = json.dumps(result, indent=2)
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
+    enforced = args.min_recall is not None or args.min_related_recall is not None
+    if enforced and not result["hnsw_plan_uses_index"]:
+        print("FAIL: the planner did not read through the HNSW index on every check "
+              f"({result['hnsw_plan']}), so the recall figures do not describe the index", file=sys.stderr)
+        return 1
     if args.min_recall is not None and (result["recall_at_pool"] or 0.0) < args.min_recall:
         print(f"FAIL: recall at pool {result['recall_at_pool']} is below {args.min_recall}", file=sys.stderr)
         return 1

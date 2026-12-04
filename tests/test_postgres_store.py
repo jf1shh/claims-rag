@@ -912,6 +912,27 @@ def test_given_two_tenants_then_hnsw_mode_returns_what_exact_mode_returns():
 
 
 @needs_postgres
+def test_given_hnsw_mode_then_the_plan_of_its_read_can_be_asked_for():
+    """`scripts/measure_hnsw_recall.py` asks whether the planner read through the HNSW index:
+    a recall figure from a sequential scan and a sort describes nothing about the index.
+    Which plan a small test table gets is the planner's business; the report must be
+    consistent with it and must not run the query."""
+    from backend.postgres_store import PostgresVectorStore
+
+    pg_store = PostgresVectorStore(dsn=POSTGRES_DSN, tenant_id=f"hnsw-plan-{uuid.uuid4().hex[:8]}",
+                                   vector_search_mode="hnsw", hnsw_candidates=20)
+    try:
+        report = pg_store.explain_hnsw_scan(_FakeEmbedder().embed_query("labor rate"), pool=5)
+    finally:
+        pg_store.close()
+    assert report["knn_lim"] == 20 and report["ef_search"] == 80
+    assert report["child_chunks_node_types"], "the plan reads child_chunks"
+    assert report["uses_hnsw_index"] == ("ix_child_chunks_embedding_hnsw" in report["child_chunks_indexes"])
+    assert report["iterative_scan"] in (None, "relaxed_order")
+    assert pg_store.hnsw_exact_fallbacks == 0  # nothing was executed
+
+
+@needs_postgres
 def test_claim_document_summary_counts_this_tenants_claims_and_leaves_out_global_documents(store, provisioned_db):
     """The retention run's input: one row per claim, with the newest upload date."""
     from backend.postgres_store import PostgresVectorStore

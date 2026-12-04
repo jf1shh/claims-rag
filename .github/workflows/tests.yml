@@ -169,15 +169,26 @@ jobs:
       # not in force after the index scan, like other tenants' rows, so old
       # versions kept in the corpus thin out what each scan returns.
       # Read `recall_related`: with fewer documents in force per topic, the exact
-      # scan pads many queries' results with unrelated documents, which no
-      # approximate index is expected to return (`queries_padded`).
-      # First the scan as it was before 2026-12-04 (sized to the LIMIT, strict
-      # order), for comparison only; then the store's own settings, enforced.
-      - name: HNSW with retired documents, former scan settings (comparison, not enforced)
-        run: >
-          .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN"
-          --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4
-          --retire-share 0.3 --iterative-scan strict_order --ef-search 100
+      # scan pads many queries' results with unrelated documents, which an
+      # approximate index does not find reliably (`queries_padded`).
+      # Every run also asks the planner (EXPLAIN) whether it read through the
+      # HNSW index (`hnsw_plan_uses_index`), after an ANALYZE: a recall figure
+      # from a B-tree scan and a sort says nothing about the index, and an
+      # enforced run fails when that is what happened.
+      # First three other scan settings on the same index and the same retired
+      # documents, for comparison only; then the store's own settings, enforced.
+      - name: HNSW with retired documents, other scan settings (comparison, not enforced)
+        run: |
+          measure() {
+            echo "::group::$*"
+            .venv/bin/python scripts/measure_hnsw_recall.py --postgres-dsn "$POSTGRES_DSN" \
+              --count 20000 --tenants 8 --clusters 100 --queries 25 --measure-tenants 4 \
+              --retire-share 0.3 "$@"
+            echo "::endgroup::"
+          }
+          measure --iterative-scan strict_order --ef-search 100
+          measure --iterative-scan relaxed_order --ef-search 100
+          measure --iterative-scan strict_order
 
       - name: HNSW recall with retired documents in the table
         run: >
