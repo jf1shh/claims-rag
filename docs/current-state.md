@@ -2,6 +2,16 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Kubernetes manifests, proven on kind
+
+Enterprise-readiness item 3 (deployment proof), last part.
+
+- **`deploy/k8s/base`**: Deployment (2 replicas, non-root, read-only root filesystem, no capabilities), migration Job, Service, PodDisruptionBudget, HorizontalPodAutoscaler, NetworkPolicy, ConfigMap and ServiceAccount. Application only; managed services stay outside.
+- **`deploy/k8s/overlays/kind`**: the base plus the same emulators as `deploy/stack`. The `image` workflow creates a kind cluster, applies it, runs `deploy/stack/e2e.py` as a Job against the Service, checks uid and read-only filesystem, verifies the audit chain and performs a rolling restart.
+- **Guide**: `docs/operations/kubernetes.md`. **Tests without a cluster**: `tests/test_deploy_k8s.py`.
+- **Not proven**: a managed or multi-node cluster, ingress and TLS, autoscaling, IAM roles for the ServiceAccount, real AWS.
+- Item 3 is complete with this. Next: the claims-source adapter (`CLAIMS_DATA` is hardcoded), then the compliance pack and eval rigor.
+
 ## 2026-12-04: simulated production stack
 
 Enterprise-readiness item 3 (deployment proof), second part. There is no AWS account or identity provider to test against (owner decision), so the production profile is proven against emulators.
@@ -12,7 +22,6 @@ Enterprise-readiness item 3 (deployment proof), second part. There is no AWS acc
 - **`scripts/verify_audit_chain.py`** is now in the image.
 - **Not proven**: real AWS behaviour (IAM, KMS key policies, networking, TLS) and answer quality. Emulators are more permissive than AWS.
 - **Noticed, not done**: the image installs the test, eval and lint tools because `requirements.txt` is one file. Splitting runtime from development requirements would shrink the image and its scan surface.
-- Next: Kubernetes manifests (the last part of item 3), then the claims-source adapter.
 
 ## 2026-12-04: 100k-document HNSW load test run; HNSW mode fixed
 

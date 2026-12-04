@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claimsrag
+  labels:
+    app.kubernetes.io/name: claimsrag
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: claimsrag
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: claimsrag
+    spec:
+      serviceAccountName: claimsrag
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT variables from neighbouring Services: the application
+      # is configured by its own variables only.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: claimsrag
+      containers:
+        - name: app
+          image: claimsrag
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: claimsrag-config
+            - secretRef:
+                name: claimsrag-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Liveness never depends on Postgres or any other service: restarting
+          # the pod does not fix an outage elsewhere. Readiness does.
+          startupProbe:
+            httpGet: {path: /health/live, port: http}
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: {path: /health/live, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /health/ready, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # Keep serving while the endpoint is removed from the Service.
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          resources:
+            # The embedding model and the reranker run on CPU in this process.
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /app/data
+      volumes:
+        # Uploads are parsed from temporary files; nothing here outlives the pod.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: data
+          emptyDir:
+            sizeLimit: 256Mi

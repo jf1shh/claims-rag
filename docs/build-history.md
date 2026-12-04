@@ -1517,3 +1517,16 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **Compose `env_file` is read on the host when the file is parsed**, so an init container cannot hand generated ids to the app that way. The stack uses names that are known in advance: the KMS alias instead of the key id, and moto's fixed account id in the queue URLs.
 - **`CREATE EXTENSION vector` needs a superuser but the app role must not be one.** The superuser creates the extension when the database is created; the migration's `CREATE EXTENSION IF NOT EXISTS` then succeeds for the unprivileged owner.
 - **The workflow does not use `docker compose up --wait`.** Whether `--wait` tolerates a one-shot service that exits 0 (`init`) depends on the Compose version, which was not checked; `up -d` followed by `run e2e`, which waits on the replicas' health checks through `depends_on`, does not depend on it.
+
+## 2026-12-04 — Kubernetes manifests, applied to a kind cluster in CI
+
+- **`deploy/k8s/base/`** (new): `deployment.yaml`, `migrate-job.yaml`, `service.yaml`, `pdb.yaml`, `hpa.yaml`, `networkpolicy.yaml`, `configmap.yaml`, `serviceaccount.yaml`, `kustomization.yaml`.
+- **`deploy/k8s/overlays/kind/`** (new): `emulators.yaml` (postgres, moto, keycloak, llm), `aws-init-job.yaml`, `config-patch.yaml`, `secret.yaml` (test values), `namespace.yaml`, `e2e-job.yaml` (applied separately).
+- **`.github/workflows/image.yml`**: checks `kind` and `kubectl` before the build; after the Compose stack, creates a kind cluster, loads the images, applies the overlay, runs the end-to-end Job, checks uid 1000 and the read-only filesystem, verifies the audit chain, restarts the rollout.
+- **`docs/operations/kubernetes.md`** (new). **Tests**: `tests/test_deploy_k8s.py` (12).
+
+### Debugging History
+
+- **Service links would have broken moto.** Kubernetes injects `<SERVICE>_PORT=tcp://<ip>:<port>` for every Service in the namespace, and the moto server reads `MOTO_PORT` as its listen port. Caught while writing the overlay, before any run: every pod sets `enableServiceLinks: false`, the application's included.
+- **Kustomize will not read files above its own directory**, so the overlay cannot generate a ConfigMap from `deploy/stack/*.py`. The workflow creates `stack-files` with `kubectl create configmap --from-file` before `apply -k`, which keeps one copy of the stub, the test and the realm.
+- **The manifests were built locally with `kubectl kustomize` only** (kubectl from `dl.k8s.io`, checksum verified). No cluster can run in the sandbox, so everything past YAML structure is proven by the `image` workflow.

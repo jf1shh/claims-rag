@@ -1,0 +1,48 @@
+# Non-secret configuration. Every value marked CHANGE-ME must be patched by the
+# overlay; the application refuses to start on an incomplete production
+# configuration rather than fall back to a development default.
+#
+# Secrets do not belong here. The Deployment also reads `claimsrag-secrets`:
+#   POSTGRES_DSN    postgresql://<role>:<password>@<host>:5432/<db>  (required;
+#                   a role that is neither superuser nor BYPASSRLS)
+#   METRICS_TOKEN   bearer token for /metrics, 16+ characters (required)
+#   LLM_API_KEY     if the model endpoint needs one
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY   only without IRSA / Pod Identity
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: claimsrag-config
+data:
+  APP_ENV: production
+  SIMULATION_MODE: "false"
+  LOG_FORMAT: json
+  TENANT_ID: CHANGE-ME
+  CORS_ORIGINS: https://CHANGE-ME.example.com
+  # State shared by every replica
+  VECTOR_STORE: postgres
+  STATE_STORE: postgres
+  OBJECT_STORAGE_PROVIDER: s3
+  OBJECT_STORAGE_BUCKET: CHANGE-ME
+  S3_REGION: us-east-1
+  S3_SSE_KMS_KEY_ID: alias/CHANGE-ME
+  INGESTION_MODE: async
+  QUEUE_PROVIDER: sqs
+  SQS_REGION: us-east-1
+  SQS_QUEUE_URL: https://sqs.us-east-1.amazonaws.com/CHANGE-ME/claimsrag-ingestion
+  SQS_DLQ_URL: https://sqs.us-east-1.amazonaws.com/CHANGE-ME/claimsrag-ingestion-dlq
+  # Identity provider (signing keys are found through OIDC discovery)
+  AUTH_PROVIDERS: oidc
+  OIDC_ISSUER: https://CHANGE-ME.example.com/realms/claims
+  OIDC_CLIENT_ID: claimsrag-api
+  # Model server (OpenAI-compatible)
+  LLM_PROVIDER: openai-compatible
+  LLM_BASE_URL: https://CHANGE-ME.example.com
+  LLM_MODEL: CHANGE-ME
+  # Observability
+  METRICS_ENABLED: "true"
+  # The root filesystem is read-only; these paths sit on the pod's scratch
+  # volume. Nothing durable is written there in this profile.
+  RAG_DB_PATH: /app/data/rag_store.db
+  JOBS_DB_PATH: /app/data/jobs.db
+  AUDIT_LOG_PATH: /app/data/audit.log.jsonl
+  STORED_DOCUMENTS_DIR: /app/data/stored_documents
