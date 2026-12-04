@@ -18,7 +18,7 @@ What has to be backed up in a production deployment (`VECTOR_STORE=postgres`, `S
 | Configuration and secrets | Your secret store and deployment manifests | Nothing, if they are in version control and a secret manager | Those systems |
 | Claim records and assignments | The claims system (`CLAIMS_SOURCE=http` or `file`) | Nothing: ClaimsRAG holds only a short cache | The claims system |
 
-The models (embedding, reranker) are not state, but **the embeddings in the index only mean something with the embedding model that wrote them**. Restore the database together with the same `EMBEDDING_MODEL`; a different model needs every document re-indexed.
+The models (embedding, reranker) are not state, but **the embeddings in the index only mean something with the embedding model that wrote them**. Restore the database together with the same `EMBEDDING_MODEL` and revision. Each document records the model that embedded it, and outside development the application refuses to start when a restored corpus was embedded by another model than the configured one ([model-register.md](../governance/model-register.md), "Changing the embedding model").
 
 ## Database
 

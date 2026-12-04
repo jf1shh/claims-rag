@@ -177,6 +177,27 @@ def _revision_note(revision):
     return f" at revision {revision[:12]}" if revision else ""
 
 
+_MODEL_ID_MAX = 200
+
+
+def embedding_model_id(model_name, revision=None):
+    """The name a store records next to the vectors a model produced: `name@revision`, or the
+    name alone when no revision is pinned. Two ids that differ mean vectors that must not be
+    compared: a query embedded by one model has no meaningful distance to a document embedded
+    by another, even when the dimensions agree."""
+    name = str(model_name or "").strip()
+    if not name:
+        return None
+    return (f"{name}@{revision}" if revision else name)[:_MODEL_ID_MAX]
+
+
+def engine_model_id(embedding_engine):
+    """The model id an embedding engine declares, or None when it declares none (a test double,
+    an engine written before 2026-12-04). None is recorded as "not recorded", never guessed."""
+    declared = getattr(embedding_engine, "model_id", None)
+    return str(declared)[:_MODEL_ID_MAX] if isinstance(declared, str) and declared.strip() else None
+
+
 class EmbeddingEngine:
     def __init__(self, model_name="all-MiniLM-L6-v2", revision=None):
         from sentence_transformers import SentenceTransformer
@@ -185,6 +206,11 @@ class EmbeddingEngine:
         self.model = SentenceTransformer(model_name, **_revision_kwargs(revision))
         self.model_name, self.revision = model_name, revision
         print("Model loaded successfully.")
+
+    @property
+    def model_id(self):
+        """What a store records with this engine's vectors (see `embedding_model_id`)."""
+        return embedding_model_id(self.model_name, self.revision)
 
     def embed_chunks(self, chunks):
         """Generates embeddings for list of text chunks."""
@@ -520,6 +546,31 @@ class VectorStore(ABC):
         exist. Search leaves out a document that is not in force on the search's `as_of` date."""
         raise NotImplementedError
 
+    def embedding_model_counts(self):
+        """How many documents each embedding model produced the vectors of, as
+        `{model_id: documents}`. The key None counts documents indexed before the model was
+        recorded (2026-12-04) or by an engine that declares no id."""
+        raise NotImplementedError
+
+    def documents_embedded_by_other_than(self, model_id, *, include_unrecorded=False):
+        """Ids of this store's documents whose recorded embedding model is not `model_id`,
+        oldest first. Unrecorded documents are included only when asked for."""
+        raise NotImplementedError
+
+    def reembed_document(self, document_id, embedding_engine) -> bool:
+        """Replaces the vectors of one document's chunks with `embedding_engine`'s and records
+        its model id, in one transaction. The text, the chunks, the stored file, the dates and
+        the document's id are untouched, so nothing a legal hold protects is changed. Returns
+        False when the document no longer exists or changed while it was being embedded (run
+        again). Raises ValueError when the new vectors have a different dimension."""
+        raise NotImplementedError
+
+    def stamp_embedding_model(self, model_id, *, recorded_as=None) -> int:
+        """Records `model_id` on every document recorded as `recorded_as` (None: the documents
+        with no model recorded), without touching a vector. It is the operator's statement that
+        those documents were embedded by the same weights `model_id` names. Returns how many."""
+        raise NotImplementedError
+
     @abstractmethod
     def get_claim_chunks(self, claim_id):
         """Every parent chunk of a claim's own documents, unranked (score=1.0 sentinel)."""
@@ -745,7 +796,7 @@ class SQLiteVectorStore(VectorStore):
         """)
 
         columns = {row[1] for row in cursor.execute("PRAGMA table_info(documents)")}
-        for column in ("storage_key", "document_version", *CURRENCY_FIELDS):
+        for column in ("storage_key", "document_version", *CURRENCY_FIELDS, "embedding_model"):
             if column not in columns:
                 cursor.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
 
@@ -796,7 +847,8 @@ class SQLiteVectorStore(VectorStore):
                         document_version TEXT,
                         effective_from TEXT,
                         effective_to TEXT,
-                        superseded_by TEXT
+                        superseded_by TEXT,
+                        embedding_model TEXT
                     )
                 """)
                 cursor.execute("""
@@ -973,8 +1025,9 @@ class SQLiteVectorStore(VectorStore):
             uploaded_at = time.strftime("%Y-%m-%d %H:%M:%S")
             cursor.execute(
                 "INSERT INTO documents (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version, "
-                "effective_from, effective_to, superseded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version, *currency)
+                "effective_from, effective_to, superseded_by, embedding_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (filename, file_type, file_size, uploaded_at, claim_id, storage_key, document_version, *currency,
+                 engine_model_id(embedding_engine))
             )
             doc_id = cursor.lastrowid
 
@@ -1119,6 +1172,86 @@ class SQLiteVectorStore(VectorStore):
         finally:
             conn.close()
         return [{"claim_id": r[0], "documents": r[1], "newest_uploaded_at": r[2]} for r in rows]
+
+    def embedding_model_counts(self):
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT embedding_model, COUNT(*) FROM documents GROUP BY embedding_model").fetchall()
+        finally:
+            conn.close()
+        return {row[0]: row[1] for row in rows}
+
+    def documents_embedded_by_other_than(self, model_id, *, include_unrecorded=False):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id FROM documents WHERE (embedding_model IS NOT NULL AND embedding_model <> ?) "
+                "OR (? AND embedding_model IS NULL) ORDER BY id", (model_id, 1 if include_unrecorded else 0)).fetchall()
+        finally:
+            conn.close()
+        return [row[0] for row in rows]
+
+    def reembed_document(self, document_id, embedding_engine) -> bool:
+        conn = self._connect()
+        try:
+            chunks = conn.execute(
+                "SELECT c.id, c.content, length(c.embedding) FROM child_chunks c "
+                "JOIN parent_chunks p ON c.parent_id = p.id WHERE p.document_id = ? ORDER BY c.id", (document_id,)).fetchall()
+            exists = conn.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone()
+        finally:
+            conn.close()
+        if not exists:
+            return False
+        # Embedding runs with no transaction open, as in add_document.
+        vectors = [np.asarray(vector, dtype=np.float32)
+                   for vector in (embedding_engine.embed_chunks([row[1] for row in chunks]) if chunks else [])]
+        if len(vectors) != len(chunks):
+            raise ValueError("the embedding engine returned a different number of vectors than chunks")
+        for (_chunk_id, _content, stored_bytes), vector in zip(chunks, vectors, strict=True):
+            if stored_bytes and vector.nbytes != stored_bytes:
+                raise ValueError(f"embedding dimension {vector.shape[0]} does not match the stored "
+                                 f"{stored_bytes // 4}: a model of another dimension needs every document re-indexed")
+        conn = self._connect()
+        try:
+            cursor = conn.cursor()
+            # The document may have been replaced or deleted while its text was being embedded:
+            # every row must still be there, or nothing is written. This UPDATE on `documents`
+            # is also what moves `vector_generation` (its trigger), so every other process
+            # holding a cached matrix rebuilds it; keep it even if the model id is unchanged.
+            unchanged = cursor.execute(
+                "UPDATE documents SET embedding_model = ? WHERE id = ?",
+                (engine_model_id(embedding_engine), document_id)).rowcount == 1
+            for (chunk_id, content, _stored_bytes), vector in zip(chunks, vectors, strict=True):
+                if not unchanged:
+                    break
+                unchanged = cursor.execute(
+                    "UPDATE child_chunks SET embedding = ? WHERE id = ? AND content = ?",
+                    (vector.tobytes(), chunk_id, content)).rowcount == 1
+            if unchanged:
+                unchanged = cursor.execute(
+                    "SELECT COUNT(*) FROM child_chunks c JOIN parent_chunks p ON c.parent_id = p.id "
+                    "WHERE p.document_id = ?", (document_id,)).fetchone()[0] == len(chunks)
+            if not unchanged:
+                conn.rollback()
+                return False
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        self._invalidate_vector_cache()
+        return True
+
+    def stamp_embedding_model(self, model_id, *, recorded_as=None) -> int:
+        conn = self._connect()
+        try:
+            count = conn.execute("UPDATE documents SET embedding_model = ? WHERE embedding_model IS ?",
+                                 (model_id, recorded_as)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        return count
 
     def get_claim_documents(self, claim_id):
         """Returns list of all documents attached to a specific claim."""

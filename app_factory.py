@@ -386,6 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from fastapi.middleware.cors import CORSMiddleware
     from backend.agentic_router import AgenticRAGRouter
     from backend.blob_store import LocalDocumentBlobStore
+    from backend.embedding_model_check import check_at_startup as check_embedding_model_at_startup
     from backend.ingestion import IngestionService
     from backend.ingestion_worker import build_ingestion_worker
     from backend.api import register_routes
@@ -433,6 +434,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dependencies.job_store.sweep_terminal(resolved.tenant_id, cutoff)
         except Exception as exc:
             logging.getLogger(__name__).warning("startup job retention sweep failed: %s", type(exc).__name__)
+        # Before the worker starts: a replica configured with another embedding model than the
+        # one the corpus was embedded by must not ingest or answer (backend/embedding_model_check.py).
+        check_embedding_model_at_startup(resolved, dependencies.vector_store)
         if runtime._ingestion_worker is not None:
             runtime._ingestion_worker.start()
         try:

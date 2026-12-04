@@ -60,7 +60,7 @@ Add `"claim_id": "..."` for a document in a claim folder. The response is the do
 
 ## What this does not do
 
-- **Every question is answered from what is in force today.** A claim with a loss date last year is still answered from this year's rules. Both stores already accept an `as_of` date on a search, so matching rules to a loss date can be built on this; it is not wired to claims, because which documents should follow the loss date (coverage forms) and which should not (handling procedures) is the insurer's decision.
+- **Every question is answered from what is in force today.** A claim with a loss date last year is still answered from this year's rules. Both stores already accept an `as_of` date on a search, so matching rules to a loss date can be built on this; it is not wired to claims, because which documents should follow the loss date (coverage forms) and which should not (handling procedures) is the insurer's decision. **Owner decision, 2026-12-04: answers always cite the version in force today**, on older claims too. Matching a rule to the loss date is not planned; a deployment that needs it has the `as_of` date to build on.
 - **Nobody reads the dates off the document.** A person sets them. Nothing detects that a newly uploaded file supersedes an older one, and nothing warns about two current documents that disagree beyond the existing conflict check.
 - **An upload cannot carry its dates.** A document uploaded ahead of its effective date is retrievable from the moment it is indexed until the call that schedules it. Upload it, then set the date straight away.
 - **`superseded_by` is not followed.** Search does not substitute the replacement; it only leaves the retired document out.

@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Each document records the model that embedded it
+
+Last of the small enterprise-readiness items (migration-plan risk 2). Nothing recorded which model had embedded a document. Changing `EMBEDDING_MODEL` or its pinned revision left the old vectors in place, searched with the new model's questions, and nothing failed: the dimensions agree and the search returns rows with scores.
+
+- **The record**: `documents.embedding_model` holds `name@revision` (the name alone when no revision is pinned). Postgres: migration `0007` (`alembic upgrade head` before starting this version). SQLite: the column is added on open. Documents indexed before today have no record and are reported as `unrecorded`; nothing guesses.
+- **The application refuses to start** outside development and test while documents recorded with another model than the configured one remain (`backend/embedding_model_check.py`). In development and test it warns. A database that cannot be read does not block the start. `GET /api/status` reports the configured model and the three counts under `embedding`.
+- **`scripts/reembed_documents.py`** brings the corpus to the configured model in place: a dry run unless `--apply`, one document per transaction, safe to interrupt and run again, refuses a model of another vector dimension before writing, and records one audit event per run. `--stamp-unrecorded` and `--stamp-from ID` change the record without re-embedding, for vectors that are already the configured model's. Text, chunks, stored files, dates in force and ids are untouched, so legal holds are not involved.
+- **`ingest_all.py`** now loads the model named by `EMBEDDING_MODEL` and `EMBEDDING_MODEL_REVISION`, so the demo seed inside the image records the same id the application checks.
+- **Procedure**: `docs/governance/model-register.md`, "Changing the embedding model" (stop the application, deploy the configuration, report, apply, start; reindex the HNSW index afterwards).
+- **Checked**: `tests/test_embedding_model.py` (92 with Postgres; every store case runs against SQLite and both Postgres vector modes, and compares the stored vectors themselves with what the model makes of the chunk text). Full suite 2097 passed with Postgres, 1918 passed and 180 skipped without.
+- **Not proven here**: a re-embed with a real model (the tests use a stand-in, since this sandbox cannot download one), how long one takes on a real corpus, and HNSW recall after one. A replica that is already running is not stopped by a re-embed: the check runs at startup, which is why the procedure stops the application first.
+
+**Also decided on 2026-12-04 (owner):** answers always cite the version of a rule in force today, on older claims too. That is what document currency already does, so nothing changes; `docs/governance/document-currency.md` records it.
+
 ## 2026-12-04: The ingestion worker is traced and its steps are timed
 
 Small enterprise-readiness item. A trace of an upload ended at "202 Accepted": the worker runs outside a request, so nothing bound the metrics or the tracer for it, and the fetch, parse and index steps were neither timed nor traced.
