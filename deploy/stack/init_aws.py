@@ -1,5 +1,5 @@
 """Creates the AWS resources the simulated production stack needs, against an
-emulator endpoint (moto server): the document bucket, a KMS key for SSE-KMS,
+emulator endpoint (moto server): the versioned document bucket, a KMS key for SSE-KMS,
 and the ingestion queue with its dead-letter queue.
 
 Prints the values the app needs as KEY=value lines (an env file).
@@ -20,6 +20,17 @@ QUEUE = "claimsrag-ingestion"
 DLQ = "claimsrag-ingestion-dlq"
 
 
+def ensure_bucket(s3) -> None:
+    if BUCKET not in [bucket["Name"] for bucket in s3.list_buckets()["Buckets"]]:
+        s3.create_bucket(Bucket=BUCKET)
+    s3.put_public_access_block(Bucket=BUCKET, PublicAccessBlockConfiguration={
+        "BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
+    # Versioned, as docs/operations/backup-restore.md asks of a real bucket: a delete made outside
+    # the application leaves a delete marker that scripts/reconcile_storage.py can remove, while
+    # the application's own deletes remove every version (a purge stays final).
+    s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--endpoint", required=True)
@@ -28,11 +39,7 @@ def main() -> int:
     args = parser.parse_args()
     common = {"endpoint_url": args.endpoint, "region_name": args.region}
 
-    s3 = boto3.client("s3", **common)
-    if BUCKET not in [bucket["Name"] for bucket in s3.list_buckets()["Buckets"]]:
-        s3.create_bucket(Bucket=BUCKET)
-    s3.put_public_access_block(Bucket=BUCKET, PublicAccessBlockConfiguration={
-        "BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
+    ensure_bucket(boto3.client("s3", **common))
 
     kms = boto3.client("kms", **common)
     aliases = {alias["AliasName"]: alias.get("TargetKeyId") for alias in kms.list_aliases()["Aliases"]}

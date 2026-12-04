@@ -1,0 +1,144 @@
+# Unit tests for prometheus-alerts.yml: synthetic series in, expected alerts out.
+#
+#   promtool test rules deploy/monitoring/prometheus-alerts.test.yml
+#
+# CI runs this in the `alert-rules` job. Each expected alert repeats the rule's labels and
+# annotations in full, because promtool compares them exactly; tests/test_monitoring_rules.py
+# fails if a copy here drifts from the rule.
+
+rule_files:
+  - prometheus-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: one failed audit write pages at once, and a quiet counter does not
+    interval: 1m
+    input_series:
+      - series: 'claimsrag_audit_write_failures_total{instance="a:8000", job="claimsrag"}'
+        values: '0x10 1x30'
+      - series: 'claimsrag_audit_write_failures_total{instance="b:8000", job="claimsrag"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ClaimsRAGAuditWriteFailures
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ClaimsRAGAuditWriteFailures
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: Audit events could not be written.
+              description: At least one action failed in the last 15 minutes because its audit event could not be stored. Users see errors, and the audit store needs attention now.
+              runbook: docs/operations/incident-runbook.md#audit-events-cannot-be-written
+      - eval_time: 40m
+        alertname: ClaimsRAGAuditWriteFailures
+        exp_alerts: []
+
+  - name: a 5xx share above 5 percent pages after 10 minutes, 1 percent never does
+    interval: 1m
+    input_series:
+      - series: 'claimsrag_http_requests_total{method="POST", route="/api/chat", status="200", job="claimsrag"}'
+        values: '0+90x30'
+      - series: 'claimsrag_http_requests_total{method="POST", route="/api/chat", status="503", job="claimsrag"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ClaimsRAGHighErrorRate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ClaimsRAGHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: More than 5% of requests are failing with a 5xx status.
+              description: The share of 5xx responses across all replicas has been above 5% for 10 minutes.
+              runbook: docs/operations/incident-runbook.md#the-api-is-down-or-failing
+
+  - name: a healthy error share stays quiet
+    interval: 1m
+    input_series:
+      - series: 'claimsrag_http_requests_total{method="POST", route="/api/chat", status="200", job="claimsrag"}'
+        values: '0+99x30'
+      - series: 'claimsrag_http_requests_total{method="POST", route="/api/chat", status="500", job="claimsrag"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ClaimsRAGHighErrorRate
+        exp_alerts: []
+
+  - name: an unreachable claims system pages after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'claimsrag_request_rejections_total{reason="claims_source_unavailable", job="claimsrag"}'
+        values: '1+2x20'
+      - series: 'claimsrag_request_rejections_total{reason="rate_limit", job="claimsrag"}'
+        values: '1+5x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ClaimsRAGClaimsSystemUnavailable
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ClaimsRAGClaimsSystemUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: The claims system is not answering.
+              description: Claim-scoped requests have been answered 503 for 5 minutes because the claims system could not be reached and the cached record was too old.
+              runbook: docs/operations/incident-runbook.md#the-claims-system-is-unavailable
+      - eval_time: 12m
+        alertname: ClaimsRAGTurningRequestsAway
+        exp_alerts: []
+
+  - name: workers that keep failing to poll page, and a restart does not
+    interval: 1m
+    input_series:
+      - series: 'claimsrag_ingestion_worker_poll_failures{instance="a:8000", job="claimsrag"}'
+        values: '0+1x40'
+      - series: 'claimsrag_ingestion_worker_poll_failures{instance="b:8000", job="claimsrag"}'
+        values: '500x20 0x20'
+    alert_rule_test:
+      # Replica a fails one poll a minute. The 15-minute delta passes 5 at about 5m, and the
+      # rule waits 10 more minutes. Replica b restarts at 21m: its counter drops from 500 to 0,
+      # the summed delta goes negative and the alert clears.
+      - eval_time: 10m
+        alertname: ClaimsRAGIngestionPollFailing
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: ClaimsRAGIngestionPollFailing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: Ingestion workers cannot read the queue.
+              description: Worker polls keep failing, so uploaded documents stay queued. The queue or the database is unreachable from the replicas.
+              runbook: docs/operations/incident-runbook.md#ingestion-is-stuck-or-dead-lettering
+      - eval_time: 30m
+        alertname: ClaimsRAGIngestionPollFailing
+        exp_alerts: []
+
+  - name: a replica that cannot be scraped pages after 5 minutes with its address
+    interval: 1m
+    input_series:
+      - series: 'up{instance="a:8000", job="claimsrag"}'
+        values: '1x5 0x20'
+      - series: 'up{instance="b:8000", job="claimsrag"}'
+        values: '1x25'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ClaimsRAGTargetDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ClaimsRAGTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              instance: 'a:8000'
+              job: claimsrag
+            exp_annotations:
+              summary: A ClaimsRAG replica cannot be scraped.
+              description: Prometheus has not reached this replica's /metrics for 5 minutes. The replica is down, not ready, or the scrape token changed.
+              runbook: docs/operations/incident-runbook.md#the-api-is-down-or-failing

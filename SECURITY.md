@@ -83,6 +83,11 @@ The local inference profile keeps document processing on the host. Configured re
 reranking, S3 and OIDC profiles communicate with their configured services; document/query data
 can leave the host in those profiles. TLS, provider access controls, encryption at rest, backups,
 audit retention and incident response are deployment responsibilities, not claims of this demo.
+What the repository provides for them (2026-12-04): a restore drill and a storage reconciliation
+(`docs/operations/backup-restore.md`), alert rules (`deploy/monitoring/`) and a starting incident
+runbook (`docs/operations/incident-runbook.md`). A database dump holds every tenant's document
+text and the audit log, and only a `BYPASSRLS` backup role can take one: protect both like the
+database itself.
 
 Deleting a document removes its index and current source. Replacement and interrupted publication
 can leave unreferenced versions. Stop API/writers, then run

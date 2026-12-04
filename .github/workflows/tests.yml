@@ -80,6 +80,12 @@ jobs:
     env:
       POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/rag
       PG_CONTAINER: claimsrag-pg-${{ github.run_id }}-${{ github.run_attempt }}
+      # tests/test_restore_drill.py runs pg_dump and pg_restore. They must be the
+      # server's major version (a newer pg_restore writes settings a version 16
+      # server rejects, and the hosted runner ships a newer client), so the drill
+      # is pointed at the tools inside the Postgres container.
+      PG_DUMP_COMMAND: docker exec -i -e PGPASSWORD claimsrag-pg-${{ github.run_id }}-${{ github.run_attempt }} pg_dump
+      PG_RESTORE_COMMAND: docker exec -i -e PGPASSWORD claimsrag-pg-${{ github.run_id }}-${{ github.run_attempt }} pg_restore
     steps:
       # Started as a step, not a `services:` container: hosted runners share
       # Docker Hub's anonymous pull limit (it failed this job before any test

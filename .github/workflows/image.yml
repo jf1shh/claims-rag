@@ -27,6 +27,33 @@ env:
   IMAGE: claimsrag:ci
 
 jobs:
+  # deploy/monitoring: promtool checks the alert rules and runs their unit tests
+  # (synthetic series in, expected alerts out). tests/test_monitoring_rules.py
+  # covers the rest: every metric a rule names is one the application exports.
+  alert-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to Docker Hub (optional)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Check and unit-test the Prometheus alert rules
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/deploy/monitoring:/rules:ro" --workdir /rules \
+              --entrypoint promtool prom/prometheus:v3.16.0 "$@"
+          }
+          promtool check rules prometheus-alerts.yml
+          promtool test rules prometheus-alerts.test.yml
+
   build-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -103,6 +130,29 @@ jobs:
           $compose run --rm e2e || { $compose ps -a; $compose logs --no-color --tail 200 init app app2 keycloak moto; exit 1; }
           # Both replicas wrote to one audit log; its hash chain must be intact.
           $compose exec -T app python scripts/verify_audit_chain.py
+
+      # docs/operations/backup-restore.md, on the database the two replicas just
+      # wrote to: dump it, restore it into a second database, and have
+      # scripts/restore_drill.py compare the two (rows, row-level security, the
+      # append-only audit triggers, every audit hash chain, pgvector, indexes).
+      # The replicas are stopped first so nothing writes between the dump and
+      # the comparison. The dump and restore use the server's own client tools,
+      # because the application image carries none. Then the index is reconciled
+      # with the versioned bucket: no indexed document may be missing its source.
+      - name: Backup and restore drill on the emulated stack
+        env:
+          CLAIMSRAG_IMAGE: ${{ env.IMAGE }}
+        run: |
+          compose="docker compose -f deploy/stack/docker-compose.yml"
+          $compose stop app app2
+          $compose exec -T postgres sh -ec '
+            pg_dump -U postgres --format=custom --file /tmp/claimsrag.dump claimsrag
+            createdb -U postgres claimsrag_restored
+            pg_restore -U postgres --exit-on-error --dbname claimsrag_restored /tmp/claimsrag.dump'
+          admin=postgresql://postgres:stack-test-superuser-password@postgres:5432
+          $compose run --rm --no-deps -T app python scripts/restore_drill.py \
+            --source-dsn "$admin/claimsrag" --restored-dsn "$admin/claimsrag_restored"
+          $compose run --rm --no-deps -T app python scripts/reconcile_storage.py
 
       - name: Stop the stack
         if: always()
