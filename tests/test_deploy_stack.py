@@ -49,6 +49,8 @@ def test_given_the_stack_environment_then_it_is_a_valid_production_configuration
     assert settings.s3_sse_kms_key_id
     assert settings.auth_providers == ("oidc",)
     assert settings.simulation_mode is False
+    # Claim records and assignments come from the claims system, not the built-in demo claims.
+    assert (settings.resolved_claims_source, settings.claim_acl_source) == ("http", "claims-source")
 
 
 def test_given_the_stack_then_both_replicas_and_the_test_share_that_environment(compose, app_environment):
@@ -57,7 +59,8 @@ def test_given_the_stack_then_both_replicas_and_the_test_share_that_environment(
         assert services[name]["environment"] == compose["x-app-environment"], name
     e2e = services["e2e"]["environment"]
     for key in ("OBJECT_STORAGE_BUCKET", "S3_SSE_KMS_KEY_ID", "SQS_QUEUE_URL", "SQS_DLQ_URL", "S3_ENDPOINT_URL",
-                "TENANT_ID", "METRICS_TOKEN", "LLM_BASE_URL", "OIDC_CLIENT_ID"):
+                "TENANT_ID", "METRICS_TOKEN", "LLM_BASE_URL", "OIDC_CLIENT_ID", "CLAIMS_API_URL",
+                "CLAIMS_API_TOKEN"):
         assert str(e2e[key]) == app_environment[key], key
     assert e2e["OIDC_TOKEN_URL"].startswith(app_environment["OIDC_ISSUER"])
     assert services["e2e"]["profiles"] == ["test"]  # `up` must not start the test
@@ -148,6 +151,54 @@ def test_given_no_sources_then_the_model_stub_does_not_invent_an_answer():
     stub = _load("llm_stub")
     reply = stub.reply_for({"messages": [{"role": "user", "content": "<user_query>anything</user_query>"}]})
     assert "do not answer" in reply
+
+
+def test_given_the_claims_stub_then_its_records_pass_the_validation_production_applies(compose, app_environment):
+    from backend.claims_source import clean_tree, validate_claim
+
+    stub = _load("claims_stub")
+    service = compose["services"]["claims"]["environment"]
+    assert service["CLAIMS_STUB_TOKEN"] == app_environment["CLAIMS_API_TOKEN"]
+    assert service["CLAIMS_STUB_TENANT"] == app_environment["TENANT_ID"] == stub.TENANT
+    assert app_environment["CLAIMS_API_URL"] == "http://claims:8002"
+    assert "8002" in compose["services"]["claims"]["command"]
+    for claim_id, record in stub.CLAIMS.items():
+        cleaned = validate_claim(record, tenant_id=app_environment["TENANT_ID"])
+        assert cleaned["id"] == claim_id and cleaned["assignees"] == []
+        assert not claim_id.startswith("#")  # cannot be mistaken for a demo claim
+        assert clean_tree(stub.EVIDENCE[claim_id]) == stub.EVIDENCE[claim_id]
+
+
+def test_given_the_claims_stub_then_it_serves_the_contract_and_refuses_calls_without_the_token():
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import requests
+
+    from backend.claims_source import ClaimsSourceUnavailable, HttpClaimsSource
+
+    stub = _load("claims_stub")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), stub.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        source = HttpClaimsSource(base, tenant_id=stub.TENANT, token=stub.TOKEN, cache_seconds=0, stale_seconds=0)
+        assert sorted(c["id"] for c in source.list_claims()) == sorted(stub.CLAIMS)
+        assert source.get("STK-1001")["totalEst"] == "$1,010.00"
+        assert source.get("STK-NOPE") is None
+        assert source.assignees("STK-1001") == frozenset()
+        response = requests.post(f"{base}/stub/assign", json={"claim_id": "STK-1001", "assignees": ["u-1"]},
+                                 headers={"Authorization": f"Bearer {stub.TOKEN}"}, timeout=5)
+        assert response.status_code == 200 and source.assignees("STK-1001") == frozenset({"u-1"})
+        assert requests.get(f"{base}/stub/stats", timeout=5).json()["claim_requests"] >= 4
+        for wrong in (HttpClaimsSource(base, tenant_id=stub.TENANT, token="wrong"),
+                      HttpClaimsSource(base, tenant_id="other-tenant", token=stub.TOKEN)):
+            with pytest.raises(ClaimsSourceUnavailable):
+                wrong.list_claims()
+    finally:
+        stub.CLAIMS["STK-1001"]["assignees"] = []
+        server.shutdown()
+        server.server_close()
 
 
 def test_given_the_image_then_it_contains_what_the_stack_runs_inside_it():

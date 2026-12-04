@@ -161,3 +161,47 @@ spec:
   selector: {app.kubernetes.io/name: llm}
   ports:
     - port: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claims
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: claims}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: claims}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: claims
+          image: python:3.12-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/stack/claims_stub.py", "--host", "0.0.0.0", "--port", "8002"]
+          env:
+            - {name: CLAIMS_STUB_TOKEN, value: stack-test-claims-token}
+            - {name: CLAIMS_STUB_TENANT, value: acme-insurance}
+          ports:
+            - containerPort: 8002
+          readinessProbe:
+            httpGet: {path: /stub/stats, port: 8002}
+            periodSeconds: 3
+          volumeMounts:
+            - name: stack-files
+              mountPath: /stack
+              readOnly: true
+      volumes:
+        - name: stack-files
+          configMap:
+            name: stack-files
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: claims
+spec:
+  selector: {app.kubernetes.io/name: claims}
+  ports:
+    - port: 8002

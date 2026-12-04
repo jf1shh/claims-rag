@@ -26,7 +26,10 @@ model caches, or logs.
   deployment resource/concurrency limits. The per-principal limiter is synchronized locally,
   not distributed across server processes.
 - Filenames and storage paths are confined to their storage root. Configured model/reranker
-  endpoints are server-owned; request data cannot choose an outbound URL.
+  endpoints are server-owned; request data cannot choose an outbound URL. The same holds for
+  the claims system (`CLAIMS_API_URL`): a claim id from a request is sent only as one
+  URL-encoded path segment, redirects are not followed, and every record that comes back is
+  validated, bounded and sanitized before it reaches a prompt (`backend/claims_source.py`).
 - Source bytes are staged under unique immutable keys before committing their index reference.
   Returned evidence carries document versions and chunk identifiers. Citation downloads using
   `?version=` reject a replaced version with 409 rather than silently serving replacement bytes.

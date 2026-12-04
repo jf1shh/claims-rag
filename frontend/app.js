@@ -124,22 +124,33 @@ function setupLoginGate() {
     }
 }
 
-// Claims Database -- fetched from /api/claims (backend/agentic_router.py's
-// CLAIMS_DATA), the same source of truth the agentic router grounds
+// Claims Database -- fetched from /api/claims, which serves the configured
+// claims source (CLAIMS_SOURCE): the same records the agentic router grounds
 // claim-scoped answers in, so this can't drift out of sync with it.
 let CLAIMS_DATA = [];
 let activeCase = null;
+let claimsUnavailable = false;
 
 function slugifyStatus(status) {
     return (status || '').toLowerCase().replace(/\s+/g, '-');
 }
 
 async function fetchClaims() {
-    const response = await apiFetch('/api/claims');
-    if (!response.ok) throw new Error('Failed to fetch claims');
-    CLAIMS_DATA = await response.json();
+    // The queue can be empty (no claim assigned to this user, or no claims
+    // system configured) or briefly unavailable (503 from the claims system).
+    // Global questions and the document library must still load either way.
+    try {
+        const response = await apiFetch('/api/claims');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        CLAIMS_DATA = await response.json();
+        claimsUnavailable = false;
+    } catch (err) {
+        console.warn('Claims queue not loaded:', err);
+        CLAIMS_DATA = [];
+        claimsUnavailable = true;
+    }
     CLAIMS_DATA.forEach(c => { c.statusClass = slugifyStatus(c.status); });
-    activeCase = CLAIMS_DATA[0];
+    activeCase = CLAIMS_DATA[0] || null;
 }
 
 // DOM Elements
@@ -1161,8 +1172,17 @@ function setupClaimsCases() {
         claimsList.appendChild(li);
     });
 
-    // Load initial case
-    loadCaseFolder(activeCase);
+    // Load initial case, or say why there is none
+    if (activeCase) {
+        loadCaseFolder(activeCase);
+    } else {
+        const li = document.createElement('li');
+        li.className = 'claims-list-empty';
+        li.textContent = claimsUnavailable
+            ? 'The claims system is not reachable right now. Reload to try again.'
+            : 'No claims in your queue.';
+        claimsList.appendChild(li);
+    }
 
     // Setup Audit Button Click Listeners
     btnAuditCoverage.addEventListener('click', () => triggerAudit('coverage'));
@@ -1251,6 +1271,10 @@ function setupTelemetryTabs() {
 }
 
 async function triggerAudit(type) {
+    if (!activeCase) {
+        logSystemEvent('Select a claim before running a claim audit.', 'error');
+        return;
+    }
     let queryText = "";
     
     switch (type) {
@@ -1430,7 +1454,7 @@ function setupClaimUpload() {
     
     claimFileInput.addEventListener('change', async (e) => {
         const files = e.target.files;
-        if (!files || files.length === 0) return;
+        if (!files || files.length === 0 || !activeCase) return;
         
         for (let i = 0; i < files.length; i++) {
             await uploadClaimFile(files[i], activeCase.id);
@@ -1452,7 +1476,7 @@ function setupClaimUpload() {
         claimUploadZone.classList.remove('dragover');
         
         const files = e.dataTransfer.files;
-        if (!files || files.length === 0) return;
+        if (!files || files.length === 0 || !activeCase) return;
         
         for (let i = 0; i < files.length; i++) {
             await uploadClaimFile(files[i], activeCase.id);

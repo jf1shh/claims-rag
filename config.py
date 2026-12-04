@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
@@ -191,6 +191,19 @@ class Settings:
     oidc_cache_ttl_seconds: int = 300
     service_accounts_file: Path | None = None
     claim_acls_file: Path | None = None  # Phase 4.2 RBAC: claim_id -> [subjects]
+    # Where adjuster-to-claim assignments come from: "file" (CLAIM_ACLS_FILE) or "claims-source"
+    # (the `assignees` each claim record carries; the file, when also set, adds to them).
+    claim_acl_source: str = "file"
+    # Where structured claim records come from (backend/claims_source.py): demo | file | http |
+    # none. Unset means demo in development and test and none elsewhere; production refuses demo.
+    claims_source: str | None = None
+    claims_file: Path | None = None
+    claims_api_url: str | None = None
+    claims_api_token: str | None = field(default=None, repr=False)
+    claims_api_timeout_seconds: float = 5.0
+    claims_api_cache_seconds: float = 30.0
+    claims_api_stale_seconds: float = 300.0
+    claims_api_max_claims: int = 500
     context_max_claim_chunks: int = 8      # Phase 5.3 dossier cap
     context_max_global_matches: int = 4    # global/claim match cap (was hardcoded :4)
     context_max_prompt_chars: int = 60_000 # total user-prompt budget guardrail
@@ -354,6 +367,15 @@ class Settings:
             oidc_cache_ttl_seconds=_int(env.get("OIDC_CACHE_TTL_SECONDS"), 300, "OIDC_CACHE_TTL_SECONDS"),
             service_accounts_file=Path(env["SERVICE_ACCOUNTS_FILE"]).expanduser() if env.get("SERVICE_ACCOUNTS_FILE") else None,
             claim_acls_file=Path(env["CLAIM_ACLS_FILE"]).expanduser() if env.get("CLAIM_ACLS_FILE") else None,
+            claim_acl_source=env.get("CLAIM_ACL_SOURCE", "file").strip().lower(),
+            claims_source=(env.get("CLAIMS_SOURCE") or "").strip().lower() or None,
+            claims_file=Path(env["CLAIMS_FILE"]).expanduser() if env.get("CLAIMS_FILE") else None,
+            claims_api_url=(env.get("CLAIMS_API_URL") or "").strip().rstrip("/") or None,
+            claims_api_token=(env.get("CLAIMS_API_TOKEN") or "").strip() or None,
+            claims_api_timeout_seconds=_float(env.get("CLAIMS_API_TIMEOUT_SECONDS"), 5.0, "CLAIMS_API_TIMEOUT_SECONDS"),
+            claims_api_cache_seconds=_float(env.get("CLAIMS_API_CACHE_SECONDS"), 30.0, "CLAIMS_API_CACHE_SECONDS"),
+            claims_api_stale_seconds=_float(env.get("CLAIMS_API_STALE_SECONDS"), 300.0, "CLAIMS_API_STALE_SECONDS"),
+            claims_api_max_claims=_int(env.get("CLAIMS_API_MAX_CLAIMS"), 500, "CLAIMS_API_MAX_CLAIMS"),
             context_max_claim_chunks=_int(env.get("CONTEXT_MAX_CLAIM_CHUNKS"), 8, "CONTEXT_MAX_CLAIM_CHUNKS"),
             context_max_global_matches=_int(env.get("CONTEXT_MAX_GLOBAL_MATCHES"), 4, "CONTEXT_MAX_GLOBAL_MATCHES"),
             context_max_prompt_chars=_int(env.get("CONTEXT_MAX_PROMPT_CHARS"), 60_000, "CONTEXT_MAX_PROMPT_CHARS"),
@@ -372,6 +394,14 @@ class Settings:
                 if domain.strip()
             ),
         )
+
+    @property
+    def resolved_claims_source(self) -> str:
+        """`CLAIMS_SOURCE`, or its default: the synthetic demo claims in development and test,
+        no structured claim records anywhere else."""
+        if self.claims_source:
+            return self.claims_source
+        return "demo" if self.app_env in {"development", "test"} else "none"
 
     def validate_for_environment(self) -> None:
         if self.app_env not in {"development", "test", "staging", "production"}:
@@ -445,11 +475,36 @@ class Settings:
             parsed = urlparse(self.rerank_endpoint)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise ValueError("RERANK_ENDPOINT must be an http(s) URL")
+        if self.resolved_claims_source not in {"demo", "file", "http", "none"}:
+            raise ValueError("CLAIMS_SOURCE must be demo, file, http, or none")
+        if self.resolved_claims_source == "file" and not self.claims_file:
+            raise ValueError("CLAIMS_FILE is required when CLAIMS_SOURCE is file")
+        if self.resolved_claims_source == "http":
+            parsed = urlparse(self.claims_api_url or "")
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("CLAIMS_API_URL must be an http(s) URL when CLAIMS_SOURCE is http")
+            if parsed.username or parsed.password:
+                raise ValueError("CLAIMS_API_URL must not carry credentials; use CLAIMS_API_TOKEN")
+            if self.claims_api_stale_seconds < self.claims_api_cache_seconds:
+                raise ValueError("CLAIMS_API_STALE_SECONDS must be at least CLAIMS_API_CACHE_SECONDS")
+            if self.claims_api_timeout_seconds > 60:
+                raise ValueError("CLAIMS_API_TIMEOUT_SECONDS must be at most 60")
+        if self.claim_acl_source not in {"file", "claims-source"}:
+            raise ValueError("CLAIM_ACL_SOURCE must be file or claims-source")
+        if self.claim_acl_source == "claims-source" and self.resolved_claims_source in {"demo", "none"}:
+            raise ValueError("CLAIM_ACL_SOURCE=claims-source needs CLAIMS_SOURCE to be file or http")
         if self.llm_provider not in {"lm-studio", "openai-compatible", "none"}:
             raise ValueError("LLM_PROVIDER must be lm-studio, openai-compatible, or none")
         if self.app_env == "production":
             if self.simulation_mode:
                 raise ValueError("SIMULATION_MODE must be false in production")
+            if self.resolved_claims_source == "demo":
+                raise ValueError(
+                    "CLAIMS_SOURCE must not be demo in production: the demo claims are synthetic. "
+                    "Use http or file for a claims system, or none for document-only claims"
+                )
+            if self.resolved_claims_source == "http" and not self.claims_api_token:
+                raise ValueError("CLAIMS_API_TOKEN is required when CLAIMS_SOURCE is http in production")
             if "development" in self.auth_providers:
                 raise ValueError("AUTH_PROVIDERS must not include development in production")
             if self.vector_store == "postgres" and not self.postgres_dsn:

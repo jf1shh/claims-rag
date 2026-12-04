@@ -89,6 +89,7 @@ class AppDependencies:
     job_store: Any | None = None
     authenticator: Any | None = None
     claim_access_policy: Any | None = None
+    claims_source: Any | None = None
     audit_sink: Any | None = None
     rate_limiter: Any | None = None
     llm_client: Any | None = None
@@ -195,12 +196,21 @@ def _build_authenticator(settings: Settings):
     return build_authenticator(settings)
 
 
-def _build_claim_access_policy(settings: Settings):
+def _build_claim_access_policy(settings: Settings, claims_source=None):
     """Claim-level ACLs (Phase 4.2): loads claim_id -> [subjects] from
     CLAIM_ACLS_FILE when configured. With no file (dev/test default) the
-    policy is open within the tenant, preserving pre-4.2 behavior."""
+    policy is open within the tenant, preserving pre-4.2 behavior. With
+    CLAIM_ACL_SOURCE=claims-source the assignments come from the claim
+    records themselves, and the file (when set) adds to them."""
+    import json
+
     from backend.rbac import ClaimAccessPolicy
 
+    if settings.claim_acl_source == "claims-source" and claims_source is not None:
+        extra = json.loads(settings.claim_acls_file.read_text(encoding="utf-8")) if settings.claim_acls_file else {}
+        if not isinstance(extra, dict):
+            raise ValueError("claim ACLs file must contain a JSON object")
+        return ClaimAccessPolicy(extra, assignee_lookup=claims_source.assignees)
     if settings.claim_acls_file:
         return ClaimAccessPolicy.from_file(settings.claim_acls_file)
     return ClaimAccessPolicy() if settings.app_env in {"development", "test"} else ClaimAccessPolicy({})
@@ -324,7 +334,10 @@ def build_dependencies(settings: Settings) -> AppDependencies:
         )
 
     authenticator = _build_authenticator(settings)
-    claim_access_policy = _build_claim_access_policy(settings)
+    from backend.claims_source import build_claims_source
+
+    claims_source = build_claims_source(settings)
+    claim_access_policy = _build_claim_access_policy(settings, claims_source)
     audit_sink = _build_audit_sink(settings, state_pool)
     rate_limiter = _build_rate_limiter(settings, state_pool)
     llm_client = _build_llm_client(settings)
@@ -337,6 +350,7 @@ def build_dependencies(settings: Settings) -> AppDependencies:
         job_store=job_store,
         authenticator=authenticator,
         claim_access_policy=claim_access_policy,
+        claims_source=claims_source,
         audit_sink=audit_sink,
         rate_limiter=rate_limiter,
         llm_client=llm_client,
@@ -372,7 +386,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     dependencies = build_dependencies(resolved)
     runtime = SimpleNamespace(
         settings=resolved, vector_store=dependencies.vector_store,
-        embedding_engine=None, embedding_lock=Lock(), agentic_router=AgenticRAGRouter(),
+        embedding_engine=None, embedding_lock=Lock(),
+        agentic_router=AgenticRAGRouter(claims_source=dependencies.claims_source),
+        claims_source=dependencies.claims_source,
         _authenticator=dependencies.authenticator, _claim_access_policy=dependencies.claim_access_policy,
         _audit_sink=dependencies.audit_sink, _rate_limiter=dependencies.rate_limiter,
         _llm_client=dependencies.llm_client, _reranker=dependencies.reranker,

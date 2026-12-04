@@ -110,6 +110,7 @@ This image is a development/portfolio-demo profile, same as local SQLite mode (s
 | `moto` | `motoserver/moto` | S3 (documents, SSE-KMS), KMS, SQS (ingestion queue and dead-letter queue) |
 | `keycloak` | `quay.io/keycloak/keycloak` | The OIDC issuer; realm imported from `deploy/stack/keycloak/claimsrag-realm.json` |
 | `llm` | `python:3.12-slim` running `llm_stub.py` | An OpenAI-compatible model server (production refuses `SIMULATION_MODE`) |
+| `claims` | `python:3.12-slim` running `claims_stub.py` | A claims system: claim records and who is assigned to them (`CLAIMS_SOURCE=http`, see [claims-source.md](claims-source.md)) |
 | `init` | the app image, one shot | `alembic upgrade head`, then bucket, key and queues (`init_aws.py`) |
 | `app`, `app2` | the app image | Two replicas sharing all state |
 | `e2e` | the app image running `e2e.py` | The test |
@@ -283,7 +284,7 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 | `claimsrag_stage_duration_seconds` | histogram | `stage`, `outcome` | Time inside one pipeline step: `embed_query`, `retrieval` (one store search, which includes `rerank`), `rerank`, and one `llm_<stage>` or `llm_<stage>_stream` per model call (planner, synthesis, the checks). `outcome` is `ok`, `error` or `cancelled` (the client went away mid-stream). |
 | `claimsrag_audited_actions_total` | counter | `event`, `outcome` | Every audited action: chats, uploads, downloads, deletes, purges, and their denied or failed outcomes. |
 | `claimsrag_answer_check_actions_total` | counter | `check`, `action` | Answers the guard or provenance check acted on, and answers flagged with conflicting evidence. |
-| `claimsrag_request_rejections_total` | counter | `reason` | `rate_limit` (429), `principal_concurrency` (429), `capacity` (503). |
+| `claimsrag_request_rejections_total` | counter | `reason` | `rate_limit` (429), `principal_concurrency` (429), `capacity` (503), `claims_source_unavailable` (503). |
 | `claimsrag_audit_write_failures_total` | counter | | Audit events that could not be written. Any increase needs attention: the action failed because it could not be audited. |
 | `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). `claimsrag_ingestion_worker_poll_failures` counts polls that raised (queue or database unreachable); the worker keeps retrying, so alert when it keeps rising. |
 | `claimsrag_reranker_*` | gauge | | Local rerank batcher: submitted requests, dispatched batches, overload rejections, batch failures. |
@@ -319,6 +320,8 @@ Keep `rag_store.db`, `stored_documents/`, `.env`, model caches, logs, and audit 
 The current SQLite/filesystem profile is a development and evaluation profile. A production deployment must complete the enterprise migration phases for Postgres/pgvector with tenant isolation, durable encrypted object storage, async ingestion, verified authentication, authorization, audit logging, rate limits, observability, backups, and retention/deletion controls.
 
 `APP_ENV=production` enforces the first three of these at startup (2026-12-04): it refuses to start unless `VECTOR_STORE=postgres`, `OBJECT_STORAGE_PROVIDER=s3` and `STATE_STORE=postgres`, and unless `QUEUE_PROVIDER=sqs` when `INGESTION_MODE=async`. `PRODUCTION_ALLOW_LOCAL_STATE=true` lifts the rule for a single-node pilot and logs a warning at startup; never run replicas with it. `APP_ENV=staging` is not restricted. See Running more than one replica below.
+
+Production also refuses `CLAIMS_SOURCE=demo`: the built-in claims are synthetic. Structured claim records come from a claims system (`CLAIMS_SOURCE=http` or `file`) or are left out (`none`, the production default, where every claim is document-only). See [claims-source.md](claims-source.md).
 
 The production configuration is exercised end to end against emulators in CI (see Simulated production stack); it has not been run against real AWS services or a production identity provider.
 
