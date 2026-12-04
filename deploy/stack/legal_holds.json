@@ -1,0 +1,6 @@
+{
+  "hold_everything": false,
+  "holds": [
+    {"claim_id": "STK-1002", "reason": "Stack test: this claim's documents must survive every delete", "placed_by": "stack"}
+  ]
+}

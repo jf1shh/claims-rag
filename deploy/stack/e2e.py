@@ -52,6 +52,8 @@ LLM_URL = os.environ.get("LLM_BASE_URL", "").rstrip("/")
 METRICS_TOKEN = os.environ.get("METRICS_TOKEN", "")
 CLAIMS_URL = os.environ.get("CLAIMS_API_URL", "").rstrip("/")
 CLAIMS_TOKEN = os.environ.get("CLAIMS_API_TOKEN", "")
+# A claim the stack's LEGAL_HOLDS_FILE names. Unset: the legal hold checks are skipped.
+HELD_CLAIM_ID = os.environ.get("HELD_CLAIM_ID", "")
 REGION = os.environ.get("S3_REGION", "us-east-1")
 TIMEOUT = 30
 
@@ -163,6 +165,36 @@ def claims_system(supervisor: dict[str, str], adjuster: dict[str, str]) -> None:
     check("the claims system was called", served_after > served_before, (served_before, served_after))
 
 
+def legal_hold(supervisor: dict[str, str], run: str) -> None:
+    """A claim named in LEGAL_HOLDS_FILE keeps its documents: neither replica deletes, purges or
+    replaces them. The document uploaded here therefore stays in the stack, on purpose."""
+    print("legal hold")
+    filename = f"stack_held_photo_log_{run}.txt"
+    body = f"Photo log {run}: twelve photos of the tailgate, taken at the shop on arrival.\n".encode()
+    response = requests.post(f"{APP_URL}/api/upload-claim-file", headers=supervisor, timeout=TIMEOUT,
+                             data={"claim_id": HELD_CLAIM_ID}, files={"file": (filename, body, "text/plain")})
+    accepted = check("a new document can be added to a held claim", response.status_code == 202,
+                     f"{response.status_code} {response.text[:300]}")
+    if accepted:
+        job = wait_for_job(APP_URL_2, response.json()["job_id"], supervisor, "indexed")
+        check("and it is indexed", job.get("status") == "indexed", job)
+    for base in sorted({APP_URL, APP_URL_2}):
+        response = requests.post(f"{base}/api/delete", headers=supervisor, timeout=TIMEOUT,
+                                 json={"filename": filename, "claim_id": HELD_CLAIM_ID})
+        check(f"{base} refuses to delete it", response.status_code == 409 and "legal hold" in response.text,
+              f"{response.status_code} {response.text[:300]}")
+    response = requests.post(f"{APP_URL_2}/api/upload-claim-file", headers=supervisor, timeout=TIMEOUT,
+                             data={"claim_id": HELD_CLAIM_ID}, files={"file": (filename, b"Replaced.\n", "text/plain")})
+    check("an upload that would replace it is refused", response.status_code == 409, f"{response.status_code} {response.text[:300]}")
+    admin = bearer(token_for("admin-ada"))
+    response = requests.delete(f"{APP_URL}/api/claims/{HELD_CLAIM_ID}", headers=admin, timeout=TIMEOUT)
+    check("an admin cannot purge the claim", response.status_code == 409 and "legal hold" in response.text,
+          f"{response.status_code} {response.text[:300]}")
+    response = requests.get(f"{APP_URL_2}/api/documents/claim/{HELD_CLAIM_ID}", headers=supervisor, timeout=TIMEOUT)
+    listed = [row.get("filename") for row in response.json()] if response.status_code == 200 else []
+    check("the document is still there", filename in listed, f"{response.status_code} {listed}")
+
+
 def queue_depth(sqs, url: str) -> int:
     attributes = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=[
         "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
@@ -220,6 +252,8 @@ def main() -> int:
 
     if CLAIMS_URL:
         claims_system(supervisor, adjuster)
+    if HELD_CLAIM_ID:
+        legal_hold(supervisor, run)
 
     print("async ingestion (S3 staging -> SQS -> worker -> Postgres)")
     response = requests.post(f"{APP_URL}/api/upload", headers=supervisor, files={"file": (filename, body)},

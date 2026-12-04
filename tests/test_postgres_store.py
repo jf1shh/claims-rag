@@ -904,3 +904,38 @@ def test_given_two_tenants_then_hnsw_mode_returns_what_exact_mode_returns():
                 for index in range(30):
                     pg_store.delete_document(f"note{index}.txt")
             pg_store.close()
+
+
+@needs_postgres
+def test_claim_document_summary_counts_this_tenants_claims_and_leaves_out_global_documents(store, provisioned_db):
+    """The retention run's input: one row per claim, with the newest upload date."""
+    from backend.postgres_store import PostgresVectorStore
+
+    embedder = _AxisEmbedder()
+    store.add_document("a.txt", "txt", 10, "first document", embedder, claim_id="CLM-1")
+    store.add_document("b.txt", "txt", 10, "second document", embedder, claim_id="CLM-1")
+    store.add_document("a.txt", "txt", 10, "another claim", embedder, claim_id="CLM-2")
+    store.add_document("guideline.txt", "txt", 10, "global guideline", embedder)
+    conn = _connect(provisioned_db)
+    try:
+        conn.execute("UPDATE documents SET uploaded_at = '2020-01-01 00:00:00' WHERE tenant_id = %s AND claim_id = 'CLM-2'",
+                     (store.tenant_id,))
+        conn.execute("UPDATE documents SET uploaded_at = '2021-06-01 00:00:00' WHERE tenant_id = %s AND filename = 'a.txt' "
+                     "AND claim_id = 'CLM-1'", (store.tenant_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    other = PostgresVectorStore(dsn=provisioned_db, tenant_id=f"{store.tenant_id}-other",
+                                storage_dir=store.storage_dir, embedding_dimensions=384)
+    try:
+        other.add_document("a.txt", "txt", 10, "other tenant", embedder, claim_id="CLM-9")
+
+        summary = store.claim_document_summary()
+
+        assert [(row["claim_id"], row["documents"]) for row in summary] == [("CLM-1", 2), ("CLM-2", 1)]
+        assert summary[1]["newest_uploaded_at"] == "2020-01-01 00:00:00"
+        assert summary[0]["newest_uploaded_at"] > "2021-06-01 00:00:00"  # the newer of the two
+        assert [row["claim_id"] for row in other.claim_document_summary()] == ["CLM-9"]
+    finally:
+        other.delete_document("a.txt", "CLM-9")
+        other.close()

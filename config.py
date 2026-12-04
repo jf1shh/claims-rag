@@ -198,6 +198,8 @@ class Settings:
     # none. Unset means demo in development and test and none elsewhere; production refuses demo.
     claims_source: str | None = None
     claims_file: Path | None = None
+    # Claims whose documents must be preserved (backend/legal_hold.py). Unset: nothing is held.
+    legal_holds_file: Path | None = None
     claims_api_url: str | None = None
     claims_api_token: str | None = field(default=None, repr=False)
     claims_api_timeout_seconds: float = 5.0
@@ -370,6 +372,7 @@ class Settings:
             claim_acl_source=env.get("CLAIM_ACL_SOURCE", "file").strip().lower(),
             claims_source=(env.get("CLAIMS_SOURCE") or "").strip().lower() or None,
             claims_file=Path(env["CLAIMS_FILE"]).expanduser() if env.get("CLAIMS_FILE") else None,
+            legal_holds_file=Path(env["LEGAL_HOLDS_FILE"]).expanduser() if env.get("LEGAL_HOLDS_FILE") else None,
             claims_api_url=(env.get("CLAIMS_API_URL") or "").strip().rstrip("/") or None,
             claims_api_token=(env.get("CLAIMS_API_TOKEN") or "").strip() or None,
             claims_api_timeout_seconds=_float(env.get("CLAIMS_API_TIMEOUT_SECONDS"), 5.0, "CLAIMS_API_TIMEOUT_SECONDS"),

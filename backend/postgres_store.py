@@ -415,6 +415,22 @@ class PostgresVectorStore:
             for r in rows
         ]
 
+    def claim_document_summary(self):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT claim_id, COUNT(*), MAX(uploaded_at)
+                FROM documents
+                WHERE tenant_id = %s AND claim_id IS NOT NULL
+                GROUP BY claim_id ORDER BY claim_id
+                """,
+                (self.tenant_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [{"claim_id": r[0], "documents": r[1], "newest_uploaded_at": r[2]} for r in rows]
+
     def get_claim_documents(self, claim_id):
         """Documents attached to one claim in this tenant, newest first."""
         conn = self._connect()

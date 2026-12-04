@@ -66,7 +66,12 @@ x-app-environment: &app-environment
 
 x-app: &app
   image: ${CLAIMSRAG_IMAGE:-claimsrag:stack}
-  environment: *app-environment
+  environment:
+    <<: *app-environment
+    # Claims whose documents nothing may delete or replace (docs/governance/retention-schedule.md)
+    LEGAL_HOLDS_FILE: /stack/legal_holds.json
+  volumes:
+    - ./legal_holds.json:/stack/legal_holds.json:ro
   depends_on:
     init:
       condition: service_completed_successfully
@@ -156,6 +161,7 @@ services:
       OIDC_TOKEN_URL: http://keycloak:8080/realms/claimsrag/protocol/openid-connect/token
       OIDC_OTHER_TENANT_CLIENT_ID: other-tenant-portal
       STACK_USER_PASSWORD: stack-test-password
+      HELD_CLAIM_ID: STK-1002
     command: ["python", "/stack/e2e.py"]
     volumes:
       - ./e2e.py:/stack/e2e.py:ro

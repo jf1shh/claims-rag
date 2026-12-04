@@ -446,6 +446,11 @@ class VectorStore(ABC):
     def get_claim_documents(self, claim_id):
         """Documents attached to one claim, newest first."""
 
+    def claim_document_summary(self):
+        """One row per claim that has documents: ``claim_id``, ``documents`` and
+        ``newest_uploaded_at`` (the stored text timestamp). Used by the retention run."""
+        raise NotImplementedError
+
     @abstractmethod
     def get_claim_chunks(self, claim_id):
         """Every parent chunk of a claim's own documents, unranked (score=1.0 sentinel)."""
@@ -1025,6 +1030,17 @@ class SQLiteVectorStore(VectorStore):
             }
             for r in rows
         ]
+
+    def claim_document_summary(self):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT claim_id, COUNT(*), MAX(uploaded_at) FROM documents "
+                "WHERE claim_id IS NOT NULL GROUP BY claim_id ORDER BY claim_id"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [{"claim_id": r[0], "documents": r[1], "newest_uploaded_at": r[2]} for r in rows]
 
     def get_claim_documents(self, claim_id):
         """Returns list of all documents attached to a specific claim."""

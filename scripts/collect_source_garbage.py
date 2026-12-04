@@ -54,11 +54,16 @@ def main():
     args = parser.parse_args()
     deps = build_dependencies(get_settings())
     try:
+        if args.apply and deps.legal_holds is not None and deps.legal_holds.hold_everything:
+            # Under a total freeze even an object no document points at may be evidence.
+            print('Every delete is frozen by a legal hold (hold_everything); nothing was deleted.', file=sys.stderr)
+            return 3
         garbage = collect(deps.vector_store, apply=args.apply)
         print(f'{"Deleted" if args.apply else "Found"} {len(garbage)} unreferenced source version(s).')
     finally:
         deps.queue.close()
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

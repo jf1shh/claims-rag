@@ -68,6 +68,7 @@ claims-rag/
 ├── scripts/
 │   ├── setup_docling_ocr.sh    ← builds .venv-docling/ (Python 3.13, CPU torch+torchvision, then docling) (2026-10-31)
 │   ├── archive_audit_log.py    ← export / verify / prune old audit events; leaves a checkpoint (2026-12-04)
+│   ├── expire_documents.py     ← retention run: purges claims whose newest document is past the period (2026-12-04)
 │   ├── restore_drill.py        ← backup-and-restore drill for the Postgres state: dump, restore, compare (2026-12-04)
 │   ├── reconcile_storage.py    ← index against document storage after a restore; undelete on a versioned bucket (2026-12-04)
 ├── deploy/monitoring/          ← Prometheus alert rules and their promtool unit tests (2026-12-04)
@@ -127,6 +128,15 @@ claims-rag/
 - The bucket should be versioned. The application deletes every version of an object it deletes (a purge is final); a delete marker therefore means a delete from outside the application.
 - Alert rules live in `deploy/monitoring/prometheus-alerts.yml`; every rule names only exported metrics and links a section of `docs/operations/incident-runbook.md` (`tests/test_monitoring_rules.py`).
 - Full reference: `docs/operations/backup-restore.md`. Proven on Postgres with pgvector and on an S3 emulator, not on a managed cloud service.
+
+## Legal hold and retention contract (2026-12-04)
+
+- `LEGAL_HOLDS_FILE` is JSON: `{"hold_everything": bool, "holds": [{"claim_id": str, ...text fields}]}` (a bare claim id string is accepted as an entry). `backend/legal_hold.LegalHolds(path)` loads it at startup (`LegalHoldFileError` stops the start) and re-reads it when its modification time or size changes, at most every 5 seconds. A failed re-read keeps the last good copy.
+- `is_held(claim_id)` is true for a listed claim, and for everything (including `None`, the global documents) under `hold_everything`. `ensure_not_held(claim_id, action)` raises `LegalHoldError`, a `ValueError`, so the ingestion worker fails the job as `REJECTED_BY_STORE` without retrying.
+- Two layers: the API answers 409 with audit outcome `held` (`/api/delete`, `DELETE /api/claims/{id}`, an upload whose filename already exists in the claim), and `guard_store(store, holds)` wraps the store instance's `delete_document` and `add_document` so every other caller is refused. `build_dependencies` guards every store it builds. `purge_claim(..., legal_holds=)` checks before the first delete and falls back to the holds the store was guarded with.
+- A reload that changes the holds records a `legal_hold_change` audit event (`added`, `removed`, `hold_everything`; subject `system:legal-holds-file`), once per process.
+- `VectorStore.claim_document_summary()` returns `[{"claim_id", "documents", "newest_uploaded_at"}]` for the tenant's claims. `scripts/expire_documents.py`: `plan(...)` returns one decision per claim (`expire`, `keep`, `held`, `busy`, `status`, `status_unknown`, `undated`); `apply(...)` purges the `expire` ones through `purge_claim` and records `claim_purge` with `reason: "retention"`. Exit 0 finished, 1 a claim failed, 2 could not start (including a claims system that is unavailable when `--require-status` is given).
+- Full reference: `docs/governance/retention-schedule.md`.
 
 ## Shared state contract (2026-12-04)
 

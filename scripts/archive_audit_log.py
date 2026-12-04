@@ -47,6 +47,13 @@ def _state():
     return pool, _build_audit_sink(settings, pool)
 
 
+def _holds():
+    from backend.legal_hold import LegalHolds
+    from config import get_settings
+
+    return LegalHolds(get_settings().legal_holds_file)
+
+
 def main(argv=None) -> int:
     from backend import audit_archive
 
@@ -87,6 +94,11 @@ def main(argv=None) -> int:
             _print({"archived": True, "deleted": False, **manifest})
             return 0
 
+        holds = _holds()
+        if holds.hold_everything:
+            print(json.dumps({"ok": False, "error": "every delete is frozen by a legal hold (hold_everything); "
+                              "audit events stay in the database until it is lifted"}), file=sys.stderr)
+            return 1
         if not args.yes:
             manifest = audit_archive.plan_prune(pool, args.archive, min_age_days=args.min_age_days)
             _print({"pruned": False, "would_delete_events": manifest["events"], "through_seq": manifest["through_seq"],

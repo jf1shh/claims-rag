@@ -55,8 +55,11 @@ def test_given_the_stack_environment_then_it_is_a_valid_production_configuration
 
 def test_given_the_stack_then_both_replicas_and_the_test_share_that_environment(compose, app_environment):
     services = compose["services"]
-    for name in ("app", "app2", "init"):
-        assert services[name]["environment"] == compose["x-app-environment"], name
+    assert services["init"]["environment"] == compose["x-app-environment"]
+    for name in ("app", "app2"):
+        # The replicas add only the legal holds file, which they also mount.
+        assert services[name]["environment"] == {**compose["x-app-environment"],
+                                                 "LEGAL_HOLDS_FILE": "/stack/legal_holds.json"}, name
     e2e = services["e2e"]["environment"]
     for key in ("OBJECT_STORAGE_BUCKET", "S3_SSE_KMS_KEY_ID", "SQS_QUEUE_URL", "SQS_DLQ_URL", "S3_ENDPOINT_URL",
                 "TENANT_ID", "METRICS_TOKEN", "LLM_BASE_URL", "OIDC_CLIENT_ID", "CLAIMS_API_URL",
@@ -211,7 +214,7 @@ def test_given_the_image_then_it_contains_the_backup_tools_the_ci_drill_runs():
     dockerfile = (STACK.parents[1] / "Dockerfile").read_text(encoding="utf-8")
     workflow = (STACK.parents[1] / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py",
-                   "scripts/archive_audit_log.py"):
+                   "scripts/archive_audit_log.py", "scripts/purge_claim.py", "scripts/expire_documents.py"):
         assert script in dockerfile, f"{script} is not copied into the image"
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py"):
         assert f"python {script}" in workflow, f"the image workflow no longer runs {script}"
@@ -230,3 +233,21 @@ def test_given_the_stack_bucket_then_it_is_versioned_like_the_backup_guide_asks(
         init_aws.ensure_bucket(s3)  # idempotent
         assert s3.get_bucket_versioning(Bucket=init_aws.BUCKET).get("Status") == "Enabled"
         assert s3.get_public_access_block(Bucket=init_aws.BUCKET)["PublicAccessBlockConfiguration"]["BlockPublicAcls"]
+
+
+def test_given_the_stack_then_both_replicas_enforce_the_legal_hold_the_test_checks(compose):
+    import json
+
+    from backend.legal_hold import LegalHolds
+
+    services = compose["services"]
+    held = services["e2e"]["environment"]["HELD_CLAIM_ID"]
+    for name in ("app", "app2"):
+        assert "./legal_holds.json:/stack/legal_holds.json:ro" in services[name]["volumes"], name
+    holds = LegalHolds(STACK / "legal_holds.json")
+    assert holds.is_held(held) and not holds.hold_everything
+    # The held claim must be one the claims system serves, or the upload to it is refused first.
+    assert f'"{held}"' in (STACK / "claims_stub.py").read_text(encoding="utf-8")
+    assert json.loads((STACK / "legal_holds.json").read_text(encoding="utf-8"))["holds"][0]["claim_id"] == held
+    e2e = (STACK / "e2e.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("HELD_CLAIM_ID", "")' in e2e and "legal_hold(supervisor, run)" in e2e

@@ -36,7 +36,7 @@ Do these before a restart, a rollback or a restore, because each of those can de
   `payload` is the event as JSON: `event`, `subject`, `tenant_id`, `claim_id`, `filename`, `outcome`, `request_id`, and for a chat the `sources` it cited. It never holds the question or the answer.
 - **Keep the logs.** With `LOG_FORMAT=json` every line carries the `request_id` that is also in the audit event and in the `X-Request-ID` response header, so a user's report, the log and the audit record can be joined. Extend log retention for the period now.
 - **Snapshot the database** if tampering or corruption is suspected, before any repair.
-- **Do not delete the document or the claim yet** if it is the evidence. A purge removes the stored versions.
+- **Do not delete the document or the claim yet** if it is the evidence. A purge removes the stored versions. To make sure nobody else does, add the claim to `LEGAL_HOLDS_FILE` (or set `hold_everything`): the application then refuses every delete, purge, expiry and replacement for it ([retention-schedule.md](../governance/retention-schedule.md)).
 
 ## The API is down or failing
 

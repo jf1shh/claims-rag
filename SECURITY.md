@@ -82,6 +82,15 @@ hash-chained archive file, and a prune then deletes exactly those events and rec
 the chain continues from (`docs/operations/audit-retention.md`). Events removed any other way
 break the chain. The prune needs the table's owner; the archive files need write-once storage.
 
+**Legal holds and document retention.** `LEGAL_HOLDS_FILE` names claims whose documents must be
+preserved. For a held claim the API answers 409 to a delete, a purge and a same-name re-upload, and
+the document store itself refuses, so the ingestion worker and the scripts are covered too
+(`backend/legal_hold.py`). An unreadable holds file stops startup; an unreadable replacement keeps
+the last good copy. Limits: a hold governs this application only, not direct access to the bucket
+or the database, and the file's editor is not known to the application. Claim documents past a
+retention period are removed by `scripts/expire_documents.py`, never automatically
+(`docs/governance/retention-schedule.md`).
+
 ## Data lifecycle and deployment limitations
 
 The local inference profile keeps document processing on the host. Configured remote inference,
