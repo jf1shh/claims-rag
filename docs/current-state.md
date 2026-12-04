@@ -2,6 +2,17 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Runtime and development requirements split
+
+First of the small enterprise-readiness items. The production image installed everything the repository uses, including the test runner, the linters, the audit tools, the evaluation harness (`ragas`, `openai`, `matplotlib`) and the load-test tool.
+
+- **`requirements.txt`** is now what the application needs to run, and all the `Dockerfile` installs. **`requirements-dev.txt`** includes it and adds the rest; a development machine and CI install that one (`pip install -r requirements-dev.txt`).
+- **Nothing shipped imports a development package**: `tests/test_requirements_split.py` reads the `Dockerfile`'s `COPY` lines and checks every Python file they ship, plus the two stack scripts that run inside the image.
+- **The audit covers both**: the dependency-audit gate audits `requirements-dev.txt`, which includes the runtime file (211 packages resolved locally, against the same advisory database).
+- **`httpx` is now pinned** (0.29.0) in the dev file. FastAPI's test client needs it, and it was only installed because `openai` depends on it.
+- **Not proven here**: the image itself. This sandbox has no Docker daemon, so the `image` workflow on the pull request is the proof that the slimmer image builds, passes the scan and passes the Compose and kind checks.
+- **Dependabot** reads both files from the repository root (to confirm on its next weekly run). The held `openai` major bump (PR 97) now touches only the evaluation harness, not the production image.
+
 ## 2026-12-04: Evaluation rigor, part 1: a separate judge, intervals, run comparison
 
 Enterprise-readiness item 6, first part. Every recorded faithfulness and correctness score was a model grading its own answers, an average came with no error bar, and answers and scores were produced in one pass.

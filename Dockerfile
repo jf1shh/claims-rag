@@ -47,6 +47,8 @@ RUN pip install --upgrade pip
 # ignores the local version segment, so torch==2.13.0+cpu satisfies the bare
 # torch==2.13.0 in requirements.txt without a second install).
 RUN pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+# Runtime packages only. Tests, lint, audits and the evaluation harness are in
+# requirements-dev.txt and are never installed here (tests/test_requirements_split.py).
 RUN pip install -r requirements.txt
 # Nothing installs packages after this point, and a running container never
 # should. Removing pip also removes the old setuptools pkg_resources it carries

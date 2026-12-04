@@ -21,7 +21,8 @@
 
 ```
 claims-rag/
-├── requirements.txt            ← Python project dependencies
+├── requirements.txt            ← What the application needs to run; all the production image installs
+├── requirements-dev.txt        ← requirements.txt plus tests, lint, audits, the evaluation harness and the load test (dev machines, CI)
 ├── config.py / app_factory.py  ← Typed settings + dependency-injected app factory (Phase 0)
 ├── Dockerfile / docker-compose.yml  ← Self-contained container image (Phase 6 infra)
 ├── rag_store.db                ← SQLite vector database (git-ignored)

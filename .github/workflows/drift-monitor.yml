@@ -23,7 +23,7 @@ jobs:
         run: python3.12 -m venv .venv && .venv/bin/pip install --upgrade pip
 
       - name: Install dependencies
-        run: .venv/bin/pip install -r requirements.txt
+        run: .venv/bin/pip install -r requirements-dev.txt
 
       # Seeds a throwaway rag_store.db with the full 48-document golden
       # corpus (docs/operations/drift-monitoring.md), matching how the
