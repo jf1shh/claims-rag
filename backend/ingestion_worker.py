@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -9,6 +10,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from backend import metrics as metrics_module
+from backend import tracing as tracing_module
 from backend.ingestion import IngestionJob, IngestionStatus
 from backend.queue import Queue, QueueMessage
 from backend.rag_engine import VectorStore
@@ -26,6 +29,13 @@ MALFORMED = "malformed"  # message missing required fields; dropped to DLQ
 DUPLICATE = "duplicate"  # idempotent replay of an S3 event; acked without work
 
 _MAX_BACKOFF_SECONDS = 60.0
+
+# What a job span may say about its message. A job id is recorded only in the shape this
+# application mints (`job_` and 32 hex digits): a message from elsewhere could carry anything
+# in that field, and a span leaves the process.
+_JOB_SPAN_NAME = "ingestion.job"
+_MINTED_JOB_ID = re.compile(r"^job_[0-9a-f]{32}$")
+_JOB_ACTIONS = {"ingest", "delete"}
 
 # Claim lease when the queue has no visibility timeout to double (e.g. the
 # in-process loopback never redelivers, so this only matters if a job_store
@@ -179,6 +189,19 @@ class IngestionWorker:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._stats = {field: 0 for field in STATS_FIELDS}
+        self._metrics: Any | None = None
+        self._tracing: Any | None = None
+
+    def instrument(self, *, metrics: Any | None = None, tracing: Any | None = None) -> None:
+        """Gives the worker the app's `Metrics` and `Tracing` objects.
+
+        A request gets these bound by the HTTP middleware. The worker's thread is not a
+        request, so until this is called its steps are neither timed nor traced. With them,
+        every message is one `ingestion.job` span (joined to the trace of the request that
+        queued it, when that request was traced) and the fetch, parse, index and delete steps
+        are timed as `ingest_*` stages and traced as its children."""
+        self._metrics = metrics
+        self._tracing = tracing
 
     # ------------------------------------------------------------------ #
     # Processing
@@ -186,12 +209,31 @@ class IngestionWorker:
 
     def process_message(self, message: QueueMessage) -> str:
         """Processes one message; returns its outcome string and tallies it."""
-        heartbeat = self._start_heartbeat(message)
+        payload = message.payload if isinstance(message.payload, dict) else {}
+        tracing = self._tracing
+        metrics_token = metrics_module.bind(self._metrics)
+        tracing_token = tracing_module.bind(tracing)
+        span = tracing.start_job(_JOB_SPAN_NAME, payload.get("traceparent")) if tracing is not None else None
+        heartbeat = None
+        outcome, error_type = "error", None
         try:
+            heartbeat = self._start_heartbeat(message)
             outcome = self._handle(message)
+        except BaseException as exc:
+            error_type = type(exc).__name__
+            raise
         finally:
             if heartbeat is not None:
                 heartbeat.stop()
+            if span is not None:
+                action = payload.get("action", "ingest")
+                attributes = {"claimsrag.job.action": action if action in _JOB_ACTIONS else "other"}
+                job_id = payload.get("job_id")
+                if isinstance(job_id, str) and _MINTED_JOB_ID.match(job_id):
+                    attributes["claimsrag.job.id"] = job_id
+                tracing.end_job(span, outcome=outcome, attributes=attributes, error_type=error_type)
+            tracing_module.unbind(tracing_token)
+            metrics_module.unbind(metrics_token)
         with self._lock:
             self._stats["processed"] += 1
             field = {
@@ -284,7 +326,8 @@ class IngestionWorker:
             return REJECTED
 
         try:
-            content = self._fetch_blob(message, blob_key)
+            with metrics_module.stage("ingest_fetch"):
+                content = self._fetch_blob(message, blob_key)
         except Exception as exc:
             outcome = self._retry_or_dead_letter(message, filename, exc, job)
             self._cleanup_staging(blob_key, outcome)
@@ -362,7 +405,8 @@ class IngestionWorker:
             self.queue.reject(message, backoff_seconds=self._claim_lease_seconds())
             return REJECTED
         try:
-            deleted = self.vector_store.delete_document(filename, claim_id=claim_id)
+            with metrics_module.stage("ingest_delete"):
+                deleted = self.vector_store.delete_document(filename, claim_id=claim_id)
         except ValueError as exc:
             self._mark_failed(job, "REJECTED_BY_STORE", str(exc))
             self.queue.dead_letter(message)
@@ -469,8 +513,9 @@ class IngestionWorker:
 
             try:
                 from backend.document_limits import parse_bounded
-                text = parse_bounded(tmp_path, file_ext, self.max_upload_bytes, self.max_document_chars, self.parse_timeout_seconds,
-                                      ocr_fallback_mode=self.ocr_fallback_mode, ocr_fallback_python=self.ocr_fallback_python, ocr_fallback_timeout=self.ocr_fallback_timeout_seconds)
+                with metrics_module.stage("ingest_parse"):
+                    text = parse_bounded(tmp_path, file_ext, self.max_upload_bytes, self.max_document_chars, self.parse_timeout_seconds,
+                                          ocr_fallback_mode=self.ocr_fallback_mode, ocr_fallback_python=self.ocr_fallback_python, ocr_fallback_timeout=self.ocr_fallback_timeout_seconds)
             except Exception:
                 # Corrupt/truncated/password-protected files fail deep inside the
                 # parser. That is a client error (the bytes are unreadable), so
@@ -489,15 +534,17 @@ class IngestionWorker:
             self._set_job(job, status=IngestionStatus.embedding, progress=75)
 
             try:
-                doc_id, _ = self.vector_store.add_document(
-                    filename=filename,
-                    file_type=file_ext,
-                    file_size=len(content),
-                    text=text,
-                    embedding_engine=self._embedding_engine_factory(),
-                    claim_id=claim_id,
-                    file_path=tmp_path,
-                )
+                # Chunking, embedding and the transactional write, as one step.
+                with metrics_module.stage("ingest_index"):
+                    doc_id, _ = self.vector_store.add_document(
+                        filename=filename,
+                        file_type=file_ext,
+                        file_size=len(content),
+                        text=text,
+                        embedding_engine=self._embedding_engine_factory(),
+                        claim_id=claim_id,
+                        file_path=tmp_path,
+                    )
             except ValueError as exc:
                 # Client-controllable rejections (safe_filename, per-scope
                 # overwrite conflict, embedding-dimension mismatch) are

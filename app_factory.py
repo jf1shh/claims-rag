@@ -491,5 +491,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lambda: runtime._get_embedding_engine(), job_store=dependencies.job_store,
             queue=dependencies.queue,
         )
+        # The worker's thread is not a request: nothing else binds these for it.
+        runtime._ingestion_worker.instrument(metrics=runtime._metrics, tracing=runtime._tracing)
     register_runtime_gauges(runtime._metrics, runtime)
     return app

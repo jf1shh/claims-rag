@@ -224,6 +224,17 @@ is not made current, because each step of a streamed body runs in a different co
 `current_ids` feeds `trace_id`/`span_id` to the JSON log formatter. Spans never record
 exceptions; an error sets status `ERROR` with the exception's type name.
 
+**The ingestion worker** (2026-12-04) is not a request, so `create_app` hands it the same objects
+with `IngestionWorker.instrument(metrics=, tracing=)`. `process_message` binds both for the
+message, opens one `ingestion.job` consumer span (`Tracing.start_job`/`end_job`: attributes
+`claimsrag.job.action`, `claimsrag.outcome`, and `claimsrag.job.id` when it is an id this
+application minted) and wraps its steps in `stage("ingest_fetch" | "ingest_parse" |
+"ingest_index" | "ingest_delete")`. `IngestionService` puts `tracing.current_traceparent()` on
+each message it queues (`traceparent`, ids only), and `start_job` uses it as the parent, so the
+upload request and its indexing are one trace. A message without one (an S3 event, an untraced
+request) starts its own trace. A failure the worker handles (a retry, a dead letter) is the
+job's outcome, not a span error; only an exception that escapes the handler marks the job span.
+
 ## Claims tools contract (2026-10-16)
 
 `backend/claims_tools.py` is pure Python with no I/O. `labor_rate_check(estimate)`,

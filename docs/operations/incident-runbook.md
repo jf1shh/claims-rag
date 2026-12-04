@@ -52,7 +52,7 @@ Alerts: `ClaimsRAGTargetDown`, `ClaimsRAGHighErrorRate`.
 
 Alerts: `ClaimsRAGChatFailing`, `ClaimsRAGChatSlow`, `ClaimsRAGTurningRequestsAway`, `ClaimsRAGRerankerOverloaded`.
 
-1. Find the slow or failing step: `claimsrag_stage_duration_seconds` by `stage` (`embed_query`, `retrieval`, `rerank`, `llm_*`) and `outcome`.
+1. Find the slow or failing step: `claimsrag_stage_duration_seconds` by `stage` (`embed_query`, `retrieval`, `rerank`, `llm_*`; for uploads that stay queued or fail, `ingest_fetch`, `ingest_parse`, `ingest_index`) and `outcome`.
 2. `llm_*` slow or erroring: see [The model endpoint is failing](#the-model-endpoint-is-failing).
 3. `rerank` slow, or `claimsrag_reranker_overload_rejections` rising: the replicas are short of CPU. Add replicas. Do not raise the batch queue to hide it.
 4. `retrieval` slow on a large tenant: see Vector search at scale in [local-and-production.md](local-and-production.md).

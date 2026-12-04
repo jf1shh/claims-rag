@@ -1688,3 +1688,17 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 
 - **Nothing failed.** The one thing checked before writing the patch: the migration Job and the end-to-end Job read the same ConfigMap, so they now see `LEGAL_HOLDS_FILE` without the file mounted. Neither loads application settings (`alembic/env.py` reads only `POSTGRES_DSN`; `e2e.py` reads its own variables), so a path that does not exist in those pods is harmless. A Job that builds the application's dependencies in the cluster would need the mount.
 
+## 2026-12-04 — The ingestion worker is traced and its steps are timed
+
+- `backend/tracing.py`: `Tracing.start_job(name, traceparent)` / `end_job(handle, outcome=, attributes=, error_type=)` (a consumer span, made current) and `current_traceparent()`.
+- `backend/ingestion.py`: `_with_trace_context` adds `traceparent` to the ingest and delete messages when the request is traced.
+- `backend/ingestion_worker.py`: `instrument(metrics=, tracing=)`; `process_message` binds both, opens the job span and ends it with the outcome; `stage("ingest_fetch" | "ingest_parse" | "ingest_index" | "ingest_delete")` around the four steps. `app_factory.py` calls `instrument` when it builds the worker.
+- `tests/test_worker_tracing.py` (23). Docs: the tracing and metrics sections of `local-and-production.md`, the tracing contract in `architecture.md`, the span allowlist rule, the incident runbook, `CONTEXT.md`.
+
+### Debugging History
+
+- **The worker's steps had never been timed either.** `metrics.stage()` does nothing without a bound `Metrics`, and only the HTTP middleware bound one. So the missing trace was half the gap; binding the app's `Metrics` in `process_message` is what puts ingestion time by step on `/metrics`.
+- **The `traceparent` flags are not always `01`.** The first version of the test compared the whole header and failed on `-03`: this SDK version also sets the random-trace-id flag. The test now checks the ids and the sampled bit.
+- **A job id is not always ours.** The S3-event flow and the upload flow both mint `job_<32 hex>`, but the field comes from the message, and a message can come from anything that can write to the queue. The span records the id only in the minted shape, and the action only from a fixed set, so a crafted message cannot put text of its choosing on a span.
+- **Parent or link.** OpenTelemetry's messaging conventions prefer a link from consumer to producer for batch receives. Here one message is one job, so the worker's span is a child of the request: an operator opens one trace and sees the upload and the indexing. The trace context on the message is trusted without `TRACING_TRUST_INCOMING`, which exists for HTTP clients; whoever can write to the queue can already queue work.
+
