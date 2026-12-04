@@ -12,7 +12,7 @@ import time
 logger = logging.getLogger(__name__)
 
 
-def _load_engine(device: str = "auto", model_name="cross-encoder/ms-marco-MiniLM-L-6-v2"):
+def _load_engine(device: str = "auto", model_name="cross-encoder/ms-marco-MiniLM-L-6-v2", revision=None):
     """Load the cross-encoder lazily so imports remain torch-free.
 
     ``device`` is passed through untouched -- resolving "auto" needs torch, and
@@ -20,7 +20,7 @@ def _load_engine(device: str = "auto", model_name="cross-encoder/ms-marco-MiniLM
     """
     from backend.rag_engine import RerankingEngine
 
-    return RerankingEngine(device=device, model_name=model_name)
+    return RerankingEngine(device=device, model_name=model_name, revision=revision)
 
 
 class RerankerOverloadedError(RuntimeError):
@@ -209,8 +209,10 @@ class LocalReranker(Reranker):
         batch_max_pairs: int = 256,
         inference_batch_size: int = 16,
         batch_max_pending: int = 1024,
+        model_revision: str | None = None,
     ):
         self.model_name = model_name
+        self.model_revision = model_revision
         self._load_lock = threading.Lock()
         self._coordinator_lock = threading.Lock()
         self._engine = engine
@@ -229,7 +231,10 @@ class LocalReranker(Reranker):
     def _engine_or_load(self):
         with self._load_lock:
             if self._engine is None:
-                self._engine = _load_engine(self.device, self.model_name)
+                if self.model_revision:
+                    self._engine = _load_engine(self.device, self.model_name, revision=self.model_revision)
+                else:
+                    self._engine = _load_engine(self.device, self.model_name)
         return self._engine
 
     def _coordinator_or_none(self, engine):

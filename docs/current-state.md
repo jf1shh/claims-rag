@@ -2,6 +2,17 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Compliance pack, part 3a: model register, pinned model versions, retirement procedure
+
+Enterprise-readiness item 5, third part (first half). Governance gap 6: the model weights are third-party artefacts whose source and licence were recorded nowhere, the image downloaded whatever version a model name pointed at on build day, and there was no written way to replace or retire a model.
+
+- **`docs/governance/model-register.md`**: for the embedding model and the reranker, the publisher, licence (read from the model cards on 2026-12-04), base model, training data named by the card, and the exact commit the image uses. The language model, the evaluation judge and the optional OCR models are marked for a deployment to record. It also holds the procedures for changing a model, retiring one, and retiring the system.
+- **Pinned versions**: `EMBEDDING_MODEL_REVISION` and `RERANKER_MODEL_REVISION`. The Dockerfile sets both before the models are downloaded, so the offline application can load only those commits. Unset elsewhere, so a development machine keeps using its cache as before.
+- **Each answer names its models**: a completed chat's audit event carries the embedding and reranker model names, their revisions when pinned, and the language model when `SYNTHESIS_MODEL` or `LLM_MODEL` is set.
+- **Tests**: `tests/test_model_register.py` (18) ties the register to the Dockerfile, the pre-cache script and `config.py`, and covers the settings, the engines and the audit fields without loading a model.
+- **Not proven here**: that the pinned commits download and load. The sandbox cannot reach the model hub; the `image` workflow's build and end-to-end test are the proof. **Known limits**: licences were read from model cards, not reviewed by counsel; the index still does not record which model wrote each vector; the retirement procedure has not been exercised.
+- Next: document currency (gap 4), then eval rigor.
+
 ## 2026-12-04: Compliance pack, part 2b: legal holds and document retention
 
 Enterprise-readiness item 5, second part (second half). Nothing could stop a document from being deleted once someone with the permission asked, and nothing removed documents when a retention period ended. Governance gap 5 (a retention schedule, NAIC map 3.6) had no mechanism behind it.
@@ -14,7 +25,6 @@ Enterprise-readiness item 5, second part (second half). Nothing could stop a doc
 - **Tests**: `tests/test_legal_hold.py` (40), `tests/test_expire_documents.py` (17), one each in `tests/test_postgres_store.py` and `tests/test_audit_archive.py`. The Compose stack mounts a holds file and its end-to-end test gained seven hold checks (60 in all; the kind run does not set `HELD_CLAIM_ID` and skips them).
 - **Run locally against Postgres and the S3 emulator**: an aged claim was expired by the command (document row, stored object and job rows gone, `claim_purge` with `reason: "retention"` in the chain), `--require-status closed` left a claim the claims system reports as under review, and the held claim was reported `held` and kept.
 - **Not proven**: the retention run on a production-size corpus. **Known limits**: a hold governs this application only (not direct bucket or database access, lifecycle rules or backup expiry); the application cannot know who edited the holds file; upload dates are server-local text, so the cutoff is accurate to a day; there is no automatic schedule.
-- Next: the two open governance gaps (document currency; model provenance register and retirement procedure), then eval rigor.
 
 ## 2026-12-04: Compliance pack, part 2a: audit log archive and expiry
 

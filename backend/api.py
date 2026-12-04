@@ -228,7 +228,9 @@ def register_routes(app, runtime):
     def _get_embedding_engine():
         with runtime.embedding_lock:
             if runtime.embedding_engine is None:
-                runtime.embedding_engine = EmbeddingEngine(model_name=runtime.settings.embedding_model)
+                runtime.embedding_engine = EmbeddingEngine(
+                    model_name=runtime.settings.embedding_model,
+                    revision=getattr(runtime.settings, "embedding_model_revision", None))
             return runtime.embedding_engine
 
 
@@ -392,6 +394,19 @@ def register_routes(app, runtime):
             import logging
             logging.getLogger(__name__).warning("figure check failed: %s", type(exc).__name__)
             return {**result, "answer": str(result.get("answer") or "") + "\n\n---\n\n" + section}
+
+    def model_audit_fields():
+        """Which model versions served this deployment's answers, for the chat audit event:
+        configuration only (names and pinned revisions), never a call to a model server."""
+        settings = runtime.settings
+        fields = {
+            "embedding_model": getattr(settings, "embedding_model", None),
+            "embedding_model_revision": getattr(settings, "embedding_model_revision", None),
+            "reranker_model": getattr(settings, "reranker_model", None),
+            "reranker_model_revision": getattr(settings, "reranker_model_revision", None),
+            "llm_model": getattr(settings, "synthesis_model", None) or getattr(settings, "llm_model", None),
+        }
+        return {key: value for key, value in fields.items() if value}
 
     def guard_audit_fields(result):
         """Metadata-only guard summary for the audit sink: action and finding categories,
@@ -997,6 +1012,7 @@ def register_routes(app, runtime):
                 engine=req.engine,
                 answer=result.get("answer"),
                 sources=[source.get("filename") for source in result.get("sources", [])],
+                **model_audit_fields(),
                 **guard_audit_fields(result),
             )
             return project_result(request, result)
@@ -1053,6 +1069,7 @@ def register_routes(app, runtime):
                        answer=(final_event or {}).get("answer"),
                        sources=[s.get("filename") for s in ((final_event or {}).get("sources") or [])],
                        status=(final_event or {}).get("status"),
+                       **model_audit_fields(),
                        outcome="completed" if final_event is not None else "aborted",
                        **guard_audit_fields(final_event or {}))
             finally:

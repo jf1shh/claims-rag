@@ -1609,3 +1609,18 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **The stack test compared each replica's environment to the shared block with `==`.** Adding `LEGAL_HOLDS_FILE` to the replicas only (the init and test containers do not mount the file) needed that assertion to name the one extra key.
 - **A test appended to `tests/test_postgres_store.py` without `@needs_postgres` errors in the `pytest-linux` job**, which has no database: the `store` fixture fails instead of skipping. The suite had only been run locally with `POSTGRES_DSN` set. Run a changed Postgres test file both ways before pushing.
 - **Deleting a document removes its source file, but a failed second step leaves an orphan.** `collect_source_garbage.py` is the cleanup after a retention run; it now refuses under `hold_everything`.
+
+## 2026-12-04 — Compliance pack, part 3a: model register, pinned model versions, retirement procedure
+
+- **`docs/governance/model-register.md`** (new): register entries, version pinning, and the procedures for changing or retiring a model and retiring the system. NAIC map 1.7, 4.0 and gap 6 updated.
+- **`config.py`**: `EMBEDDING_MODEL_REVISION`, `RERANKER_MODEL_REVISION` (`_revision`). **`backend/rag_engine.py`**: `EmbeddingEngine(revision=)`, `RerankingEngine(revision=)`, `_model_revision`. **`backend/reranker.py`**: `LocalReranker(model_revision=)`. **`app_factory.py`** passes it.
+- **`Dockerfile`**: both revisions set before the pre-cache step. **`scripts/precache_models.py`**: `plan()`, downloads the pinned revisions.
+- **`backend/api.py`**: `model_audit_fields()` on completed chat audit events.
+- **Tests**: `tests/test_model_register.py` (18). **Docs**: `.env.example`, `local-and-production.md`, `docs/architecture.md`, `CONTEXT.md`, one backend rule.
+
+### Debugging History
+
+- **The model hub is not reachable from the sandbox** (`curl` to its API returned no response through the proxy), so commit hashes and licences were read from the model cards through a web fetch, and nothing here could load a pinned model. The first proof is the `image` workflow.
+- **Pinning by default in code was considered and rejected.** The application runs with `HF_HUB_OFFLINE=1`; a development machine whose cache holds a different commit would stop starting. The pin is a setting that the image sets.
+- **The existing reranker tests replace `_load_engine` with a two-argument fake.** The loader gets `revision=` only when one is set, so those fakes and every unpinned caller see the call they always saw.
+- **The hub renamed the reranker repository** (`ms-marco-MiniLM-L-6-v2` to `ms-marco-MiniLM-L6-v2`); the old name still resolves. The register records both; `config.py` keeps the old name so existing caches keep working.

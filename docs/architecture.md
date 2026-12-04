@@ -129,6 +129,14 @@ claims-rag/
 - Alert rules live in `deploy/monitoring/prometheus-alerts.yml`; every rule names only exported metrics and links a section of `docs/operations/incident-runbook.md` (`tests/test_monitoring_rules.py`).
 - Full reference: `docs/operations/backup-restore.md`. Proven on Postgres with pgvector and on an S3 emulator, not on a managed cloud service.
 
+## Model version contract (2026-12-04)
+
+- `EMBEDDING_MODEL_REVISION` and `RERANKER_MODEL_REVISION` (a model hub commit hash, tag or branch; unset means not pinned) select the exact published version of each local model. `Settings.embedding_model_revision` / `reranker_model_revision` validate them.
+- `EmbeddingEngine(model_name, revision=None)` and `RerankingEngine(model_name, device, revision=None)` pass `revision=` to the library only when one is set, from the argument or else from the environment variable, so scripts that build an engine without `Settings` are pinned inside the image too. `LocalReranker(model_revision=)` carries it from `Settings`.
+- The Dockerfile sets both variables before `scripts/precache_models.py` runs, so the build downloads those commits and the offline application can load nothing else.
+- A completed chat's audit event carries `embedding_model`, `reranker_model`, `embedding_model_revision` and `reranker_model_revision` when pinned, and `llm_model` when `SYNTHESIS_MODEL` or `LLM_MODEL` is set. Configuration only: no model server is asked.
+- Register and procedures: `docs/governance/model-register.md`, kept in step with the image by `tests/test_model_register.py`.
+
 ## Legal hold and retention contract (2026-12-04)
 
 - `LEGAL_HOLDS_FILE` is JSON: `{"hold_everything": bool, "holds": [{"claim_id": str, ...text fields}]}` (a bare claim id string is accepted as an entry). `backend/legal_hold.LegalHolds(path)` loads it at startup (`LegalHoldFileError` stops the start) and re-reads it when its modification time or size changes, at most every 5 seconds. A failed re-read keeps the last good copy.

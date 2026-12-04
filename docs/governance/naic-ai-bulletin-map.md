@@ -47,7 +47,7 @@ to a consumer without a person deciding to send it.
 | 1.4 | Proportionate to use and to Degree of Potential Harm | **Built** | The risk profile above. Each output check has a setting so a deployment can tighten or relax it per use case ([`config.py` `ANSWER_GUARD_MODE must be withhold, flag, or off`](../../config.py)). |
 | 1.5 | May be part of ERM, may adopt NIST AI RMF | **Insurer** | No NIST AI RMF crosswalk yet; see [Gaps](#gaps-and-next-steps). |
 | 1.6 | Cover the insurance life cycle | **Built** | Use is limited to claim administration and fraud detection support (the four review modes and question answering). No underwriting, rating, pricing or marketing use. |
-| 1.7 | Cover all AI-system life-cycle phases | **Partial** | Design: [docs/architecture.md](../architecture.md) (locked design decisions with reasons). Development and validation: [docs/build-history.md](../build-history.md), the eval suites under 3.4. Monitoring: the drift monitor compares each rerun with the last accepted run (3.3 c). No written retirement procedure (**Gap**). |
+| 1.7 | Cover all AI-system life-cycle phases | **Partial** | Design: [docs/architecture.md](../architecture.md) (locked design decisions with reasons). Development and validation: [docs/build-history.md](../build-history.md), the eval suites under 3.4. Monitoring: the drift monitor compares each rerun with the last accepted run (3.3 c). Retirement: a written procedure for replacing or retiring a model and for retiring the system, added 2026-12-04 ([model-register.md](model-register.md)). It has not been exercised, and the insurer's own change-approval steps are not in it, so this stays **Partial**. |
 | 1.8 | Cover in-house and vendor systems | **Built** | Every model ClaimsRAG uses is listed under [3.3](#30-risk-management-and-internal-controls), with where it runs. |
 | 1.9 | Notice to impacted consumers | **Insurer** | An internal tool; the insurer decides what notice claimants get. |
 
@@ -87,13 +87,13 @@ to a consumer without a person deciding to send it.
 | Answer generation, conflict and provenance checks | Whatever model the local OpenAI-compatible server has loaded; the dated golden run used `Qwen3-Coder-30B-A3B-Instruct-GGUF` | Local server on the loopback address | [`config.py` `"LLM_BASE_URL", "http://127.0.0.1:13305"`](../../config.py) |
 | Golden-set judge | A local model through the same kind of server | On the host | [ragas_lm_studio.py](../../eval/ragas_lm_studio.py) |
 
-Keyword search (SQLite FTS5) and the claims calculations are deterministic code, not models.
+Keyword search (SQLite FTS5) and the claims calculations are deterministic code, not models. Publisher, licence and the exact pinned version of each model are in the [model register](model-register.md).
 
 ## 4.0 Third-party AI systems and data
 
 | Item | Asks for | Status | Evidence |
 |---|---|---|---|
-| 4.0 | Process for third-party data and AI systems | **Partial** | The default stack has no third-party *service*: every model in the inventory is open-weight and runs on the host. The integration points where a deployment can add a third party are the reranker endpoint (`RERANK_PROVIDER`, `RERANK_ENDPOINT`), the LLM endpoint (`LLM_BASE_URL`), S3 object storage and the OIDC identity provider ([docs/operations/local-and-production.md](../operations/local-and-production.md)). Each one is a vendor the insurer must diligence before switching it on. The model weights themselves are third-party artefacts; their provenance and licences are not yet recorded (**Gap**). |
+| 4.0 | Process for third-party data and AI systems | **Partial** | The default stack has no third-party *service*: every model in the inventory is open-weight and runs on the host. The integration points where a deployment can add a third party are the reranker endpoint (`RERANK_PROVIDER`, `RERANK_ENDPOINT`), the LLM endpoint (`LLM_BASE_URL`), S3 object storage and the OIDC identity provider ([docs/operations/local-and-production.md](../operations/local-and-production.md)). Each one is a vendor the insurer must diligence before switching it on. The model weights themselves are third-party artefacts. Since 2026-12-04 a register records each one's publisher, licence and exact version ([model-register.md](model-register.md)), and the production image loads only the pinned versions ([`Dockerfile` `EMBEDDING_MODEL_REVISION=1110a243fdf4706b3f48f1d95db1a4f5529b4d41`](../../Dockerfile), [`backend/rag_engine.py` `def _model_revision`](../../backend/rag_engine.py)). The language model and the optional OCR models are a deployment's choice and are marked for the insurer to record. |
 | 4.1 | Due diligence on the third party | **Insurer** | |
 | 4.2 | Contract terms: audit rights, regulator cooperation | **Insurer** | |
 | 4.3 | Exercising audit rights | **Insurer** | |
@@ -149,7 +149,9 @@ In rough order of value for a deployment:
 5. **Retention schedule** for the audit log and stored documents (3.6) — **mechanisms done 2026-12-04**: a retention run for claim
    documents, an archive for the audit log, and legal holds ([retention-schedule.md](retention-schedule.md)). What remains is the
    insurer's: the periods, and scheduling the commands.
-6. **Model provenance and licence register** (4.0), and a written retirement procedure (1.7).
+6. **Model provenance and licence register** (4.0), and a written retirement procedure (1.7) — **done 2026-12-04** for the
+   models this repository ships ([model-register.md](model-register.md)). Left for a deployment: the entry for its language
+   model, the OCR models if that fallback is enabled, and a first run of the retirement procedure.
 7. **NIST AI RMF crosswalk** (1.5), if the insurer's program is built on it.
 
 ## How the evidence stays true
