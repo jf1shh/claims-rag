@@ -98,6 +98,8 @@ suite, advisory-only stance. This matches Phase 6.3 "compliance evidence" in `cu
 
 ### Paused (low hiring signal for this search)
 
+> **Resumed 2026-12-04** by owner decision (enterprise-readiness goal). The order is in the 2026-12-04 section of `docs/current-state.md`.
+
 Phase 6.1 Postgres/HTTP load A/B, reranker batching tuning, OIDC against a real IdP, KMS, and
 cutover (6.4). These stay recorded in `current-state.md` and resume after an offer or if a target
 company asks.

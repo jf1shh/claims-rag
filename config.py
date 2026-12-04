@@ -164,6 +164,10 @@ class Settings:
     # Wall-clock cap on a whole /api/chat/stream response (a stalled reader must not hold a slot).
     max_stream_seconds: int = 300
     simulation_mode: bool = True
+    # 2026-12-04: production refuses per-node state (SQLite index, documents on
+    # local disk, an in-memory ingestion queue) unless this is set. It exists
+    # for a single-node pilot; it is not a supported multi-replica profile.
+    production_allow_local_state: bool = False
     auth_providers: tuple[str, ...] = ("development",)  # "development" | "oidc" | "service-accounts" (Phase 4.1)
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
@@ -315,6 +319,7 @@ class Settings:
             request_timeout_seconds=_int(env.get("REQUEST_TIMEOUT_SECONDS"), 120, "REQUEST_TIMEOUT_SECONDS"),
             max_stream_seconds=_int(env.get("MAX_STREAM_SECONDS"), 300, "MAX_STREAM_SECONDS"),
             simulation_mode=_bool(env.get("SIMULATION_MODE"), True),
+            production_allow_local_state=_bool(env.get("PRODUCTION_ALLOW_LOCAL_STATE"), False),
             auth_providers=tuple(
                 provider.strip().lower()
                 for provider in env.get("AUTH_PROVIDERS", "development").split(",")
@@ -426,6 +431,23 @@ class Settings:
                 raise ValueError("OBJECT_STORAGE_BUCKET is required for S3 production")
             if any(origin.startswith("http://localhost") or origin.startswith("http://127.0.0.1") for origin in self.cors_origins):
                 raise ValueError("production CORS_ORIGINS cannot use localhost origins")
+            if not self.production_allow_local_state:
+                override = "set PRODUCTION_ALLOW_LOCAL_STATE=true only for a single-node pilot"
+                if self.vector_store != "postgres":
+                    raise ValueError(
+                        "VECTOR_STORE must be postgres in production: the SQLite store has no tenant "
+                        f"row-level security and cannot be shared between replicas ({override})"
+                    )
+                if self.object_storage_provider != "s3":
+                    raise ValueError(
+                        "OBJECT_STORAGE_PROVIDER must be s3 in production: filesystem storage keeps "
+                        f"source documents on one node's disk ({override})"
+                    )
+                if self.ingestion_mode == "async" and self.queue_provider != "sqs":
+                    raise ValueError(
+                        "QUEUE_PROVIDER must be sqs when INGESTION_MODE is async in production: the "
+                        f"in-process queue loses queued jobs on restart ({override})"
+                    )
 
 
 def get_settings() -> Settings:

@@ -82,9 +82,11 @@ def check_lint(root: Path) -> list[Finding]:
     return [Finding("lint", "error", True, "ruff check found violations", tuple(lines[:3]))]
 
 
-# Reviewed dependency-audit exceptions: known vulnerabilities with no upstream
-# fix, where the vulnerable code path was traced by hand and confirmed
-# unreachable from this app's actual usage (not just "no fix yet, ignore it").
+# Reviewed dependency-audit exceptions: known vulnerabilities where the
+# vulnerable code path was traced by hand and confirmed unreachable from this
+# app's actual usage (not just "no fix yet, ignore it"). An entry here also
+# keeps a finding advisory once a fix is published, so only add one with the
+# evidence written out; prefer moving the pin.
 # Findings are still reported (never silently suppressed) so the gate output
 # stays a complete audit trail; the annotation is the evidence the F8 matrix
 # calls for. Re-review whenever requirements.txt's ragas/diskcache pins move,
@@ -110,12 +112,18 @@ _DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS = {
 def check_dependency_audit(root: Path) -> list[Finding]:
     """Runs `pip-audit` against requirements.txt (F8: P0 dependency vulnerability
     audit). pip-audit's default (PyPI Advisory DB) JSON output carries no
-    severity field, so there is no reliable signal to tier findings into
-    critical/high vs low/medium — every finding is reported as advisory
-    (non-blocking) until a severity source is wired in. Findings with no
-    upstream fix and a hand-verified unreachable code path are annotated as
-    reviewed exceptions (_DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS) rather than
-    silently ignored. See the deferred findings in docs/enterprise-migration.md."""
+    severity field, so findings are tiered by what the maintainer can do about
+    them instead (2026-12-04):
+
+    * a vulnerability with a published fix version is **blocking** -- the pin
+      can be moved, so the gate fails until it is (or until the id is added to
+      _DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS with a written reason);
+    * a vulnerability with no published fix is advisory;
+    * a reviewed exception is advisory and annotated, never silently dropped.
+
+    Why blocking: with every finding advisory, ten published pypdf fixes sat
+    unnoticed for weeks on the upload path. See the deferred findings in
+    docs/enterprise-migration.md."""
     requirements = root / "requirements.txt"
     if not requirements.exists():
         return []
@@ -143,11 +151,12 @@ def check_dependency_audit(root: Path) -> list[Finding]:
             fix = f"fix: {', '.join(fix_versions)}" if fix_versions else "no fix published yet"
             exception = _DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS.get(vuln_id)
             suffix = f"; {exception}" if exception else ""
+            blocking = bool(fix_versions) and exception is None
             findings.append(
                 Finding(
                     "dependency-audit",
-                    "warning",
-                    False,
+                    "error" if blocking else "warning",
+                    blocking,
                     f"{name}=={version} has known vulnerability {vuln_id} ({fix}){suffix}",
                     (vuln_id,),
                 )

@@ -307,6 +307,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or get_settings()
     resolved.validate_for_environment()
     configure_logging(resolved.log_level)
+    if resolved.app_env == "production" and resolved.production_allow_local_state:
+        logging.getLogger(__name__).warning(
+            "PRODUCTION_ALLOW_LOCAL_STATE is set: production is running with per-node state "
+            "(vector_store=%s, object_storage=%s, queue=%s). Single-node pilot only; do not run replicas.",
+            resolved.vector_store, resolved.object_storage_provider, resolved.queue_provider,
+        )
     for path in (resolved.rag_db_path, resolved.jobs_db_path, resolved.audit_log_path):
         path.parent.mkdir(parents=True, exist_ok=True)
     dependencies = build_dependencies(resolved)

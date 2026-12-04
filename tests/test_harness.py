@@ -39,31 +39,68 @@ def test_given_no_requirements_file_when_dependency_audit_gate_runs_then_no_find
     assert run_gate("dependency-audit", tmp_path) == []
 
 
-def test_given_pip_audit_reports_a_vulnerability_when_dependency_audit_gate_runs_then_finding_is_advisory(
+def _fake_pip_audit(monkeypatch: pytest.MonkeyPatch, report: dict) -> None:
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout=json.dumps(report), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+def test_given_a_vulnerability_with_a_published_fix_when_dependency_audit_gate_runs_then_finding_is_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     (tmp_path / "requirements.txt").write_text("urllib3==1.24.1\n", encoding="utf-8")
-    fake_report = {
-        "dependencies": [
-            {
-                "name": "urllib3",
-                "version": "1.24.1",
-                "vulns": [{"id": "PYSEC-2019-133", "fix_versions": ["1.24.2"]}],
-            }
-        ]
-    }
-
-    def fake_run(*args, **kwargs):
-        return subprocess.CompletedProcess(args, 1, stdout=json.dumps(fake_report), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    _fake_pip_audit(
+        monkeypatch,
+        {
+            "dependencies": [
+                {
+                    "name": "urllib3",
+                    "version": "1.24.1",
+                    "vulns": [{"id": "PYSEC-2019-133", "fix_versions": ["1.24.2"]}],
+                }
+            ]
+        },
+    )
     findings = run_gate("dependency-audit", tmp_path)
     assert len(findings) == 1
     finding = findings[0]
     assert finding.rule_id == "dependency-audit"
-    assert not finding.blocking
+    assert finding.blocking
+    assert finding.severity == "error"
     assert "urllib3==1.24.1" in finding.message
+    assert "fix: 1.24.2" in finding.message
     assert "PYSEC-2019-133" in finding.evidence
+
+
+def test_given_a_vulnerability_with_no_published_fix_when_dependency_audit_gate_runs_then_finding_is_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "requirements.txt").write_text("somepkg==1.0.0\n", encoding="utf-8")
+    _fake_pip_audit(
+        monkeypatch,
+        {"dependencies": [{"name": "somepkg", "version": "1.0.0", "vulns": [{"id": "PYSEC-0000-1", "fix_versions": []}]}]},
+    )
+    findings = run_gate("dependency-audit", tmp_path)
+    assert len(findings) == 1
+    assert not findings[0].blocking
+    assert findings[0].severity == "warning"
+    assert "no fix published yet" in findings[0].message
+
+
+def test_given_a_reviewed_exception_gains_a_fix_when_dependency_audit_gate_runs_then_finding_stays_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "requirements.txt").write_text("ragas==0.4.3\n", encoding="utf-8")
+    _fake_pip_audit(
+        monkeypatch,
+        {"dependencies": [{"name": "ragas", "version": "0.4.3", "vulns": [{"id": "PYSEC-2026-3046", "fix_versions": ["0.4.4"]}]}]},
+    )
+    findings = run_gate("dependency-audit", tmp_path)
+    assert len(findings) == 1
+    assert not findings[0].blocking
+    assert "fix: 0.4.4" in findings[0].message
+    assert "reviewed 2026-09-02" in findings[0].message
 
 
 def test_given_a_reviewed_exception_vuln_id_when_dependency_audit_gate_runs_then_message_is_annotated(

@@ -239,19 +239,78 @@ def test_given_production_with_development_auth_then_validation_fails():
         settings.validate_for_environment()
 
 
+_PRODUCTION_ENV = {
+    "APP_ENV": "production",
+    "SIMULATION_MODE": "false",
+    "CORS_ORIGINS": "https://claims.example.com",
+    "AUTH_PROVIDERS": "oidc",
+    "OIDC_ISSUER": "https://idp.example.com",
+    "OIDC_CLIENT_ID": "app-1",
+    "VECTOR_STORE": "postgres",
+    "POSTGRES_DSN": "postgresql://claims@db.internal/claims",
+    "OBJECT_STORAGE_PROVIDER": "s3",
+    "OBJECT_STORAGE_BUCKET": "claims-documents",
+}
+
+
 def test_given_production_with_oidc_auth_then_validation_passes():
-    settings = Settings.from_env(
-        {
-            "APP_ENV": "production",
-            "SIMULATION_MODE": "false",
-            "CORS_ORIGINS": "https://claims.example.com",
-            "AUTH_PROVIDERS": "oidc",
-            "OIDC_ISSUER": "https://idp.example.com",
-            "OIDC_CLIENT_ID": "app-1",
-        }
-    )
+    settings = Settings.from_env(_PRODUCTION_ENV)
     settings.validate_for_environment()
     assert settings.auth_providers == ("oidc",)
+    assert settings.production_allow_local_state is False
+
+
+def test_given_production_with_sqlite_vector_store_then_validation_fails():
+    env = {k: v for k, v in _PRODUCTION_ENV.items() if k not in {"VECTOR_STORE", "POSTGRES_DSN"}}
+    with pytest.raises(ValueError, match="VECTOR_STORE must be postgres in production"):
+        Settings.from_env(env).validate_for_environment()
+
+
+def test_given_production_with_filesystem_object_storage_then_validation_fails():
+    env = {k: v for k, v in _PRODUCTION_ENV.items() if not k.startswith("OBJECT_STORAGE")}
+    with pytest.raises(ValueError, match="OBJECT_STORAGE_PROVIDER must be s3 in production"):
+        Settings.from_env(env).validate_for_environment()
+
+
+def test_given_production_async_ingestion_on_the_in_process_queue_then_validation_fails():
+    settings = Settings.from_env({**_PRODUCTION_ENV, "INGESTION_MODE": "async"})
+    with pytest.raises(ValueError, match="QUEUE_PROVIDER must be sqs"):
+        settings.validate_for_environment()
+
+
+def test_given_production_async_ingestion_on_sqs_then_validation_passes():
+    Settings.from_env(
+        {
+            **_PRODUCTION_ENV,
+            "INGESTION_MODE": "async",
+            "QUEUE_PROVIDER": "sqs",
+            "SQS_QUEUE_URL": "https://sqs.us-east-1.amazonaws.com/123456789012/ingest",
+        }
+    ).validate_for_environment()
+
+
+def test_given_production_sync_ingestion_then_the_in_process_queue_is_accepted():
+    # Sync ingestion never enqueues, so the unused default queue is not a risk.
+    settings = Settings.from_env(_PRODUCTION_ENV)
+    assert settings.ingestion_mode == "sync"
+    assert settings.queue_provider == "in-process"
+    settings.validate_for_environment()
+
+
+def test_given_production_with_explicit_local_state_override_then_validation_passes():
+    env = {
+        k: v
+        for k, v in _PRODUCTION_ENV.items()
+        if k not in {"VECTOR_STORE", "POSTGRES_DSN"} and not k.startswith("OBJECT_STORAGE")
+    }
+    settings = Settings.from_env({**env, "INGESTION_MODE": "async", "PRODUCTION_ALLOW_LOCAL_STATE": "true"})
+    settings.validate_for_environment()
+    assert settings.production_allow_local_state is True
+
+
+def test_given_staging_with_local_state_then_validation_passes():
+    # The rule is production-only: staging and development keep the local profile.
+    Settings.from_env({"APP_ENV": "staging"}).validate_for_environment()
 
 
 def test_given_claim_acls_file_when_parsed_then_path_is_configured():

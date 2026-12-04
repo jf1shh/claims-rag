@@ -52,9 +52,10 @@ jobs:
 
       # Deterministic foundation gates (backend/harness.py): secrets/specs/docs/
       # lint plus the dependency-audit (pip-audit) and static-security (bandit)
-      # sensors. Advisory findings print but don't fail the build; only a
-      # blocking finding (currently: any HIGH severity + HIGH confidence bandit
-      # result) does.
+      # sensors. Advisory findings print but don't fail the build; a blocking
+      # finding does: any HIGH severity + HIGH confidence bandit result, or a
+      # pip-audit vulnerability that has a published fix version and is not a
+      # reviewed exception in backend/harness.py.
       - name: Run foundation gates
         run: .venv/bin/python scripts/run_foundation_gates.py --mode gate
 
