@@ -148,10 +148,29 @@ Defaults are in `.env.example`; values are read once at startup.
 | `POSTGRES_STATEMENT_TIMEOUT_MS` | 30000 (min 1000) | Server-side `statement_timeout` set on every pooled connection. |
 | `POSTGRES_POOL_MAX_SIZE` | 10 | Connections per `PostgresVectorStore` (one store per process). Size it against `max_connections` x worker processes. |
 | `POSTGRES_POOL_TIMEOUT_SECONDS` | 10 | How long a checkout waits before raising `PoolTimeout`. |
+| `STATE_POOL_MAX_SIZE` | 5 | Connections in the shared-state pool (`STATE_STORE=postgres`), separate from the vector store's pool. Budget `POSTGRES_POOL_MAX_SIZE + STATE_POOL_MAX_SIZE` per process against `max_connections`. |
 | `CHAT_DEADLINE_SECONDS` | 180 | Overall budget for a non-streaming `/api/chat`, shared by planning, synthesis and the answer checks. A request that runs out gets a 504. It can overshoot by at most one socket read timeout. |
 | `LLM_CHECK_TIMEOUT_SECONDS` | 30 | Per-call timeout for the provenance and conflict check stages. A timeout there degrades the check; it does not fail the answer. |
 | `SQS_VISIBILITY_TIMEOUT_SECONDS` | 60 | Visibility timeout for dequeued ingestion messages. The worker extends it every half period while parsing and renews the job claim (lease = 2x this value). |
 | `JOB_RETENTION_DAYS` | 30 (min 1) | Terminal ingestion job rows (indexed, failed, deleted) older than this are deleted at startup, hourly by the ingestion worker, and by `scripts/purge_claim.py --sweep-jobs`. |
+
+## Running more than one replica
+
+`STATE_STORE=postgres` (2026-12-04) moves the three pieces of state that used to live on one node into `POSTGRES_DSN`, on tables created by Alembic migration `0004` (`backend/pg_state.py`). Run `alembic upgrade head` before starting the new version.
+
+| State | `STATE_STORE=local` | `STATE_STORE=postgres` |
+|---|---|---|
+| Ingestion job records | `jobs.db` (SQLite) | `ingestion_jobs`, keyed by `(tenant_id, job_id)`. Any replica answers `GET /api/jobs/{id}`; two workers racing for a job are settled by one `UPDATE`. |
+| Rate limit window | process memory, so N replicas allow N times `RATE_LIMIT_MAX_REQUESTS` | `rate_limit_hits`: one sliding window per principal for all replicas, timed by the database clock. Keys are stored as SHA-256 digests. |
+| Audit log | `AUDIT_LOG_PATH` (JSONL on the node's disk) | `audit_events`: append-only (a trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`) and hash-chained per tenant. |
+
+- **Readiness**: `/health/ready` adds a `state` check, so a replica that cannot reach the state tables is taken out of rotation.
+- **Database outage**: the rate limiter falls back to an in-process window on each node and logs a warning, retrying the database every 5 seconds. Audit writes do not fall back: an action that cannot be audited fails, as with the JSONL sink.
+- **Verifying the audit log**: `python scripts/verify_audit_chain.py` recomputes the chain for `TENANT_ID` and exits 1 at the first edited, removed or reordered row. It prints `events` and `head_hash`. The chain alone cannot show that the newest rows were removed, so store those two values outside the database and pass them to the next run with `--expect-events` and `--expect-head`.
+- **Audit retention**: the append-only trigger also blocks retention deletes. Expiring old audit rows is a deliberate operator action (archive, then drop the trigger inside a change-controlled migration); the application never deletes audit events.
+- **Existing local state is not migrated.** Job rows expire after `JOB_RETENTION_DAYS` anyway; keep the old `audit.log.jsonl` as its own archived record.
+- **Still per node, by design**: the chat and upload concurrency caps (`MAX_CONCURRENT_*`) protect one node's CPU and LLM slots; the reranker batch queue; the JWKS and model-list caches. The in-process ingestion queue is per node too, which is why production async ingestion requires SQS.
+- **Still one tenant per process**: `TENANT_ID` is fixed at startup. Serving several tenants means one deployment (or one set of replicas) per tenant against the same database; row-level security keeps them apart.
 
 ## Purging a claim
 
@@ -183,6 +202,6 @@ Keep `rag_store.db`, `stored_documents/`, `.env`, model caches, logs, and audit 
 
 The current SQLite/filesystem profile is a development and evaluation profile. A production deployment must complete the enterprise migration phases for Postgres/pgvector with tenant isolation, durable encrypted object storage, async ingestion, verified authentication, authorization, audit logging, rate limits, observability, backups, and retention/deletion controls.
 
-`APP_ENV=production` enforces the first three of these at startup (2026-12-04): it refuses to start unless `VECTOR_STORE=postgres` and `OBJECT_STORAGE_PROVIDER=s3`, and unless `QUEUE_PROVIDER=sqs` when `INGESTION_MODE=async`. `PRODUCTION_ALLOW_LOCAL_STATE=true` lifts the rule for a single-node pilot and logs a warning at startup; never run replicas with it. `APP_ENV=staging` is not restricted. The job store, rate limiter and audit log are still per-node in every profile (next on the roadmap).
+`APP_ENV=production` enforces the first three of these at startup (2026-12-04): it refuses to start unless `VECTOR_STORE=postgres`, `OBJECT_STORAGE_PROVIDER=s3` and `STATE_STORE=postgres`, and unless `QUEUE_PROVIDER=sqs` when `INGESTION_MODE=async`. `PRODUCTION_ALLOW_LOCAL_STATE=true` lifts the rule for a single-node pilot and logs a warning at startup; never run replicas with it. `APP_ENV=staging` is not restricted. See Running more than one replica below.
 
 The assistant remains a research aid. Coverage, fraud, payment, denial, referral, and reserve decisions remain human-owned or belong to an explicitly integrated external system.

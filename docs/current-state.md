@@ -2,6 +2,20 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: multi-replica state in Postgres (`STATE_STORE=postgres`)
+
+Enterprise-readiness item 1. Job records, the rate-limit window and the audit log can now live in Postgres, so more than one API replica (and a separate worker) agree on them. `v2.0.0` was published the same day at `535c866`, before this change; it is not in that release.
+
+- `backend/pg_state.py`: `PgStatePool`, `PostgresJobStore`, `PostgresRateLimiter`, `PostgresAuditSink`. Alembic `0004` adds `ingestion_jobs`, `rate_limit_hits` and `audit_events`, each with forced row-level security.
+- The audit table is append-only (trigger) and hash-chained per tenant; `scripts/verify_audit_chain.py` checks it.
+- `STATE_STORE` (`local` default | `postgres`) and `STATE_POOL_MAX_SIZE`. Production now also requires `STATE_STORE=postgres`. `/health/ready` gains a `state` check.
+- Operator notes: `docs/operations/local-and-production.md`, "Running more than one replica". Contract: `docs/architecture.md`, "Shared state contract". Rules: two new entries in `.claude/rules/backend-constraints.md`.
+- Verified against a local PostgreSQL 16 + pgvector 0.6.0: `alembic upgrade head` and a `0004 → 0003 → 0004` round trip clean; `tests/test_pg_state.py` 30 passed (two replicas sharing one allowance, 8 workers racing for one claim, 40 concurrent audit appends, tamper detection, RLS as a restricted role, two app replicas end to end). Full suite: see the build-history entry.
+
+Not done here: the tenant is still fixed per process (one deployment per tenant), and existing `jobs.db` / `audit.log.jsonl` contents are not migrated.
+
+Enterprise-readiness order from here: observability (metrics, tracing), then live infrastructure proof, a claims-source adapter, the compliance pack, and evaluation rigor. Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column.
+
 ## 2026-12-04: enterprise-readiness review; dependency and production-config hardening
 
 A repo review against the goal "enterprise ready and robust for wide deployment" found the application layer strong and the deployment layer unproven. The platform items paused on 2026-10-16 (see What's Next) are **resumed**; the order agreed with the owner is below.
@@ -86,6 +100,7 @@ As of September 6, the authoritative state is [portfolio-hardening.md](portfolio
 * Claims queue served from a single source of truth (`GET /api/claims` in `backend/app.py`, backed by `agentic_router.CLAIMS_DATA`) — the frontend fetches it at startup instead of holding its own hardcoded copy.
 * Verified live end-to-end against a real LM Studio model (`qwen2.5-14b-instruct-1m`): planner decomposition, guaranteed claim-dossier chunk loading, and grounded synthesis with a cited source all confirmed via the actual Pipeline Trace panel, not just unit-level checks.
 * pytest suite (`tests/`) passing in GitHub Actions CI on hosted `ubuntu-latest` with model downloads disabled and an empty model cache (verified 2026-10-09: `pytest-linux` 660 passed / 17 skipped / 1 xfailed; `postgres` 676 passed / 1 skipped / 1 xfailed, PG parity 0.98 @ 0.9). Repo is public (again, since 2026-10-09) with an MIT `LICENSE`, pinned `requirements.txt`, a recorded demo GIF, and 8 discoverability topics. No Windows CI leg.
+* Tagged `v2.0.0` GitHub release (2026-12-04, commit `535c866`): first release since v1.0.0; a major version because the license (AGPL-3.0), the document API (per-scope keys) and the production config changed.
 * Tagged `v1.0.0` GitHub release (commit `b564b04`) — first stable, citable version. Release notes summarize retrieval architecture, the agentic router, the measured eval numbers (Context Precision/Recall/Faithfulness/Correctness), and the tests/CI/security hardening.
 * Source publication now stages immutable bytes before the database transaction; regressions verify a failed replacement preserves the old source/index.
 * All claim-queue/estimate-table rendering in `frontend/app.js` uses `.textContent`/`.classList` rather than `innerHTML` string interpolation (Phase 16 closed the one remaining gap in the Phase 10 XSS-prevention pattern) — no dynamic field anywhere in the frontend is interpolated into HTML unescaped.

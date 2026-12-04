@@ -387,7 +387,13 @@ def register_routes(app, runtime):
 
     @app.get("/health/ready")
     def health_ready():
-        payload, status_code = ready_status({"database": lambda: runtime.vector_store._connect().close()})
+        checks = {"database": lambda: runtime.vector_store._connect().close()}
+        # STATE_STORE=postgres: a replica that cannot reach job records, the
+        # rate-limit window and the audit log must not receive traffic.
+        state_pool = getattr(runtime, "_state_pool", None)
+        if state_pool is not None:
+            checks["state"] = state_pool.ping
+        payload, status_code = ready_status(checks)
         return JSONResponse(content=payload, status_code=status_code)
 
 
