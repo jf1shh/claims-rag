@@ -38,9 +38,18 @@ the candidate pool on your pgvector version.
 Every run asks the planner (EXPLAIN) whether the HNSW read went through the HNSW index,
 before and after each tenant's queries, and reports it as `hnsw_plan_uses_index`. With a
 small tenant the planner may prefer the tenant's B-tree and a sort: that answer is exact,
-and its recall of 1.0 says nothing about the index. A run with `--min-recall` or
-`--min-related-recall` fails when the index was not used. The tables are analysed after a
-seed or a retirement, so the plan does not change part-way through a measurement.
+and its recall of 1.0 says nothing about the index. So there are two questions, and two ways
+to run:
+
+* what a search returns, with the planner left alone (the default). `--require-index` fails
+  the run when the planner did not use the index;
+* what the index returns when it is used: `--force-index` makes any plan that sorts
+  prohibitively expensive for the HNSW store's connections (`enable_sort = off`), so the
+  rows have to come from the index in order. This is what a larger tenant gets, where the
+  planner does choose the index.
+
+The tables are analysed after a seed or a retirement, so the plan does not change part-way
+through a measurement.
 
 Run:
   python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
@@ -179,8 +188,15 @@ def _percentile(values: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(round(share * (len(ordered) - 1))))]
 
 
+def with_sorts_disabled(dsn: str) -> str:
+    """`dsn` with `enable_sort = off` for every connection made from it (a URL DSN is expected)."""
+    separator = "&" if "?" in dsn else "?"
+    return f"{dsn}{separator}options=-c%20enable_sort%3Doff"
+
+
 def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: int, pool: int,
-            hnsw_candidates: int, iterative_scan: str | None = None, ef_search: int | None = None) -> dict:
+            hnsw_candidates: int, iterative_scan: str | None = None, ef_search: int | None = None,
+            force_index: bool = False) -> dict:
     """Runs the same queries through an exact-mode and an hnsw-mode store per
     tenant and compares what comes back."""
     latency = {"exact": [], "hnsw": []}
@@ -194,8 +210,8 @@ def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: 
     for tenant in tenants:
         stores = {
             "exact": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="exact"),
-            "hnsw": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="hnsw",
-                                        hnsw_candidates=hnsw_candidates),
+            "hnsw": PostgresVectorStore(dsn=with_sorts_disabled(dsn) if force_index else dsn, tenant_id=tenant,
+                                        vector_search_mode="hnsw", hnsw_candidates=hnsw_candidates),
         }
         if iterative_scan:
             stores["hnsw"].hnsw_iterative_scan = iterative_scan
@@ -287,6 +303,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="measure this hnsw.iterative_scan mode instead of the store's own (pgvector 0.8.0+)")
     parser.add_argument("--ef-search", type=int, default=None,
                         help="measure with hnsw.ef_search set to this (1 to 1000) instead of the store's own")
+    parser.add_argument("--force-index", action="store_true",
+                        help="measure the index itself: make sorting plans prohibitively expensive for the HNSW "
+                             "store, so the planner cannot answer from the tenant's B-tree and a sort")
+    parser.add_argument("--require-index", action="store_true",
+                        help="exit 1 when the planner did not read through the HNSW index on every plan check")
     parser.add_argument("--log-every", type=int, default=10_000)
     parser.add_argument("--out", default=None, help="write the result as JSON to this path")
     parser.add_argument("--min-recall", type=float, default=None,
@@ -325,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         # Fewer documents in force per topic means more queries whose exact results are padded
         # with unrelated documents: read `recall_related`, not `recall_at_pool`, for this run.
     result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
-                          args.hnsw_candidates, args.iterative_scan, args.ef_search))
+                          args.hnsw_candidates, args.iterative_scan, args.ef_search, args.force_index))
+    result["index_forced"] = args.force_index
     result["iterative_scan"] = args.iterative_scan or PostgresVectorStore.hnsw_iterative_scan
     result["ef_search_override"] = args.ef_search
     result["pgvector"] = pgvector_version(args.postgres_dsn)
@@ -334,8 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
-    enforced = args.min_recall is not None or args.min_related_recall is not None
-    if enforced and not result["hnsw_plan_uses_index"]:
+    if args.require_index and not result["hnsw_plan_uses_index"]:
         print("FAIL: the planner did not read through the HNSW index on every check "
               f"({result['hnsw_plan']}), so the recall figures do not describe the index", file=sys.stderr)
         return 1
