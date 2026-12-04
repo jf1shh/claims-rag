@@ -2,6 +2,18 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Compliance pack, part 2a: audit log archive and expiry
+
+Enterprise-readiness item 5, second part (first half). The audit log could only grow: the append-only trigger blocked every delete, and the documented way out was to drop the trigger by hand, after which the hash chain no longer verified.
+
+- **`scripts/archive_audit_log.py`** (`backend/audit_archive.py`): `export` writes a tenant's events up to a cutoff to a hash-chained archive file and a manifest; `verify` checks archives from the files alone; `prune` deletes exactly one verified archive's events and records a checkpoint in the same transaction. It refuses a damaged archive, a damaged live chain, another tenant's archive, an out-of-order archive and events younger than `--min-age-days`.
+- **Checkpoints** (Alembic `0005`, `audit_checkpoints`, append-only and tenant-isolated): the live chain starts from the newest one. `verify_chain` reports `archived_events` and still counts every event ever recorded; `scripts/verify_audit_chain.py --archive FILE...` verifies the whole history, archives first, then the table.
+- **The restore drill** follows checkpoints, so a pruned database still passes it.
+- **Guide**: `docs/operations/audit-retention.md`. **Tests**: `tests/test_audit_archive.py` (24, all need Postgres; two run as non-superuser roles), four additions to `tests/test_restore_drill.py`.
+- **Run `alembic upgrade head`** before starting this version: the audit sink reads `audit_checkpoints`.
+- **Not proven**: write-once storage for the archive files, and volumes beyond test size (the export streams with a server-side cursor; the prune is one `DELETE`).
+- Next: legal holds and document retention with a retention schedule, then the two open governance gaps, then eval rigor.
+
 ## 2026-12-04: Compliance pack, part 1: backup and restore, alerts, incident runbook
 
 Enterprise-readiness item 5, first of three parts. Backups, restores and incident response were "deployment responsibilities" with nothing to run or read.

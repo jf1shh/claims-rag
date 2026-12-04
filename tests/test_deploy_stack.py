@@ -210,7 +210,8 @@ def test_given_the_image_then_it_contains_what_the_stack_runs_inside_it():
 def test_given_the_image_then_it_contains_the_backup_tools_the_ci_drill_runs():
     dockerfile = (STACK.parents[1] / "Dockerfile").read_text(encoding="utf-8")
     workflow = (STACK.parents[1] / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
-    for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py"):
+    for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py",
+                   "scripts/archive_audit_log.py"):
         assert script in dockerfile, f"{script} is not copied into the image"
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py"):
         assert f"python {script}" in workflow, f"the image workflow no longer runs {script}"

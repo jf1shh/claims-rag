@@ -67,6 +67,7 @@ claims-rag/
 │   ├── ocr_fallback_worker.py  ← standalone Docling OCR entry point, run under .venv-docling/ (2026-10-31)
 ├── scripts/
 │   ├── setup_docling_ocr.sh    ← builds .venv-docling/ (Python 3.13, CPU torch+torchvision, then docling) (2026-10-31)
+│   ├── archive_audit_log.py    ← export / verify / prune old audit events; leaves a checkpoint (2026-12-04)
 │   ├── restore_drill.py        ← backup-and-restore drill for the Postgres state: dump, restore, compare (2026-12-04)
 │   ├── reconcile_storage.py    ← index against document storage after a restore; undelete on a versioned bucket (2026-12-04)
 ├── deploy/monitoring/          ← Prometheus alert rules and their promtool unit tests (2026-12-04)
@@ -139,6 +140,15 @@ back to an in-process window when the database is unreachable) and `PostgresAudi
 `payload` is the canonical JSON text that was hashed, stored as `text` because `jsonb` would
 reorder it; `hash = sha256(prev_hash + "\n" + payload)`, genesis `"0" * 64`, one chain per tenant,
 appends serialised by an advisory lock.
+
+Archiving (Alembic `0005`, `backend/audit_archive.py`): `export(pool, before, out_dir)` writes a
+tenant's events up to a cutoff as gzip JSON lines plus a manifest and deletes nothing;
+`verify_archive` and `verify_history` check archives from the files alone; `prune(pool, archive,
+min_age_days=)` deletes exactly one verified archive's events and inserts an `audit_checkpoints`
+row in the same transaction (trigger disabled and re-enabled inside it, table owner only).
+`chain_start(conn, tenant_id)` returns the newest checkpoint's `(head_hash, events_archived)` or
+the genesis hash and 0: `record` chains from it when the table is empty, `verify_chain` starts
+from it and reports `archived_events`, and `events` keeps counting every event ever recorded.
 
 ## Metrics contract (2026-12-04)
 

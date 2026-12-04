@@ -496,7 +496,8 @@ class PostgresAuditSink(AuditSink):
             row = conn.execute(
                 "SELECT hash FROM audit_events WHERE tenant_id = %s ORDER BY seq DESC LIMIT 1", (tenant_id,)
             ).fetchone()
-            prev_hash = row["hash"] if row else AUDIT_GENESIS_HASH
+            # With every older event archived, the chain continues from the checkpoint.
+            prev_hash = row["hash"] if row else chain_start(conn, tenant_id)[0]
             conn.execute(
                 "INSERT INTO audit_events (tenant_id, recorded_at, event, request_id, payload, prev_hash, hash) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -526,10 +527,16 @@ class PostgresAuditSink(AuditSink):
         `ok` is False at the first row whose `prev_hash` is not the previous
         row's hash (a removed or reordered row) or whose `hash` does not match
         its payload (an edited row).
+
+        When older events have been archived (`scripts/archive_audit_log.py`),
+        the walk starts from the newest checkpoint: `events` still counts every
+        event the tenant ever recorded, and `archived_events` says how many of
+        them now live in archive files. Rows deleted without a checkpoint leave
+        the first remaining row with a `prev_hash` that matches nothing.
         """
-        expected_prev = AUDIT_GENESIS_HASH
-        events = 0
         with self._pool.transaction() as conn:
+            expected_prev, archived = chain_start(conn, self._pool.tenant_id)
+            events = archived
             with conn.cursor(name="audit_verify") as cursor:
                 cursor.itersize = 1000
                 cursor.execute(
@@ -538,12 +545,14 @@ class PostgresAuditSink(AuditSink):
                 )
                 for row in cursor:
                     if row["prev_hash"] != expected_prev:
-                        return _chain_result(False, events, expected_prev, row["seq"], "broken link to previous event")
+                        return {**_chain_result(False, events, expected_prev, row["seq"], "broken link to previous event"),
+                                "archived_events": archived}
                     if row["hash"] != audit_event_hash(row["prev_hash"], row["payload"]):
-                        return _chain_result(False, events, expected_prev, row["seq"], "payload does not match hash")
+                        return {**_chain_result(False, events, expected_prev, row["seq"], "payload does not match hash"),
+                                "archived_events": archived}
                     expected_prev = row["hash"]
                     events += 1
-        return _chain_result(True, events, expected_prev, None, None)
+        return {**_chain_result(True, events, expected_prev, None, None), "archived_events": archived}
 
 
     def hash_at(self, position: int) -> str | None:
@@ -554,12 +563,43 @@ class PostgresAuditSink(AuditSink):
             raise ValueError("position must not be negative")
         if position == 0:
             return AUDIT_GENESIS_HASH
+        tenant_id = self._pool.tenant_id
         with self._pool.transaction() as conn:
-            row = conn.execute(
-                "SELECT hash FROM audit_events WHERE tenant_id = %s ORDER BY seq OFFSET %s LIMIT 1",
-                (self._pool.tenant_id, position - 1),
-            ).fetchone()
+            archived = chain_start(conn, tenant_id)[1]
+            if position <= archived:
+                # Archived. Only a position where an archive ended can still be answered here;
+                # any other is checked against the archive files (verify_audit_chain.py --archive).
+                row = conn.execute(
+                    "SELECT head_hash AS hash FROM audit_checkpoints WHERE tenant_id = %s AND events_archived = %s",
+                    (tenant_id, position),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT hash FROM audit_events WHERE tenant_id = %s ORDER BY seq OFFSET %s LIMIT 1",
+                    (tenant_id, position - archived - 1),
+                ).fetchone()
         return row["hash"] if row else None
+
+    def archived_events(self) -> int:
+        """How many of this tenant's events have been moved to archive files."""
+        with self._pool.transaction() as conn:
+            return chain_start(conn, self._pool.tenant_id)[1]
+
+
+def chain_start(conn, tenant_id: str) -> tuple[str, int]:
+    """(hash the tenant's first remaining event must link to, number of events archived before it).
+
+    The genesis hash and 0 until something has been archived. Works with dict rows and tuple rows.
+    """
+    row = conn.execute(
+        "SELECT head_hash, events_archived FROM audit_checkpoints WHERE tenant_id = %s ORDER BY id DESC LIMIT 1",
+        (tenant_id,),
+    ).fetchone()
+    if row is None:
+        return AUDIT_GENESIS_HASH, 0
+    if isinstance(row, dict):
+        return row["head_hash"], int(row["events_archived"])
+    return row[0], int(row[1])
 
 
 def _chain_result(ok: bool, events: int, head_hash: str, first_bad_seq: int | None, reason: str | None) -> dict[str, Any]:

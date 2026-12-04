@@ -71,7 +71,7 @@ Alert: `ClaimsRAGAuditWriteFailures`. An action that cannot be audited fails on 
 Reported by `scripts/verify_audit_chain.py` (exit 1) or by the restore drill. Treat as SEV 1 until explained: someone with database access edited, removed or reordered an event, or a restore went wrong.
 
 1. Preserve evidence: snapshot the database as it is. Do not repair in place.
-2. The output names `first_bad_seq`. Events before it are intact.
+2. The output names `first_bad_seq`. Events before it are intact. If old events were archived, add `--archive` with the archive files to check the archived part as well ([audit-retention.md](audit-retention.md)).
 3. Compare with the last recorded head (`--expect-events`, `--expect-head`) and with the newest backup using `python scripts/restore_drill.py --restored-dsn ... --allow-older`. The prefix check shows whether the backup's history is still the start of the live one, which dates the change.
 4. Review who held superuser or table-owner access in that window. The application role cannot update or delete audit events; only a role that can drop the trigger can.
 5. Keep the damaged table as evidence. The record of the incident states which events can no longer be relied on.

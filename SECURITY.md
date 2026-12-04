@@ -77,6 +77,11 @@ trigger was dropped first. Limits: a database superuser can still remove the new
 the whole chain; detecting that needs the `head_hash` the script prints to be recorded outside the
 database. With `STATE_STORE=local` the audit log is a plain JSONL file with no tamper evidence.
 
+Old events leave the table only through `scripts/archive_audit_log.py`: they are exported to a
+hash-chained archive file, and a prune then deletes exactly those events and records a checkpoint
+the chain continues from (`docs/operations/audit-retention.md`). Events removed any other way
+break the chain. The prune needs the table's owner; the archive files need write-once storage.
+
 ## Data lifecycle and deployment limitations
 
 The local inference profile keeps document processing on the host. Configured remote inference,
