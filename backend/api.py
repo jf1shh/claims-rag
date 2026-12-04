@@ -1,4 +1,6 @@
 """API registration. All mutable services belong to one application runtime."""
+import hmac
+import logging
 import os
 import json
 import tempfile
@@ -9,7 +11,7 @@ import weakref
 import anyio
 from dataclasses import replace
 from fastapi import UploadFile, File, Form, HTTPException, Request, Depends
-from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional
@@ -22,8 +24,14 @@ from backend.health import live_status, ready_status
 from backend.authn import AuthenticationError
 from backend.rbac import require_permission
 from backend.rate_limit import RateLimitExceeded
+from backend import metrics as metrics_module
+from backend.logging_setup import request_id_var
 from backend.ingestion import IngestionStatus
 from config import REPO_ROOT
+
+
+_request_log = logging.getLogger("claimsrag.request")
+_QUIET_ROUTES = frozenset({"/health/live", "/health/ready", "/metrics"})
 
 
 class _TimeBoxedStream(StreamingResponse):
@@ -132,7 +140,37 @@ def register_routes(app, runtime):
         )
         request_id = f"req_{uuid.uuid4().hex}"
         request.state.request_id = request_id
-        response = await call_next(request)
+        # Bound for the request so `metrics.stage()` deep in the pipeline and
+        # the JSON log formatter find them without being passed down.
+        metrics = runtime._metrics
+        metrics_token = metrics_module.bind(metrics)
+        log_token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        status_code = 500
+        metrics.http_in_flight.inc()
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        finally:
+            metrics.http_in_flight.dec()
+            # The route template, never the raw path: a path carries claim
+            # ids and filenames, and each distinct value would be a new series.
+            route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+            elapsed = time.perf_counter() - started
+            metrics.observe_http(request.method, route, status_code, elapsed)
+            if runtime.settings.log_format == "json":
+                # One line per request that carries the request id (uvicorn's
+                # access line cannot). Probes and scrapes log at DEBUG.
+                _request_log.log(
+                    logging.DEBUG if route in _QUIET_ROUTES else logging.INFO,
+                    "request",
+                    extra={"fields": {
+                        "method": request.method if request.method in metrics_module._HTTP_METHODS else "other",
+                        "route": route, "status": status_code, "duration_ms": round(elapsed * 1000, 1),
+                    }},
+                )
+            request_id_var.reset(log_token)
+            metrics_module.unbind(metrics_token)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -154,9 +192,11 @@ def register_routes(app, runtime):
     def _acquire_slot(principal, global_gate: "_ConcurrencyGate", global_key: str, global_limit: int):
         principal_key = f"{principal.tenant_id}:{principal.subject}"
         if not _principal_gate.acquire(principal_key, runtime.settings.max_concurrent_per_principal):
+            runtime._metrics.count_rejection("principal_concurrency")
             raise HTTPException(status_code=429, detail="Too many requests in progress.")
         if not global_gate.acquire(global_key, global_limit):
             _principal_gate.release(principal_key)
+            runtime._metrics.count_rejection("capacity")
             raise HTTPException(status_code=503, detail="Service is at capacity.", headers={"Retry-After": "5"})
         return principal_key
 
@@ -354,6 +394,7 @@ def register_routes(app, runtime):
         try:
             runtime._rate_limiter.check(f"{principal.tenant_id}:{principal.subject}")
         except RateLimitExceeded:
+            runtime._metrics.count_rejection("rate_limit")
             raise HTTPException(
                 status_code=429,
                 detail="Too many requests -- please slow down.",
@@ -368,16 +409,21 @@ def register_routes(app, runtime):
         claim_id, sources, outcome); full question/answer text is omitted."""
         fields.pop("query", None)
         fields.pop("answer", None)
-        runtime._audit_sink.record(
-            {
-                "event": event,
-                "request_id": request.state.request_id,
-                "client_request_id": getattr(request.state, "client_request_id", None),
-                "tenant_id": principal.tenant_id,
-                "subject": principal.subject,
-                **fields,
-            }
-        )
+        try:
+            runtime._audit_sink.record(
+                {
+                    "event": event,
+                    "request_id": request.state.request_id,
+                    "client_request_id": getattr(request.state, "client_request_id", None),
+                    "tenant_id": principal.tenant_id,
+                    "subject": principal.subject,
+                    **fields,
+                }
+            )
+        except Exception:
+            runtime._metrics.audit_failures.inc()
+            raise
+        runtime._metrics.count_audited_action(event, fields)
 
 
     @app.get("/health/live")
@@ -395,6 +441,22 @@ def register_routes(app, runtime):
             checks["state"] = state_pool.ping
         payload, status_code = ready_status(checks)
         return JSONResponse(content=payload, status_code=status_code)
+
+
+    if runtime.settings.metrics_enabled:
+        @app.get("/metrics", include_in_schema=False)
+        def metrics_endpoint(request: Request):
+            """Prometheus exposition (METRICS_ENABLED). Not under /api and not
+            tied to a tenant login: a scraper authenticates with METRICS_TOKEN
+            as a Bearer token when one is configured (required in production).
+            Labels never carry tenant, subject, claim or filename values."""
+            expected = runtime.settings.metrics_token
+            if expected is not None:
+                supplied = request.headers.get("Authorization", "")
+                if not hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {expected}".encode("utf-8")):
+                    return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+            body, content_type = runtime._metrics.render()
+            return Response(content=body, media_type=content_type, headers={"Cache-Control": "no-store"})
 
 
     @app.get("/api/auth/me", dependencies=[Depends(get_current_tenant)])

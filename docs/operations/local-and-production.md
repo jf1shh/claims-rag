@@ -96,7 +96,7 @@ Runtime state (`rag_store.db`, `stored_documents/`, `jobs.db`, `audit.log.jsonl`
 
 The image sets `APP_ENV=production` so it fails closed: a plain `docker run` with no further configuration refuses to start, because production validation rejects the no-credential `development` auth provider (and, since 2026-12-04, the SQLite/filesystem profile; see Production boundary), rather than exposing the development admin identity on whatever interface/port is published. `docker-compose.yml` overrides `APP_ENV` back to `development` for local use and binds the port to `127.0.0.1` only; it still works with the Host allowlist (`ALLOWED_HOSTS`, wired in only when `AUTH_PROVIDERS` includes `development`) because its healthcheck and default browser access both use `127.0.0.1`/`localhost`, which are in the development default.
 
-Outside `APP_ENV` development/test the app does not serve `/docs`, `/redoc` or `/openapi.json`, and it adds `Strict-Transport-Security` in production. `LOG_LEVEL` sets the root log level. The uvicorn access log drops query strings and shows `<redacted>` in place of document filenames and claim ids.
+Outside `APP_ENV` development/test the app does not serve `/docs`, `/redoc` or `/openapi.json`, and it adds `Strict-Transport-Security` in production. `LOG_LEVEL` sets the root log level, and `LOG_FORMAT=json` switches to structured lines (see Metrics and logs). The uvicorn access log drops query strings and shows `<redacted>` in place of document filenames and claim ids.
 
 This image is a development/portfolio-demo profile, same as local SQLite mode (see Production boundary below) — it isn't a production deployment artifact on its own.
 
@@ -193,6 +193,35 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 - `GET /health/live` only checks that the process is responding.
 - `GET /health/ready` checks configured local dependencies and returns a safe not-ready response when they are unavailable.
 - `X-Request-ID` is accepted or generated and returned on responses.
+
+## Metrics and logs
+
+`METRICS_ENABLED=true` (2026-12-04) serves Prometheus text exposition at `GET /metrics` (`backend/metrics.py`). It is off by default, and the route does not exist while it is off.
+
+- **Access**: set `METRICS_TOKEN` (16 or more characters) and have the scraper send `Authorization: Bearer <token>`. Production refuses to start with metrics enabled and no token. The endpoint is not under `/api` and takes no user login, so keep it off the public listener (scrape the pod or node address, or block `/metrics` at the ingress) even with a token.
+- **More than one worker process**: each process keeps its own counters, and a scrape reaches whichever process answers. Run one uvicorn process per container and scale with replicas, so each scrape target is one process.
+- **No request data in labels**: labels are the HTTP method, the route template (`/api/jobs/{job_id}`, never the path sent), the status code, and names from a fixed list in code. There is no tenant, user, claim id, filename, question or answer in any metric. Requests that match no API route (the frontend's static files, 404s) share `route="unmatched"`.
+
+| Metric | Type | Labels | What it shows |
+|---|---|---|---|
+| `claimsrag_http_requests_total` | counter | `method`, `route`, `status` | Request volume and error rate per endpoint. |
+| `claimsrag_http_request_duration_seconds` | histogram | `method`, `route` | Time until the response started. For `/api/chat/stream` that is time to the first byte, not the whole stream. |
+| `claimsrag_http_requests_in_flight` | gauge | | Requests being handled now. |
+| `claimsrag_stage_duration_seconds` | histogram | `stage`, `outcome` | Time inside one pipeline step: `embed_query`, `retrieval` (one store search, which includes `rerank`), `rerank`, and one `llm_<stage>` or `llm_<stage>_stream` per model call (planner, synthesis, the checks). `outcome` is `ok`, `error` or `cancelled` (the client went away mid-stream). |
+| `claimsrag_audited_actions_total` | counter | `event`, `outcome` | Every audited action: chats, uploads, downloads, deletes, purges, and their denied or failed outcomes. |
+| `claimsrag_answer_check_actions_total` | counter | `check`, `action` | Answers the guard or provenance check acted on, and answers flagged with conflicting evidence. |
+| `claimsrag_request_rejections_total` | counter | `reason` | `rate_limit` (429), `principal_concurrency` (429), `capacity` (503). |
+| `claimsrag_audit_write_failures_total` | counter | | Audit events that could not be written. Any increase needs attention: the action failed because it could not be audited. |
+| `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). |
+| `claimsrag_reranker_*` | gauge | | Local rerank batcher: submitted requests, dispatched batches, overload rejections, batch failures. |
+| `claimsrag_rate_limit_fallback_checks` | gauge | | Rate-limit checks answered by the per-node fallback because the database was unreachable (`STATE_STORE=postgres`). |
+| `claimsrag_postgres_<state|vector_store>_pool_size`, `_pool_available`, `_requests_waiting` | gauge | | Connection pool use. `requests_waiting` above 0 for long means the pool is too small. |
+
+A first set of alerts: 5xx share of `claimsrag_http_requests_total`; p95 of `claimsrag_stage_duration_seconds{stage="llm_synthesis"}`; any rise in `claimsrag_audit_write_failures_total` or `claimsrag_rate_limit_fallback_checks`; `claimsrag_request_rejections_total{reason="capacity"}`; `requests_waiting` on either pool. The worker and reranker gauges are counters that reset on restart, so use `rate()`-style functions that tolerate resets.
+
+`LOG_FORMAT=json` writes one JSON object per line (`ts` in UTC, `level`, `logger`, `message`, `exception` when there is one) and adds `request_id` to every line logged while a request is being handled, including lines from worker threads. It also writes one `claimsrag.request` line per request with `method`, `route` (the template), `status` and `duration_ms`; health probes and metric scrapes log at DEBUG. The same `request_id` is in the `X-Request-ID` response header and in the audit event, so the three can be joined. Uvicorn's own access line is written after the request has ended and carries no id; start uvicorn with `--no-access-log` in JSON mode to avoid two lines per request. The default `LOG_FORMAT=text` is unchanged.
+
+Distributed tracing (OpenTelemetry) is not built yet.
 
 ## Runtime data
 

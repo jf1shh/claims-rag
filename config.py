@@ -173,6 +173,11 @@ class Settings:
     # local disk, an in-memory ingestion queue) unless this is set. It exists
     # for a single-node pilot; it is not a supported multi-replica profile.
     production_allow_local_state: bool = False
+    # 2026-12-04 observability. /metrics is served only when enabled; when a
+    # token is set the scraper must send it as a Bearer token.
+    metrics_enabled: bool = False
+    metrics_token: str | None = None
+    log_format: str = "text"  # "text" | "json" (one JSON object per line, with request_id)
     auth_providers: tuple[str, ...] = ("development",)  # "development" | "oidc" | "service-accounts" (Phase 4.1)
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
@@ -327,6 +332,9 @@ class Settings:
             max_stream_seconds=_int(env.get("MAX_STREAM_SECONDS"), 300, "MAX_STREAM_SECONDS"),
             simulation_mode=_bool(env.get("SIMULATION_MODE"), True),
             production_allow_local_state=_bool(env.get("PRODUCTION_ALLOW_LOCAL_STATE"), False),
+            metrics_enabled=_bool(env.get("METRICS_ENABLED"), False),
+            metrics_token=(env.get("METRICS_TOKEN") or "").strip() or None,
+            log_format=(env.get("LOG_FORMAT") or "text").strip().lower(),
             auth_providers=tuple(
                 provider.strip().lower()
                 for provider in env.get("AUTH_PROVIDERS", "development").split(",")
@@ -386,6 +394,10 @@ class Settings:
             raise ValueError("ANSWER_GUARD_MODE must be withhold, flag, or off")
         if self.vector_store not in {"sqlite", "postgres"}:
             raise ValueError("VECTOR_STORE must be sqlite or postgres")
+        if self.log_format not in {"text", "json"}:
+            raise ValueError("LOG_FORMAT must be text or json")
+        if self.metrics_token is not None and len(self.metrics_token) < 16:
+            raise ValueError("METRICS_TOKEN must be at least 16 characters")
         if self.state_store not in {"local", "postgres"}:
             raise ValueError("STATE_STORE must be local or postgres")
         if self.state_store == "postgres" and not self.postgres_dsn:
@@ -442,6 +454,8 @@ class Settings:
                 raise ValueError("OBJECT_STORAGE_BUCKET is required for S3 production")
             if any(origin.startswith("http://localhost") or origin.startswith("http://127.0.0.1") for origin in self.cors_origins):
                 raise ValueError("production CORS_ORIGINS cannot use localhost origins")
+            if self.metrics_enabled and not self.metrics_token:
+                raise ValueError("METRICS_TOKEN is required when METRICS_ENABLED is true in production")
             if not self.production_allow_local_state:
                 override = "set PRODUCTION_ALLOW_LOCAL_STATE=true only for a single-node pilot"
                 if self.vector_store != "postgres":

@@ -8,6 +8,8 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable, Iterator
 
+from backend.metrics import stage as metrics_stage
+
 
 class ChatClientError(Exception):
     """A completion/transport failure from an LLM backend. Callers fall back
@@ -225,6 +227,10 @@ class OpenAICompatibleClient(ChatClient):
         return h
 
     def _first_choice(self, payload: dict, stage: str) -> dict:
+        with metrics_stage(f"llm_{stage}"):
+            return self._first_choice_untimed(payload, stage)
+
+    def _first_choice_untimed(self, payload: dict, stage: str) -> dict:
         timeout = self._call_budget(stage)
         bound = self._clock() + timeout
         resp = None
@@ -274,6 +280,14 @@ class OpenAICompatibleClient(ChatClient):
         return yes_share(top)
 
     def complete_stream(self, messages, *, model, temperature, max_tokens, stage="synthesis"):
+        # Timed from the request until the stream ends; a client that
+        # disconnects mid-stream is recorded with outcome "cancelled".
+        with metrics_stage(f"llm_{stage}_stream"):
+            yield from self._complete_stream_untimed(
+                messages, model=model, temperature=temperature, max_tokens=max_tokens, stage=stage
+            )
+
+    def _complete_stream_untimed(self, messages, *, model, temperature, max_tokens, stage):
         timeout = self._call_budget(stage)
         bound = self._clock() + timeout
         resp = None

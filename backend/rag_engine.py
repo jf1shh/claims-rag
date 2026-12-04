@@ -14,6 +14,8 @@ import numpy as np
 import pypdf
 import docx
 import pandas as pd
+
+from backend.metrics import stage, timed
 # NOTE: sentence_transformers/torch are imported lazily inside EmbeddingEngine
 # and RerankingEngine so that the pure-numpy SQLiteVectorStore (and document
 # parsing) can be imported and exercised without loading the heavy ML stack.
@@ -170,6 +172,7 @@ class EmbeddingEngine:
             return []
         return self.model.encode(chunks, show_progress_bar=False)
 
+    @timed("embed_query")
     def embed_query(self, query):
         """Generates embedding for a single search query."""
         return self.model.encode(query, show_progress_bar=False)
@@ -1109,6 +1112,7 @@ class SQLiteVectorStore(VectorStore):
         return metadata["storage_key"] or _blob_key(metadata["claim_id"], filename)
 
 
+    @timed("retrieval")
     def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
         """Computes hybrid similarity (Vector + FTS5) with RRF and optional Cross-Encoder reranking scoped by claim_id.
 
@@ -1247,7 +1251,8 @@ class SQLiteVectorStore(VectorStore):
             claim_ranked = [r for r in vector_ranked if r.get("claim_id") == claim_id]
             top_candidates = add_claim_candidates(top_candidates, claim_ranked)
         if reranking_engine and top_candidates:
-            reranked = reranking_engine.rerank(query_text, top_candidates, top_k=len(top_candidates))
+            with stage("rerank"):
+                reranked = reranking_engine.rerank(query_text, top_candidates, top_k=len(top_candidates))
             for item in reranked:
                 item["score"] = item["rerank_score"]
             if not use_fts:

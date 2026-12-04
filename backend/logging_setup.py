@@ -1,8 +1,15 @@
-"""Request-log hygiene: applies the configured log level once at startup and
-strips PII-adjacent path segments from uvicorn's access log."""
+"""Request-log hygiene: applies the configured log level once at startup,
+strips PII-adjacent path segments from uvicorn's access log, and (LOG_FORMAT=json)
+emits one JSON object per line carrying the request id."""
 from __future__ import annotations
 
+import json
 import logging
+from contextvars import ContextVar
+from datetime import datetime, timezone
+
+# Set by the HTTP middleware for the life of a request; None outside one.
+request_id_var: ContextVar[str | None] = ContextVar("claimsrag_request_id", default=None)
 
 _REDACT_PREFIXES = (
     "/api/documents/content/",
@@ -33,12 +40,55 @@ class RedactDocumentPathsFilter(logging.Filter):
         return True
 
 
-def configure_logging(log_level: str) -> None:
-    """Applies LOG_LEVEL (parsed by config.Settings but never used before) to
-    the root logger, and attaches the redaction filter to uvicorn's access
-    logger. Idempotent so repeated app creation (every test building its own
-    app) doesn't stack duplicate filters."""
+class JsonLogFormatter(logging.Formatter):
+    """One JSON object per line: `ts` (UTC, ISO 8601), `level`, `logger`,
+    `message`, plus `request_id` inside a request, `exception` when the
+    record carries one, and the keys of `extra={"fields": {...}}` when the
+    call site passed them (they cannot replace the keys above). The message
+    and fields are whatever the call site logged; this formatter adds no
+    request data of its own. A log pipeline can then join application lines,
+    the `claimsrag.request` line and the audit log on `request_id`. Uvicorn
+    writes its own access line after the request context has ended, so that
+    line carries no id."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        request_id = request_id_var.get()
+        if request_id:
+            payload["request_id"] = request_id
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        fields = getattr(record, "fields", None)
+        if isinstance(fields, dict):
+            for key, value in fields.items():
+                payload.setdefault(str(key), value)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+_JSON_LOGGERS = ("", "uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+def configure_logging(log_level: str, log_format: str = "text") -> None:
+    """Applies LOG_LEVEL to the root logger and attaches the redaction filter
+    to uvicorn's access logger. With LOG_FORMAT=json, also sets the JSON
+    formatter on the root and uvicorn handlers (adding a stderr handler to the
+    root logger when it has none). Idempotent, so repeated app creation
+    doesn't stack duplicate filters or handlers."""
     logging.getLogger().setLevel(log_level)
     access_logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, RedactDocumentPathsFilter) for f in access_logger.filters):
         access_logger.addFilter(RedactDocumentPathsFilter())
+    if log_format != "json":
+        return
+    root = logging.getLogger()
+    if not root.handlers:
+        root.addHandler(logging.StreamHandler())
+    for name in _JSON_LOGGERS:
+        for handler in logging.getLogger(name).handlers:
+            if not isinstance(handler.formatter, JsonLogFormatter):
+                handler.setFormatter(JsonLogFormatter())
