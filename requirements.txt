@@ -26,7 +26,7 @@ python-multipart==0.0.34
 python-dotenv==1.2.4
 
 # Object storage (Phase 2 S3; boto3 is the runtime adapter)
-boto3==1.43.83
+boto3==1.44.15
 
 # Authentication (Phase 4.1 OIDC JWT verification)
 PyJWT==2.15.1
