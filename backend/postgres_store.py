@@ -92,6 +92,10 @@ def _redact_dsn(dsn: str) -> str:
     return urlunsplit((parts.scheme, f"{user}@{host}", parts.path, parts.query, parts.fragment))
 
 
+# pgvector's upper bound for hnsw.ef_search.
+_HNSW_MAX_EF_SEARCH = 1000
+
+
 class PostgresVectorStore:
     """pgvector-backed VectorStore scoped to one tenant.
 
@@ -150,6 +154,12 @@ class PostgresVectorStore:
         # Set once the BYPASSRLS/superuser check has run on a real connection,
         # so a long-lived store only logs the warning (if any) a single time.
         self._rls_bypass_checked = False
+        self._pgvector_version: Optional[tuple] = None
+        # pgvector < 0.8 only: set once a scan at the default width came back short.
+        self._hnsw_wide_scan = False
+        # Searches in hnsw mode that fell back to the exact scan because the
+        # index scan returned fewer rows than asked for (see _vector_leg_hnsw).
+        self.hnsw_exact_fallbacks = 0
 
     # ------------------------------------------------------------------ #
     # Connection helpers
@@ -517,6 +527,107 @@ class PostgresVectorStore:
             for r in rows
         ]
 
+    def _vector_leg_exact(self, conn, query, claim_id, pool):
+        """Top `pool` parents by their best child cosine, from a scan of every
+        child chunk the tenant (and claim scope) can see."""
+        return conn.execute(
+            """
+            SELECT c.parent_id, max(1.0 - (c.embedding <=> %(q)s)) AS sim
+            FROM child_chunks c
+            JOIN parent_chunks p ON c.parent_id = p.id
+            JOIN documents d ON p.document_id = d.id
+            WHERE c.tenant_id = %(t)s
+              AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+            GROUP BY c.parent_id
+            ORDER BY sim DESC
+            LIMIT %(lim)s
+            """,
+            {"q": query, "t": self.tenant_id, "c": claim_id, "lim": pool},
+        ).fetchall()
+
+    def _pgvector_at_least(self, conn, minimum: tuple) -> bool:
+        """True when the installed pgvector extension is `minimum` or newer.
+        Read once per store; an unreadable version counts as too old."""
+        if self._pgvector_version is None:
+            try:
+                row = conn.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()
+                self._pgvector_version = tuple(int(part) for part in row[0].split(".")[:3])
+            except Exception:
+                self._pgvector_version = (0, 0, 0)
+        return self._pgvector_version >= minimum
+
+    def _vector_leg_hnsw(self, conn, query, claim_id, pool):
+        """Top `pool` parents from the `knn_lim` nearest child chunks, read
+        through the HNSW index. Returns None when the index scan came back
+        short, and the caller then runs the exact scan.
+
+        The index knows nothing about tenant or claim: Postgres filters its
+        output afterwards. Settings local to this transaction keep that from
+        starving the result:
+
+        * `hnsw.ef_search` is the most rows one index scan can return (40 by
+          default, 1000 at most). Left alone, `LIMIT 100` got 40 rows at best,
+          and on a table shared by eight tenants about five. It is set to the
+          LIMIT.
+        * pgvector 0.8.0+: `hnsw.iterative_scan = strict_order` keeps scanning
+          until the LIMIT is met after filtering (up to
+          `hnsw.max_scan_tuples`).
+        * Older pgvector has no iterative scan. When a scan comes back short
+          there, it is repeated once at the maximum `ef_search`, and the store
+          then stays on the maximum (a shared table will be short every time).
+
+        What survives the filter is still the tenant's nearest rows in order,
+        only fewer of them, so "fewer than `knn_lim` rows" is a reliable sign
+        that the scan was cut short (or that the tenant simply has fewer
+        chunks than that, where an exact scan is cheap anyway)."""
+        knn_lim = max(pool * 4, self.hnsw_candidates)
+        iterative = self._pgvector_at_least(conn, (0, 8, 0))
+        ef_search = _HNSW_MAX_EF_SEARCH if self._hnsw_wide_scan else min(_HNSW_MAX_EF_SEARCH, knn_lim)
+        rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, ef_search, iterative)
+        if rows is None and not iterative and ef_search < _HNSW_MAX_EF_SEARCH:
+            self._hnsw_wide_scan = True
+            logger.warning(
+                "POSTGRES_VECTOR_SEARCH_MODE=hnsw on pgvector older than 0.8.0: an index scan came back "
+                "short after tenant filtering and there are no iterative scans, so this store now scans "
+                "at the widest setting and uses the exact scan when that is still short. Upgrade pgvector "
+                "when more than a few tenants share the table."
+            )
+            rows = self._hnsw_scan(conn, query, claim_id, pool, knn_lim, _HNSW_MAX_EF_SEARCH, iterative)
+        if rows is None:
+            self.hnsw_exact_fallbacks += 1
+        return rows
+
+    def _hnsw_scan(self, conn, query, claim_id, pool, knn_lim, ef_search, iterative):
+        """One HNSW-ordered read. Returns None when fewer than `knn_lim` child
+        rows came back."""
+        conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
+        if iterative:
+            conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+        rows = conn.execute(
+            """
+            WITH nearest AS (
+                SELECT c.parent_id, 1.0 - (c.embedding <=> %(q)s) AS sim
+                FROM child_chunks c
+                JOIN parent_chunks p ON c.parent_id = p.id
+                JOIN documents d ON p.document_id = d.id
+                WHERE c.tenant_id = %(t)s
+                  AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
+                ORDER BY c.embedding <=> %(q)s
+                LIMIT %(knn_lim)s
+            )
+            SELECT parent_id, max(sim) AS sim, (SELECT count(*) FROM nearest) AS scanned
+            FROM nearest
+            GROUP BY parent_id
+            ORDER BY sim DESC
+            LIMIT %(lim)s
+            """,
+            {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool},
+        ).fetchall()
+        scanned = rows[0][2] if rows else 0
+        if scanned < knn_lim:
+            return None
+        return [(row[0], row[1]) for row in rows]
+
     @timed("retrieval")
     def search_similarity(self, query_embedding, query_text, claim_id=None, reranking_engine=None, top_k=15, use_fts=True, candidate_pool=50):
         """Hybrid retrieval with RRF and optional cross-encoder rerank, scoped by
@@ -537,45 +648,11 @@ class PostgresVectorStore:
                 # with it (a plain aborted-transaction error would otherwise
                 # make every subsequent statement on `conn` fail too).
                 with conn.transaction():
+                    top = None
                     if self.vector_search_mode == "hnsw":
-                        # KNN-accelerated path: lets Postgres use the HNSW index on
-                        # child_chunks.embedding before rolling up max(sim) per parent.
-                        knn_lim = max(pool * 4, self.hnsw_candidates)
-                        top = conn.execute(
-                            """
-                            WITH nearest AS (
-                                SELECT c.parent_id, 1.0 - (c.embedding <=> %(q)s) AS sim
-                                FROM child_chunks c
-                                JOIN parent_chunks p ON c.parent_id = p.id
-                                JOIN documents d ON p.document_id = d.id
-                                WHERE c.tenant_id = %(t)s
-                                  AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
-                                ORDER BY c.embedding <=> %(q)s
-                                LIMIT %(knn_lim)s
-                            )
-                            SELECT parent_id, max(sim) AS sim
-                            FROM nearest
-                            GROUP BY parent_id
-                            ORDER BY sim DESC
-                            LIMIT %(lim)s
-                            """,
-                            {"q": query, "t": self.tenant_id, "c": claim_id, "knn_lim": knn_lim, "lim": pool},
-                        ).fetchall()
-                    else:
-                        top = conn.execute(
-                            """
-                            SELECT c.parent_id, max(1.0 - (c.embedding <=> %(q)s)) AS sim
-                            FROM child_chunks c
-                            JOIN parent_chunks p ON c.parent_id = p.id
-                            JOIN documents d ON p.document_id = d.id
-                            WHERE c.tenant_id = %(t)s
-                              AND (d.claim_id IS NULL OR d.claim_id = %(c)s)
-                            GROUP BY c.parent_id
-                            ORDER BY sim DESC
-                            LIMIT %(lim)s
-                            """,
-                            {"q": query, "t": self.tenant_id, "c": claim_id, "lim": pool},
-                        ).fetchall()
+                        top = self._vector_leg_hnsw(conn, query, claim_id, pool)
+                    if top is None:
+                        top = self._vector_leg_exact(conn, query, claim_id, pool)
                     if top:
                         ids = [r[0] for r in top]
                         meta = {

@@ -1477,3 +1477,20 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **`BaseHTTPMiddleware` returns when the response starts, not when it ends**, so a span closed in the middleware covers time to first byte only. The server span is ended by wrapping `response.body_iterator` instead.
 - **W3C `traceparent` flags are no longer always `01`**: the SDK sets the random-trace-id bit too (`03`). Tests check the sampled bit, not the literal value.
 - **The default global propagator also carries baggage.** `Tracing` uses `TraceContextTextMapPropagator` directly so client-chosen baggage is never forwarded to the model server.
+
+## 2026-12-04 — 100k-document HNSW measurement; HNSW mode returned a third of its candidates
+
+- **`scripts/measure_hnsw_recall.py`** (new): seeds a clustered synthetic corpus through `add_document` and compares `search_similarity(use_fts=False)` in `hnsw` and `exact` mode: recall, candidates returned, exact fallbacks, latency. `--min-recall` and `--max-fallback-share` make it a gate.
+- **`backend/postgres_store.py`**: `_vector_leg_exact`, `_vector_leg_hnsw`, `_hnsw_scan`, `_pgvector_at_least`; `hnsw_exact_fallbacks` counter. **`backend/metrics.py`**: `claimsrag_postgres_hnsw_exact_fallbacks` gauge (HNSW mode only).
+- **`.github/workflows/tests.yml`**: the `postgres` job runs the script on 20,000 documents across 8 tenants (recall >= 0.9, fallbacks <= 5%).
+- **`eval/hnsw-recall-2026-12-04.json`**: before and after, shared table and single tenant.
+- **Tests**: `tests/test_postgres_store.py` (scan width per pgvector version, iterative scan only on 0.8.0+, retry-then-fallback, a real-database two-tenant comparison), `tests/test_metrics.py` (the gauge).
+
+### Debugging History
+
+- **HNSW mode (shipped 2026-11-22) silently returned too few candidates.** `ORDER BY embedding <=> q LIMIT 100` through an HNSW index returns at most `hnsw.ef_search` rows (default 40), and the `tenant_id`/`claim_id` filter is applied after the index scan. `EXPLAIN ANALYZE` on the 8-tenant table showed the index scan producing 2 rows at the default, 10 at `ef_search=100` and 100 at 1000. The unit test that shipped with the mode only checked that the SQL contained the CTE, against a fake connection; it could not see row counts. **A retrieval mode needs a recall measurement against the exact path on a table shaped like production (several tenants) before it ships.**
+- **The first fix overcorrected for old pgvector.** Setting `ef_search=1000` whenever pgvector is older than 0.8.0 fixed the shared table but took the single-tenant search from 4 ms to 26 ms for no gain. The shipped version scans at the LIMIT first and widens only after a short result, then stays wide for that store.
+- **`hnsw.iterative_scan` cannot be set on pgvector older than 0.8.0**: `"hnsw" is a reserved prefix`, an error that would abort the vector leg's savepoint. The store reads `extversion` once and sets it only where it exists. Verified on 0.6.0.
+- **The sandbox cannot install pgvector 0.8** (`apt.postgresql.org` is blocked; Ubuntu ships 0.6.0), so the iterative-scan path is covered by fake-connection unit tests locally and by the CI step on the `pgvector/pgvector:pg16` image.
+- **The older load-test seeder (`seed_retrieval_load_corpus.py`) makes a degenerate vector corpus**: its documents share boilerplate, so the middle child chunk of every document is the same text and the md5 fake embedder gives all 100k of them one identical vector. It is fine for HTTP load; do not use it to judge vector recall. `measure_hnsw_recall.py` uses one unique chunk per document.
+- **Background shell jobs piped through `tail` show no progress** until they exit; poll the database row count instead.

@@ -10,9 +10,12 @@ Tenants are randomized per test for isolation; each test cleans up its own rows.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import re
 import sys
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -722,8 +725,69 @@ def test_keyword_leg_matches_question_missing_some_words(store):
     assert "glass.txt" in [r["filename"] for r in results]
 
 
+class _ScriptedCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _ScriptedConn:
+    """Records every statement and answers the three the vector leg needs:
+    the pgvector version, the HNSW query (`scanned` rows found) and the
+    exact query."""
+
+    def __init__(self, pgvector_version="0.8.1", scanned=0):
+        self.queries = []
+        self._version = pgvector_version
+        self._scanned = scanned
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        if "extversion" in sql:
+            return _ScriptedCursor([(self._version,)])
+        if "WITH nearest AS" in sql and self._scanned:
+            return _ScriptedCursor([(101, 0.9, self._scanned), (102, 0.8, self._scanned)])
+        return _ScriptedCursor([])
+
+    def close(self):
+        pass
+
+    def settings(self):
+        """{parameter: value} for every `set_config` call made."""
+        found = {}
+        for sql, params in self.queries:
+            name = re.search(r"set_config\('([^']+)'", sql)
+            if name:
+                literal = re.search(r"', '([^']+)'", sql)
+                found[name.group(1)] = params[0] if params else literal.group(1)
+        return found
+
+
+def _scripted_store(conn, mode, hnsw_candidates=120):
+    from backend.postgres_store import PostgresVectorStore
+
+    pg_store = PostgresVectorStore(
+        dsn="postgresql://u:p@localhost/db", tenant_id="t1", vector_search_mode=mode, hnsw_candidates=hnsw_candidates,
+    )
+    pg_store._connect = lambda: conn
+    return pg_store
+
+
+def _search(pg_store, pool=15):
+    return pg_store.search_similarity(np.ones(384, dtype=np.float32), "glass deductible", use_fts=False,
+                                      candidate_pool=pool)
+
+
 def test_postgres_vector_search_mode_sql_and_validation():
-    import contextlib
     from backend.postgres_store import PostgresVectorStore
 
     with pytest.raises(ValueError, match="vector_search_mode"):
@@ -731,37 +795,112 @@ def test_postgres_vector_search_mode_sql_and_validation():
     with pytest.raises(ValueError, match="hnsw_candidates"):
         PostgresVectorStore(dsn="postgresql://u:p@localhost/db", hnsw_candidates=0)
 
-    class _FakeCursor:
-        def fetchall(self):
-            return []
+    exact = _ScriptedConn()
+    _search(_scripted_store(exact, "exact"))
+    assert not [sql for sql, _ in exact.queries if "WITH nearest AS" in sql or "set_config" in sql]
 
-    class _FakeConn:
-        def __init__(self):
-            self.queries = []
+    hnsw = _ScriptedConn(scanned=120)
+    _search(_scripted_store(hnsw, "hnsw"))
+    (sql, params), = [(sql, params) for sql, params in hnsw.queries if "WITH nearest AS" in sql]
+    assert "ORDER BY c.embedding <=> %(q)s" in sql
+    assert params["knn_lim"] == 120 and params["lim"] == 15 and params["t"] == "t1"
 
-        @contextlib.contextmanager
-        def transaction(self):
-            yield
 
-        def execute(self, sql, params=None):
-            self.queries.append((sql, params))
-            return _FakeCursor()
+@pytest.mark.parametrize(("version", "candidates", "expected"), [
+    ("0.8.1", 120, "120"),
+    ("0.8.1", 5000, "1000"),  # 1000 is pgvector's maximum
+    ("0.6.0", 120, "120"),
+])
+def test_given_hnsw_mode_then_the_index_scan_is_widened_to_the_limit(version, candidates, expected):
+    """ef_search caps what one index scan returns (40 by default). Left
+    alone, LIMIT 100 got at most 40 rows before the tenant filter."""
+    conn = _ScriptedConn(pgvector_version=version, scanned=candidates)
+    _search(_scripted_store(conn, "hnsw", hnsw_candidates=candidates))
+    assert conn.settings()["hnsw.ef_search"] == expected
 
-        def close(self):
-            pass
 
-    for mode, expect_cte in (("exact", False), ("hnsw", True)):
-        fake_conn = _FakeConn()
-        pg_store = PostgresVectorStore(
-            dsn="postgresql://u:p@localhost/db",
-            tenant_id="t1",
-            vector_search_mode=mode,
-            hnsw_candidates=120,
-        )
-        pg_store._connect = lambda c=fake_conn: c
-        pg_store.search_similarity(np.ones(384, dtype=np.float32), "glass deductible", use_fts=False, candidate_pool=15)
-        sql, params = fake_conn.queries[0]
-        assert ("WITH nearest AS" in sql) is expect_cte
-        if expect_cte:
-            assert "ORDER BY c.embedding <=> %(q)s" in sql
-            assert params["knn_lim"] == 120
+def test_given_old_pgvector_and_a_short_scan_then_it_retries_at_the_widest_setting_and_stays_there():
+    """Without iterative scans the only lever is ef_search. A shared table
+    is short on every search, so the store does not probe narrow again."""
+    conn = _ScriptedConn(pgvector_version="0.6.0", scanned=37)
+    pg_store = _scripted_store(conn, "hnsw")
+    _search(pg_store)
+    widths = [params[0] for sql, params in conn.queries if "hnsw.ef_search" in sql]
+    assert widths == ["120", "1000"]
+    assert len([sql for sql, _ in conn.queries if "GROUP BY c.parent_id" in sql]) == 1
+    assert pg_store.hnsw_exact_fallbacks == 1
+
+    conn.queries.clear()
+    _search(pg_store)
+    assert [params[0] for sql, params in conn.queries if "hnsw.ef_search" in sql] == ["1000"]
+
+    # With iterative scans a short result is final: no second index scan.
+    newer = _ScriptedConn(pgvector_version="0.8.1", scanned=37)
+    _search(_scripted_store(newer, "hnsw"))
+    assert [params[0] for sql, params in newer.queries if "hnsw.ef_search" in sql] == ["120"]
+
+
+@pytest.mark.parametrize(("version", "iterative"), [("0.8.0", True), ("0.8.5", True), ("0.7.4", False), ("0.6.0", False)])
+def test_given_pgvector_version_then_iterative_scan_is_set_only_where_it_exists(version, iterative):
+    """pgvector reserves the `hnsw.` prefix, so setting a parameter an older
+    version does not have is an error that would lose the whole vector leg."""
+    conn = _ScriptedConn(pgvector_version=version, scanned=120)
+    pg_store = _scripted_store(conn, "hnsw")
+    _search(pg_store)
+    _search(pg_store)
+    assert (conn.settings().get("hnsw.iterative_scan") == "strict_order") is iterative
+    assert len([sql for sql, _ in conn.queries if "extversion" in sql]) == 1  # read once per store
+
+
+def test_given_a_short_hnsw_scan_then_the_exact_scan_answers_and_the_fallback_is_counted():
+    """Filtering by tenant happens after the index scan, so a scan can return
+    fewer rows than asked for. Fewer rows than the LIMIT means "cut short"."""
+    short = _ScriptedConn(scanned=37)
+    pg_store = _scripted_store(short, "hnsw")
+    _search(pg_store)
+    statements = [sql for sql, _ in short.queries]
+    nearest = next(i for i, sql in enumerate(statements) if "WITH nearest AS" in sql)
+    exact = next(i for i, sql in enumerate(statements) if "GROUP BY c.parent_id" in sql)
+    assert exact > nearest and pg_store.hnsw_exact_fallbacks == 1
+
+    full = _ScriptedConn(scanned=120)
+    pg_store = _scripted_store(full, "hnsw")
+    _search(pg_store)
+    assert not [sql for sql, _ in full.queries if "GROUP BY c.parent_id" in sql]
+    assert pg_store.hnsw_exact_fallbacks == 0
+
+
+@needs_postgres
+def test_given_two_tenants_then_hnsw_mode_returns_what_exact_mode_returns():
+    """Runs the HNSW path's settings and query on the real server (the
+    installed pgvector decides whether iterative scans are used) and checks
+    the answer against the exact scan, with another tenant's rows in the
+    same table."""
+    from backend.postgres_store import PostgresVectorStore
+
+    suffix = uuid.uuid4().hex[:8]
+    embedder = _FakeEmbedder()
+    stores = {
+        (tenant, mode): PostgresVectorStore(dsn=POSTGRES_DSN, tenant_id=f"hnsw-{tenant}-{suffix}", vector_search_mode=mode,
+                                            hnsw_candidates=20)
+        for tenant in ("a", "b") for mode in ("exact", "hnsw")
+    }
+    try:
+        for tenant in ("a", "b"):
+            for index in range(30):
+                text = f"Tenant {tenant} reference note {index} on labor rates and glass endorsements."
+                stores[(tenant, "exact")].add_document(f"note{index}.txt", "txt", len(text), text, embedder)
+        query = "labor rate for glass work"
+        vector = embedder.embed_query(query)
+        for tenant in ("a", "b"):
+            exact = stores[(tenant, "exact")].search_similarity(vector, query, top_k=5, use_fts=False, candidate_pool=5)
+            hnsw = stores[(tenant, "hnsw")].search_similarity(vector, query, top_k=5, use_fts=False, candidate_pool=5)
+            assert len(exact) == 5
+            assert [row["id"] for row in hnsw] == [row["id"] for row in exact]
+            assert all(f"Tenant {tenant} " in row["content"] for row in hnsw)
+    finally:
+        for (_tenant, mode), pg_store in stores.items():
+            if mode == "exact":
+                for index in range(30):
+                    pg_store.delete_document(f"note{index}.txt")
+            pg_store.close()

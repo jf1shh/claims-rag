@@ -1,0 +1,140 @@
+{
+  "date": "2026-12-04",
+  "script": "scripts/measure_hnsw_recall.py",
+  "environment": "cloud sandbox: 4 vCPU, 15 GB RAM, PostgreSQL 16.15, pgvector 0.6.0 (no iterative index scans). Not dedicated hardware; compare modes within a row, do not read the milliseconds as production numbers.",
+  "corpus": "synthetic: 100,000 one-chunk documents, 384-dim vectors from 500 clusters with per-document noise. Recall on real embeddings must be re-measured.",
+  "what_is_compared": "PostgresVectorStore.search_similarity(use_fts=False, candidate_pool=15) in hnsw mode against exact mode, same queries. recall = share of the exact scan's top k that the hnsw mode also returned.",
+  "shared_table_8_tenants": {
+    "before_fix": {
+      "documents": 100000,
+      "tenants": 8,
+      "queries": 200,
+      "pool": 15,
+      "hnsw_candidates": 100,
+      "recall_at_4": 0.9075,
+      "recall_at_pool": 0.3353,
+      "min_recall_at_pool": 0.0,
+      "returned": {
+        "exact": {
+          "mean": 15.0,
+          "min": 15
+        },
+        "hnsw": {
+          "mean": 5.07,
+          "min": 1
+        }
+      },
+      "latency_ms": {
+        "exact": {
+          "p50": 50.72,
+          "p95": 63.23
+        },
+        "hnsw": {
+          "p50": 3.3,
+          "p95": 5.01
+        }
+      }
+    },
+    "after_fix": {
+      "documents": 100000,
+      "tenants": 8,
+      "queries": 200,
+      "hnsw_exact_fallbacks": 1,
+      "pool": 15,
+      "hnsw_candidates": 100,
+      "recall_at_4": 1.0,
+      "recall_at_pool": 0.9693,
+      "min_recall_at_pool": 0.6,
+      "returned": {
+        "exact": {
+          "mean": 15.0,
+          "min": 15
+        },
+        "hnsw": {
+          "mean": 15.0,
+          "min": 15
+        }
+      },
+      "latency_ms": {
+        "exact": {
+          "p50": 59.93,
+          "p95": 70.21
+        },
+        "hnsw": {
+          "p50": 28.46,
+          "p95": 34.74
+        }
+      },
+      "pgvector": "0.6.0",
+      "hnsw_fallback_share": 0.005
+    }
+  },
+  "single_tenant": {
+    "before_fix": {
+      "documents": 100000,
+      "tenants": 1,
+      "queries": 200,
+      "hnsw_exact_fallbacks": 0,
+      "pool": 15,
+      "hnsw_candidates": 100,
+      "recall_at_4": 0.97,
+      "recall_at_pool": 0.97,
+      "min_recall_at_pool": 0.0,
+      "returned": {
+        "exact": {
+          "mean": 15.0,
+          "min": 15
+        },
+        "hnsw": {
+          "mean": 15.0,
+          "min": 15
+        }
+      },
+      "latency_ms": {
+        "exact": {
+          "p50": 211.34,
+          "p95": 246.85
+        },
+        "hnsw": {
+          "p50": 4.16,
+          "p95": 5.84
+        }
+      },
+      "pgvector": "0.6.0",
+      "hnsw_fallback_share": 0.0
+    },
+    "after_fix": {
+      "documents": 100000,
+      "tenants": 1,
+      "queries": 200,
+      "hnsw_exact_fallbacks": 0,
+      "pool": 15,
+      "hnsw_candidates": 100,
+      "recall_at_4": 1.0,
+      "recall_at_pool": 1.0,
+      "min_recall_at_pool": 1.0,
+      "returned": {
+        "exact": {
+          "mean": 15.0,
+          "min": 15
+        },
+        "hnsw": {
+          "mean": 15.0,
+          "min": 15
+        }
+      },
+      "latency_ms": {
+        "exact": {
+          "p50": 187.62,
+          "p95": 245.41
+        },
+        "hnsw": {
+          "p50": 5.56,
+          "p95": 8.45
+        }
+      },
+      "pgvector": "0.6.0",
+      "hnsw_fallback_share": 0.0
+    }
+  }
+}

@@ -314,6 +314,22 @@ def test_given_a_gauge_reader_that_raises_then_the_scrape_still_succeeds():
     assert b"claimsrag_test_broken NaN" in body
 
 
+def test_given_a_vector_store_in_hnsw_mode_then_its_exact_fallbacks_are_a_gauge():
+    from types import SimpleNamespace
+
+    from backend.metrics import register_runtime_gauges
+
+    hnsw_store = SimpleNamespace(vector_search_mode="hnsw", hnsw_exact_fallbacks=0)
+    metrics = Metrics()
+    register_runtime_gauges(metrics, SimpleNamespace(vector_store=hnsw_store))
+    hnsw_store.hnsw_exact_fallbacks = 7
+    assert metrics.sample("claimsrag_postgres_hnsw_exact_fallbacks") == 7.0
+
+    exact = Metrics()
+    register_runtime_gauges(exact, SimpleNamespace(vector_store=SimpleNamespace(vector_search_mode="exact")))
+    assert exact.sample("claimsrag_postgres_hnsw_exact_fallbacks") is None
+
+
 # --------------------------------------------------------------------------- #
 # JSON logs
 # --------------------------------------------------------------------------- #

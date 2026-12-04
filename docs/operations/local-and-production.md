@@ -154,6 +154,23 @@ Defaults are in `.env.example`; values are read once at startup.
 | `SQS_VISIBILITY_TIMEOUT_SECONDS` | 60 | Visibility timeout for dequeued ingestion messages. The worker extends it every half period while parsing and renews the job claim (lease = 2x this value). |
 | `JOB_RETENTION_DAYS` | 30 (min 1) | Terminal ingestion job rows (indexed, failed, deleted) older than this are deleted at startup, hourly by the ingestion worker, and by `scripts/purge_claim.py --sweep-jobs`. |
 
+## Vector search at scale (HNSW)
+
+`POSTGRES_VECTOR_SEARCH_MODE=exact` (the default) scans every child chunk the tenant can see. `hnsw` reads the nearest `POSTGRES_HNSW_CANDIDATES` chunks (default 100) through the HNSW index instead. Measured on 100,000 documents on 2026-12-04 (`eval/hnsw-recall-2026-12-04.json`; cloud sandbox, synthetic vectors, pgvector 0.6.0, so read the ratios and not the milliseconds):
+
+| Table | Mode | Candidates returned (of 15) | Recall@15 against exact | p50 per search |
+|---|---|---|---|---|
+| One tenant, 100k documents | exact | 15 | 1.0 | 188 ms |
+| One tenant, 100k documents | hnsw | 15 | 1.0 | 5.6 ms |
+| 8 tenants sharing 100k documents | exact | 15 | 1.0 | 60 ms |
+| 8 tenants sharing 100k documents | hnsw | 15 | 0.97 | 28 ms |
+
+- **Use `hnsw` when one tenant holds tens of thousands of documents or more.** Below that the exact scan is already a few milliseconds and is exact.
+- **Run pgvector 0.8.0 or newer when tenants share the database.** The index is not tenant-aware: Postgres filters its output by tenant and claim afterwards. From 0.8.0 the store turns on iterative scans, which keep reading the index until enough rows remain. On older versions it can only widen one scan to pgvector's maximum (the 28 ms row above), and beyond roughly ten tenants of similar size that is no longer enough.
+- **A short index scan is answered by the exact scan.** Results stay correct; the search just costs what exact mode costs. `claimsrag_postgres_hnsw_exact_fallbacks` counts those searches. If it rises with traffic, HNSW mode is not helping that deployment: upgrade pgvector, or go back to `exact`.
+- **Before this fix (2026-11-22 to 2026-12-04)** HNSW mode returned about 5 candidates instead of 15 on the shared table (recall@15 0.34), because `hnsw.ef_search` was left at its default of 40. Nothing failed; answers were drawn from fewer passages. The default mode (`exact`) was never affected.
+- **Re-measure on your data**: `python scripts/measure_hnsw_recall.py --postgres-dsn ... --seed --count 100000 --tenants 8` seeds a synthetic corpus and prints recall, candidate counts, fallbacks and latency for both modes. The CI `postgres` job runs it at 20,000 documents on pgvector 0.8+ and fails on recall below 0.9 or more than 5% fallbacks.
+
 ## Running more than one replica
 
 `STATE_STORE=postgres` (2026-12-04) moves the three pieces of state that used to live on one node into `POSTGRES_DSN`, on tables created by Alembic migration `0004` (`backend/pg_state.py`). Run `alembic upgrade head` before starting the new version.
@@ -215,6 +232,7 @@ Over HTTP: `DELETE /api/claims/{claim_id}` with an admin token returns `{"claim_
 | `claimsrag_ingestion_worker_*` | gauge | | The ingestion worker's counters since the process started (async ingestion only). |
 | `claimsrag_reranker_*` | gauge | | Local rerank batcher: submitted requests, dispatched batches, overload rejections, batch failures. |
 | `claimsrag_rate_limit_fallback_checks` | gauge | | Rate-limit checks answered by the per-node fallback because the database was unreachable (`STATE_STORE=postgres`). |
+| `claimsrag_postgres_hnsw_exact_fallbacks` | gauge | | Searches in HNSW mode answered by the exact scan because the index scan came back short (see Vector search at scale). |
 | `claimsrag_postgres_<state|vector_store>_pool_size`, `_pool_available`, `_requests_waiting` | gauge | | Connection pool use. `requests_waiting` above 0 for long means the pool is too small. |
 
 A first set of alerts: 5xx share of `claimsrag_http_requests_total`; p95 of `claimsrag_stage_duration_seconds{stage="llm_synthesis"}`; any rise in `claimsrag_audit_write_failures_total` or `claimsrag_rate_limit_fallback_checks`; `claimsrag_request_rejections_total{reason="capacity"}`; `requests_waiting` on either pool. The worker and reranker gauges are counters that reset on restart, so use `rate()`-style functions that tolerate resets.

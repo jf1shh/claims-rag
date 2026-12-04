@@ -241,6 +241,14 @@ def register_runtime_gauges(metrics: Metrics, runtime) -> None:
             lambda: limiter.fallback_checks,
         )
 
+    vector_store = getattr(runtime, "vector_store", None)
+    if getattr(vector_store, "vector_search_mode", None) == "hnsw":
+        metrics.gauge_from(
+            "claimsrag_postgres_hnsw_exact_fallbacks",
+            "Searches in HNSW mode answered by the exact scan because the index scan came back short.",
+            lambda: vector_store.hnsw_exact_fallbacks,
+        )
+
     for label, owner, attribute in (
         ("state", getattr(runtime, "_state_pool", None), "_pool"),
         ("vector_store", getattr(runtime, "vector_store", None), "_pool"),

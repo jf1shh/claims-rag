@@ -1,0 +1,212 @@
+"""Measures the Postgres HNSW vector leg against the exact one on a seeded corpus.
+
+`POSTGRES_VECTOR_SEARCH_MODE=hnsw` answers the vector leg from the HNSW index
+instead of scanning every child chunk of the tenant. This script reports what
+that trade costs and buys on one database:
+
+* recall: of the parents the exact scan ranks in the top k, how many the HNSW
+  path also returns (k = 4, the served top_k, and k = the candidate pool);
+* how many candidates each mode returned, and how many HNSW searches fell
+  back to the exact scan because the index scan, filtered by tenant after the
+  fact, came back short;
+* latency per search, p50 and p95, for both modes.
+
+It calls `PostgresVectorStore.search_similarity(use_fts=False)`, so it measures
+the code the API runs, not a copy of its SQL.
+
+The corpus is synthetic: one child vector per document, drawn from a mixture
+of clusters in 384 dimensions (documents about the same topic sit near each
+other, at varying distances). That is enough to compare the two modes on one
+corpus. It is not a claim about recall on real embeddings; re-run with a real
+corpus before choosing production settings.
+
+Run:
+  python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --seed --count 100000 --tenants 8
+  python scripts/measure_hnsw_recall.py --postgres-dsn postgresql://... --count 100000 --tenants 8 --out result.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.postgres_store import PostgresVectorStore  # noqa: E402
+
+DIMENSIONS = 384
+
+
+class ClusteredEmbedder:
+    """Deterministic 384-dim vectors with neighbourhood structure: each text
+    hashes to one of `clusters` topic centres plus noise of a per-text scale,
+    so a query has near, middling and far neighbours rather than 100k points
+    at one distance."""
+
+    def __init__(self, clusters: int = 500, seed: int = 20261204):
+        centres = np.random.default_rng(seed).standard_normal((clusters, DIMENSIONS))
+        self._centres = centres / np.linalg.norm(centres, axis=1, keepdims=True)
+
+    def _vec(self, text: str):
+        # usedforsecurity=False: a deterministic fingerprint, not a security use.
+        digest = int.from_bytes(hashlib.md5((text or "").encode(), usedforsecurity=False).digest(), "big")
+        rng = np.random.default_rng(digest)
+        scale = 0.01 + 0.05 * rng.random()
+        vector = self._centres[digest % len(self._centres)] + scale * rng.standard_normal(DIMENSIONS)
+        return (vector / np.linalg.norm(vector)).astype(np.float32)
+
+    def embed_chunks(self, chunks):
+        return [self._vec(chunk) for chunk in chunks]
+
+    def embed_query(self, query):
+        return self._vec(query)
+
+
+def tenant_ids(count: int, prefix: str) -> list[str]:
+    return [f"{prefix}-{i}" for i in range(count)]
+
+
+def seed(dsn: str, count: int, tenants: list[str], embedder: ClusteredEmbedder, log_every: int) -> float:
+    """Inserts `count` one-chunk documents round-robin across `tenants`
+    through `add_document`, so the HNSW index is built the way production
+    builds it. Returns documents per second."""
+    stores = [PostgresVectorStore(dsn=dsn, tenant_id=tenant) for tenant in tenants]
+    started = time.perf_counter()
+    try:
+        for index in range(count):
+            # Under 250 characters, so one parent and one child per document.
+            text = f"Load corpus reference document {index}: labor rate schedule and glass endorsement notes."
+            stores[index % len(stores)].add_document(
+                filename=f"hnsw_doc_{index:06d}.txt", file_type="txt", file_size=len(text),
+                text=text, embedding_engine=embedder,
+            )
+            if log_every and (index + 1) % log_every == 0:
+                rate = (index + 1) / (time.perf_counter() - started)
+                print(f"seeded {index + 1}/{count} ({rate:.1f} docs/sec)", flush=True)
+    finally:
+        for store in stores:
+            store.close()
+    return count / (time.perf_counter() - started)
+
+
+def pgvector_version(dsn: str) -> str | None:
+    import psycopg
+
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()
+    return row[0] if row else None
+
+
+def _percentile(values: list[float], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(round(share * (len(ordered) - 1))))]
+
+
+def measure(dsn: str, tenants: list[str], embedder: ClusteredEmbedder, queries: int, pool: int,
+            hnsw_candidates: int) -> dict:
+    """Runs the same queries through an exact-mode and an hnsw-mode store per
+    tenant and compares what comes back."""
+    latency = {"exact": [], "hnsw": []}
+    returned = {"exact": [], "hnsw": []}
+    recall_top4: list[float] = []
+    recall_pool: list[float] = []
+    fallbacks = 0
+    for tenant in tenants:
+        stores = {
+            "exact": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="exact"),
+            "hnsw": PostgresVectorStore(dsn=dsn, tenant_id=tenant, vector_search_mode="hnsw",
+                                        hnsw_candidates=hnsw_candidates),
+        }
+        try:
+            for store in stores.values():  # open the pooled connection outside the timings
+                store.search_similarity(embedder.embed_query("warm up"), "warm up", top_k=pool, use_fts=False,
+                                        candidate_pool=pool)
+            warm_up_fallbacks = getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0)
+            for number in range(queries):
+                text = f"load query {number} for {tenant}"
+                vector = embedder.embed_query(text)
+                ids = {}
+                for mode, store in stores.items():
+                    started = time.perf_counter()
+                    rows = store.search_similarity(vector, text, top_k=pool, use_fts=False, candidate_pool=pool)
+                    latency[mode].append((time.perf_counter() - started) * 1000.0)
+                    ids[mode] = [row["id"] for row in rows]
+                    returned[mode].append(len(rows))
+                if ids["exact"]:
+                    recall_pool.append(len(set(ids["hnsw"]) & set(ids["exact"])) / len(ids["exact"]))
+                    top4 = ids["exact"][:4]
+                    recall_top4.append(len(set(ids["hnsw"]) & set(top4)) / len(top4))
+            fallbacks += getattr(stores["hnsw"], "hnsw_exact_fallbacks", 0) - warm_up_fallbacks
+        finally:
+            for store in stores.values():
+                store.close()
+    return {
+        "queries": len(recall_pool),
+        "hnsw_exact_fallbacks": fallbacks,
+        "pool": pool,
+        "hnsw_candidates": hnsw_candidates,
+        "recall_at_4": round(statistics.fmean(recall_top4), 4) if recall_top4 else None,
+        "recall_at_pool": round(statistics.fmean(recall_pool), 4) if recall_pool else None,
+        "min_recall_at_pool": round(min(recall_pool), 4) if recall_pool else None,
+        "returned": {mode: {"mean": round(statistics.fmean(values), 2), "min": min(values)}
+                     for mode, values in returned.items() if values},
+        "latency_ms": {mode: {"p50": round(_percentile(values, 0.50), 2), "p95": round(_percentile(values, 0.95), 2)}
+                       for mode, values in latency.items() if values},
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--postgres-dsn", required=True, help="Postgres + pgvector DSN (schema at alembic head)")
+    parser.add_argument("--count", type=int, default=100_000, help="documents in the corpus")
+    parser.add_argument("--tenants", type=int, default=8, help="tenants sharing the tables")
+    parser.add_argument("--tenant-prefix", default="hnsw-recall-tenant")
+    parser.add_argument("--seed", action="store_true", help="insert the corpus, then measure")
+    parser.add_argument("--queries", type=int, default=50, help="queries per measured tenant")
+    parser.add_argument("--measure-tenants", type=int, default=4, help="how many of the tenants to query")
+    parser.add_argument("--pool", type=int, default=15, help="candidate pool (RERANK_CANDIDATE_POOL)")
+    parser.add_argument("--hnsw-candidates", type=int, default=100, help="POSTGRES_HNSW_CANDIDATES")
+    parser.add_argument("--log-every", type=int, default=10_000)
+    parser.add_argument("--out", default=None, help="write the result as JSON to this path")
+    parser.add_argument("--min-recall", type=float, default=None,
+                        help="exit 1 when recall at the pool size is below this")
+    parser.add_argument("--max-fallback-share", type=float, default=None,
+                        help="exit 1 when more than this share of HNSW searches fell back to the exact scan")
+    args = parser.parse_args(argv)
+    if min(args.count, args.tenants, args.queries, args.pool, args.hnsw_candidates, args.measure_tenants) <= 0:
+        parser.error("counts must be positive")
+
+    embedder = ClusteredEmbedder()
+    tenants = tenant_ids(args.tenants, args.tenant_prefix)
+    result: dict = {"documents": args.count, "tenants": args.tenants}
+    if args.seed:
+        result["seed_docs_per_second"] = round(seed(args.postgres_dsn, args.count, tenants, embedder, args.log_every), 1)
+    result.update(measure(args.postgres_dsn, tenants[: args.measure_tenants], embedder, args.queries, args.pool,
+                          args.hnsw_candidates))
+    result["pgvector"] = pgvector_version(args.postgres_dsn)
+    result["hnsw_fallback_share"] = round(result["hnsw_exact_fallbacks"] / max(1, result["queries"]), 4)
+    text = json.dumps(result, indent=2)
+    print(text)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    if args.min_recall is not None and (result["recall_at_pool"] or 0.0) < args.min_recall:
+        print(f"FAIL: recall at pool {result['recall_at_pool']} is below {args.min_recall}", file=sys.stderr)
+        return 1
+    if args.max_fallback_share is not None and result["hnsw_fallback_share"] > args.max_fallback_share:
+        print(f"FAIL: {result['hnsw_fallback_share']:.0%} of HNSW searches fell back to the exact scan "
+              f"(limit {args.max_fallback_share:.0%})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
