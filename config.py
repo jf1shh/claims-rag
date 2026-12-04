@@ -67,6 +67,11 @@ class Settings:
     postgres_pool_timeout_seconds: float = 10.0
     postgres_vector_search_mode: str = "exact"  # "exact" | "hnsw"
     postgres_hnsw_candidates: int = 100
+    # 2026-12-04: where job records, rate-limit windows and the audit log live.
+    # "local" = jobs.db + process memory + AUDIT_LOG_PATH (one node only);
+    # "postgres" = shared tables from Alembic migration 0004 (backend/pg_state.py).
+    state_store: str = "local"
+    state_pool_max_size: int = 5
     tenant_id: str = "local-development"
     object_storage_provider: str = "filesystem"
     object_storage_bucket: str | None = None
@@ -261,6 +266,8 @@ class Settings:
             postgres_hnsw_candidates=_int(
                 env.get("POSTGRES_HNSW_CANDIDATES"), 100, "POSTGRES_HNSW_CANDIDATES"
             ),
+            state_store=(env.get("STATE_STORE") or "local").strip().lower(),
+            state_pool_max_size=_int(env.get("STATE_POOL_MAX_SIZE"), 5, "STATE_POOL_MAX_SIZE"),
             tenant_id=env.get("TENANT_ID", "local-development").strip(),
             object_storage_provider=env.get("OBJECT_STORAGE_PROVIDER", "filesystem").strip().lower(),
             object_storage_bucket=env.get("OBJECT_STORAGE_BUCKET") or None,
@@ -379,6 +386,10 @@ class Settings:
             raise ValueError("ANSWER_GUARD_MODE must be withhold, flag, or off")
         if self.vector_store not in {"sqlite", "postgres"}:
             raise ValueError("VECTOR_STORE must be sqlite or postgres")
+        if self.state_store not in {"local", "postgres"}:
+            raise ValueError("STATE_STORE must be local or postgres")
+        if self.state_store == "postgres" and not self.postgres_dsn:
+            raise ValueError("POSTGRES_DSN is required when STATE_STORE is postgres")
         if self.postgres_statement_timeout_ms < 1000:
             raise ValueError("POSTGRES_STATEMENT_TIMEOUT_MS must be at least 1000")
         if not self.tenant_id.strip():
@@ -442,6 +453,11 @@ class Settings:
                     raise ValueError(
                         "OBJECT_STORAGE_PROVIDER must be s3 in production: filesystem storage keeps "
                         f"source documents on one node's disk ({override})"
+                    )
+                if self.state_store != "postgres":
+                    raise ValueError(
+                        "STATE_STORE must be postgres in production: local job records, rate limits "
+                        f"and the audit log are per node ({override})"
                     )
                 if self.ingestion_mode == "async" and self.queue_provider != "sqs":
                     raise ValueError(

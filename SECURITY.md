@@ -65,6 +65,15 @@ model caches, or logs.
   secrets are limited to optional Docker Hub pull credentials, which GitHub withholds from fork
   pull requests. Hosted PR reviews remain disabled.
 
+## Audit log integrity
+
+With `STATE_STORE=postgres` the audit log is the `audit_events` table: a trigger rejects `UPDATE`,
+`DELETE` and `TRUNCATE`, and each event stores `sha256(previous hash + "\n" + canonical JSON)`, chained
+per tenant. `scripts/verify_audit_chain.py` detects an edited, removed or reordered event even if the
+trigger was dropped first. Limits: a database superuser can still remove the newest events or rewrite
+the whole chain; detecting that needs the `head_hash` the script prints to be recorded outside the
+database. With `STATE_STORE=local` the audit log is a plain JSONL file with no tamper evidence.
+
 ## Data lifecycle and deployment limitations
 
 The local inference profile keeps document processing on the host. Configured remote inference,
