@@ -84,7 +84,7 @@ A hold does not stop a held claim's document from being retired or brought back 
 
 When a hold is placed, also suspend the lifecycle rules and backup expiry that could touch that claim's data. The incident runbook's "Preserving evidence" section says the same for an incident.
 
-**Mounting the file.** The Compose stack (`deploy/stack/docker-compose.yml`) mounts `deploy/stack/legal_holds.json` read-only into both replicas. The Kubernetes base does not include a holds file: mount one from a ConfigMap or a Secret and point `LEGAL_HOLDS_FILE` at it. That mount has not been run in the kind cluster test.
+**Mounting the file.** The Compose stack (`deploy/stack/docker-compose.yml`) mounts `deploy/stack/legal_holds.json` read-only into both replicas. The Kubernetes base does not include a holds file: mount one from a ConfigMap or a Secret and point `LEGAL_HOLDS_FILE` at it. The kind overlay shows how ([`deploy/k8s/overlays/kind/legal-holds-patch.yaml` `name: legal-holds`](../../deploy/k8s/overlays/kind/legal-holds-patch.yaml)): the same file, read-only in every replica, and the `image` workflow runs the hold checks of the end-to-end test against it in the kind cluster.
 
 ## Limits
 

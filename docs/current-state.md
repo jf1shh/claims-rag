@@ -2,6 +2,14 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: Legal holds in the Kubernetes test cluster
+
+Small enterprise-readiness item. A legal hold was proven on the Compose stack only; the kind overlay ran with no holds file, so the Kubernetes path had never shown that a held claim survives.
+
+- **`deploy/k8s/overlays/kind/legal-holds-patch.yaml`** mounts `deploy/stack/legal_holds.json` read-only into every replica from the `stack-files` ConfigMap, and `config-patch.yaml` sets `LEGAL_HOLDS_FILE`. The end-to-end Job gets `HELD_CLAIM_ID`, so it runs the hold checks through the Service: a held claim's document cannot be deleted on any replica, cannot be replaced by an upload, and the claim cannot be purged by an admin.
+- **The base still mounts no holds file**: it belongs to counsel or records management. `docs/operations/kubernetes.md` and `docs/governance/retention-schedule.md` point at the overlay's patch as the example.
+- **Checked here**: the overlay renders with `kubectl kustomize` (mount, volume and setting merged into the base Deployment) and `tests/test_deploy_k8s.py` ties the mount path, the setting, the ConfigMap command in the workflow and the guide, and the held claim together. **Proven only by CI**: the `image` workflow's kind run on the pull request, since this sandbox has no cluster.
+
 ## 2026-12-04: Runtime and development requirements split
 
 First of the small enterprise-readiness items. The production image installed everything the repository uses, including the test runner, the linters, the audit tools, the evaluation harness (`ragas`, `openai`, `matplotlib`) and the load-test tool.

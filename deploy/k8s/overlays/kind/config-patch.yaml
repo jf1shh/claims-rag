@@ -19,3 +19,5 @@ data:
   CLAIMS_SOURCE: http
   CLAIMS_API_URL: http://claims:8002
   CLAIM_ACL_SOURCE: claims-source
+  # Mounted by legal-holds-patch.yaml.
+  LEGAL_HOLDS_FILE: /etc/claimsrag/holds/legal_holds.json

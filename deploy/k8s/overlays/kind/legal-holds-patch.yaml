@@ -1,0 +1,25 @@
+# Mounts the legal holds file (deploy/stack/legal_holds.json, the same one the
+# Compose stack mounts) into every replica, read-only. config-patch.yaml points
+# LEGAL_HOLDS_FILE at it. In a real installation the file comes from a ConfigMap
+# or a Secret that counsel or records management controls
+# (docs/governance/retention-schedule.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claimsrag
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts:
+            - name: legal-holds
+              mountPath: /etc/claimsrag/holds
+              readOnly: true
+      volumes:
+        - name: legal-holds
+          configMap:
+            name: stack-files
+            items:
+              - key: legal_holds.json
+                path: legal_holds.json
