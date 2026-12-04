@@ -2,6 +2,29 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-04: enterprise-readiness review; dependency and production-config hardening
+
+A repo review against the goal "enterprise ready and robust for wide deployment" found the application layer strong and the deployment layer unproven. The platform items paused on 2026-10-16 (see What's Next) are **resumed**; the order agreed with the owner is below.
+
+Shipped in this change (branch `claude/project-thread-fo2ym5`):
+- `pypdf` 6.21.1 → 6.21.4. Ten published denial-of-service fixes (long runtimes, large memory, infinite loops on malformed PDFs) sat on the upload path; `pip-audit` reported all ten, as advisory.
+- The `dependency-audit` gate now **blocks** on a vulnerability with a published fix version, unless its id is a reviewed exception in `backend/harness.py`. No published fix stays advisory.
+- `.github/dependabot.yml`: weekly pip (patch releases grouped), GitHub Actions and Docker base-image updates. `torch` excluded; `sentence-transformers` and `ragas` patch-only.
+- `APP_ENV=production` refuses per-node state: it requires `VECTOR_STORE=postgres` and `OBJECT_STORAGE_PROVIDER=s3`, and `QUEUE_PROVIDER=sqs` when `INGESTION_MODE=async`. `PRODUCTION_ALLOW_LOCAL_STATE=true` lifts it for a single-node pilot and logs a startup warning. Staging is unrestricted.
+- Verified locally: 1467 passed, 30 skipped, 1 xfailed (no torch in this sandbox; the suite uses the fake embedder), `ruff` clean, gate 0 blocking (46 advisory), parity PASS 1.0. One earlier full run failed only on the reranker flake noted below.
+
+Enterprise-readiness order from here:
+1. **Multi-replica state** (next): the job store (`jobs.db`, SQLite), rate limiter (in-process) and audit log (local JSONL) are per node, and the tenant is fixed per process.
+2. Observability: there is no metrics or tracing code.
+3. Live infrastructure proof: deployment manifests, real OIDC, S3 with KMS, the SQS hop, and the 100k-document Postgres HNSW load test (Phase 6.1, still unrun).
+4. A claims-source adapter (`CLAIMS_DATA` is a hardcoded demo list; claim ACLs come from a file).
+5. Compliance pack (backup/restore, retention, incident runbook) and the two open governance gaps.
+6. Evaluation rigor (separate larger judge, harder golden rows).
+
+Smaller open items: build and scan the Docker image in CI; an embedding `model_id` column (migration-plan risk 2).
+
+**Known flake found, not fixed here**: `tests/test_reranker.py::test_close_interrupts_batch_wait_window_promptly` (added in PR #80) failed in 2 of 3 full local runs and 0 of 12 runs of its file alone, before and after this change. The test waits for `submitted_requests >= 1` and then calls `close()`, but that counter rises before the dispatcher thread pops the item; when `close()` wins, it rejects the still-queued request with "local reranker is closed" and the test finds no result.
+
 ## 2026-11-22: explicit no-adjudication refusal
 Requests that ask the assistant to approve, deny, pay, settle, set a reserve or decide coverage/liability get one plain refusal plus an offer (cited excerpts, summary, checklist) on every path, simulated and live. Check: `find_decision_request` / `apply_decision_guard` in `backend/answer_guard.py`, wired in `api.guard_result`; guard action `declined`, audited as `guard_action`. Tests: `tests/test_api_decision_guard.py`.
 
@@ -90,7 +113,7 @@ As of September 6, the authoritative state is [portfolio-hardening.md](portfolio
 
 ## What's Next
 
-> **2026-10-16: the active roadmap is [docs/roadmap-focus.md](roadmap-focus.md)** (claims workflows for the insurance-AI job search). The platform items below are paused, not dropped.
+> **2026-10-16: the active roadmap is [docs/roadmap-focus.md](roadmap-focus.md)** (claims workflows for the insurance-AI job search). The platform items below are paused, not dropped. **2026-12-04: resumed** — see the 2026-12-04 section at the top for the order.
 >
 > **P1 done 2026-10-16** (`backend/claims_tools.py`): the simulation's labor, OEM, total-loss and payout numbers are computed and cited.
 >

@@ -1407,3 +1407,19 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **`backend/postgres_store.py` / `config.py` / `app_factory.py` / `.env.example`**: Added opt-in `POSTGRES_VECTOR_SEARCH_MODE` (`exact` default | `hnsw`) and `POSTGRES_HNSW_CANDIDATES` (default `100`) so Postgres deployments at 100k+ docs can use the HNSW index (`WITH nearest AS (... ORDER BY c.embedding <=> %(q)s LIMIT %(knn_lim)s)`) while keeping `exact` as default for Phase-1 SQLite parity.
 - **Docs**: Updated stale `HANDOFF.md` (was Oct 24 / PR #50) to current `main` (PR #79) and fixed the `docs/current-state.md` Phase 6.1 note that contradicted session 38's already-implemented `_RerankBatchCoordinator`.
 - **Tests**: Added unit tests for prompt `close()` interruption in `tests/test_reranker.py`, `POSTGRES_VECTOR_SEARCH_MODE`/`POSTGRES_HNSW_CANDIDATES` validation in `tests/test_config.py`, and exact-vs-HNSW SQL emission in `tests/test_postgres_store.py`.
+
+## 2026-12-04 — Enterprise-readiness review; dependency and production-config hardening (`claude/project-thread-fo2ym5`)
+
+- **Review**: assessed the repo against the enterprise-deployment goal. Findings and the agreed order are in `docs/current-state.md` (2026-12-04). The 2026-10-16 pause on platform work is lifted.
+- **`requirements.txt`**: `pypdf` 6.21.1 → 6.21.4 (ten published DoS fixes, CVE-2026-115572/115580/115585 and CVE-2026-119203 through 119209).
+- **`backend/harness.py`**: `check_dependency_audit` blocks when `fix_versions` is non-empty and the id is not in `_DEPENDENCY_AUDIT_REVIEWED_EXCEPTIONS`. pip-audit still has no severity field; "a fix exists" is the tier.
+- **`.github/dependabot.yml`**: new. pip weekly (patch grouped; `torch` ignored; `sentence-transformers`/`ragas` patch-only), github-actions, docker.
+- **`config.py` / `app_factory.py` / `.env.example`**: production requires Postgres and S3, and SQS for async ingestion; `PRODUCTION_ALLOW_LOCAL_STATE` is the explicit single-node override, with a startup warning.
+- **Tests**: `tests/test_harness.py` (blocking with a fix, advisory without, reviewed exception stays advisory), `tests/test_config.py` (seven production-profile cases), `tests/test_security_headers.py` (sets the override, since it builds a production app on SQLite).
+
+### Debugging History
+
+- **Why the pypdf fixes were missed**: the audit gate printed them on every CI run, but every dependency finding was advisory and the gate output has 40+ bandit warnings around it. A sensor that cannot fail the build was not read. Do not add another advisory-only sensor without a blocking tier.
+- **`download.pytorch.org` is unreachable from the cloud sandbox** (proxy 403), so `torch` and `sentence-transformers` could not be installed there. Installing `requirements.txt` without those two lines is enough: the whole suite passes on the fake embedder (lazy ML imports). Do not install `torch` from PyPI as a workaround; that pulls the multi-GB CUDA build.
+- **`test_close_interrupts_batch_wait_window_promptly` is a race in the test**, not in this change: see the note in `docs/current-state.md`. Reproduces only under full-suite load.
+

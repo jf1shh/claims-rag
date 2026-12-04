@@ -1,0 +1,46 @@
+# Dependabot version updates (2026-12-04). Security updates are separate: they
+# are raised from the repository's Dependabot alerts and ignore the schedule and
+# the grouping below.
+#
+# Every PR this opens goes through the same required checks as any other
+# (`pytest-linux`, `postgres`), including the pip-audit gate that now blocks on
+# a vulnerability with a published fix.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # One weekly PR for patch releases, so routine bumps do not arrive one by one.
+      python-patch:
+        update-types: [patch]
+    ignore:
+      # torch is installed from the CPU wheel index in CI and the Dockerfile
+      # before requirements.txt, and from a ROCm build on the dev machine; the
+      # pin has to move in all three places together (see requirements.txt).
+      - dependency-name: torch
+      # Model-stack and judge libraries change retrieval and eval numbers, so a
+      # minor or major bump needs a new eval baseline, not a routine merge.
+      - dependency-name: sentence-transformers
+        update-types: [version-update:semver-minor, version-update:semver-major]
+      - dependency-name: ragas
+        update-types: [version-update:semver-minor, version-update:semver-major]
+    labels: [dependencies]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    labels: [dependencies]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies]

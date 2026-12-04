@@ -32,6 +32,9 @@ def _production_settings(tmp_path):
         SERVICE_ACCOUNTS_FILE=str(accounts_file),
         CORS_ORIGINS="https://app.example.com",
         TENANT_ID="tenant-a",
+        # These tests exercise HTTP headers on the local SQLite profile, which
+        # production refuses without the explicit single-node override.
+        PRODUCTION_ALLOW_LOCAL_STATE="true",
     )
 
 
