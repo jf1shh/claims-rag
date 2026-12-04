@@ -808,15 +808,16 @@ def test_postgres_vector_search_mode_sql_and_validation():
 
 
 @pytest.mark.parametrize(("version", "candidates", "expected"), [
-    ("0.8.1", 120, "480"),
-    ("0.8.1", 250, "1000"),
+    ("0.8.1", 120, "120"),
+    ("0.8.1", 250, "250"),
     ("0.8.1", 5000, "1000"),  # 1000 is pgvector's maximum
-    ("0.6.0", 120, "480"),
+    ("0.6.0", 120, "120"),
 ])
-def test_given_hnsw_mode_then_the_index_scan_is_widened_to_four_times_the_limit(version, candidates, expected):
+def test_given_hnsw_mode_then_the_index_scan_is_widened_to_the_limit(version, candidates, expected):
     """ef_search caps what one index scan returns (40 by default). Left
-    alone, LIMIT 100 got at most 40 rows before the tenant filter. The filters
-    drop rows after the scan, so the scan starts at four times the LIMIT."""
+    alone, LIMIT 100 got at most 40 rows before the tenant filter. Not wider
+    than the LIMIT: a wider scan costs more in the planner's estimate, and it
+    then leaves the index for a small tenant (measured 2026-12-04)."""
     conn = _ScriptedConn(pgvector_version=version, scanned=candidates)
     _search(_scripted_store(conn, "hnsw", hnsw_candidates=candidates))
     assert conn.settings()["hnsw.ef_search"] == expected
@@ -829,7 +830,7 @@ def test_given_old_pgvector_and_a_short_scan_then_it_retries_at_the_widest_setti
     pg_store = _scripted_store(conn, "hnsw")
     _search(pg_store)
     widths = [params[0] for sql, params in conn.queries if "hnsw.ef_search" in sql]
-    assert widths == ["480", "1000"]
+    assert widths == ["120", "1000"]
     assert len([sql for sql, _ in conn.queries if "GROUP BY c.parent_id" in sql]) == 1
     assert pg_store.hnsw_exact_fallbacks == 1
 
@@ -840,7 +841,7 @@ def test_given_old_pgvector_and_a_short_scan_then_it_retries_at_the_widest_setti
     # With iterative scans a short result is final: no second index scan.
     newer = _ScriptedConn(pgvector_version="0.8.1", scanned=37)
     _search(_scripted_store(newer, "hnsw"))
-    assert [params[0] for sql, params in newer.queries if "hnsw.ef_search" in sql] == ["480"]
+    assert [params[0] for sql, params in newer.queries if "hnsw.ef_search" in sql] == ["120"]
 
 
 @pytest.mark.parametrize(("version", "iterative"), [("0.8.0", True), ("0.8.5", True), ("0.7.4", False), ("0.6.0", False)])
@@ -925,7 +926,7 @@ def test_given_hnsw_mode_then_the_plan_of_its_read_can_be_asked_for():
         report = pg_store.explain_hnsw_scan(_FakeEmbedder().embed_query("labor rate"), pool=5)
     finally:
         pg_store.close()
-    assert report["knn_lim"] == 20 and report["ef_search"] == 80
+    assert report["knn_lim"] == 20 and report["ef_search"] == 20
     assert report["child_chunks_node_types"], "the plan reads child_chunks"
     assert report["uses_hnsw_index"] == ("ix_child_chunks_embedding_hnsw" in report["child_chunks_indexes"])
     assert report["iterative_scan"] in (None, "relaxed_order")

@@ -198,6 +198,9 @@ def disable_sorts(store: PostgresVectorStore) -> PostgresVectorStore:
     def configure_without_sorts(conn) -> None:
         configure(conn)
         conn.execute("SET enable_sort = off")
+        # The penalty on sorts makes every plan look expensive enough to compile; that would add
+        # about 100 ms to each query and make the latency figures meaningless.
+        conn.execute("SET jit = off")
         conn.commit()
 
     store._configure_connection = configure_without_sorts

@@ -64,17 +64,20 @@ Add `"claim_id": "..."` for a document in a claim folder. The response is the do
 - **Nobody reads the dates off the document.** A person sets them. Nothing detects that a newly uploaded file supersedes an older one, and nothing warns about two current documents that disagree beyond the existing conflict check.
 - **An upload cannot carry its dates.** A document uploaded ahead of its effective date is retrievable from the moment it is indexed until the call that schedules it. Upload it, then set the date straight away.
 - **`superseded_by` is not followed.** Search does not substitute the replacement; it only leaves the retired document out.
-- **Retired documents stay in the vector index.** They are filtered after the index scan, like another tenant's rows, so with `POSTGRES_VECTOR_SEARCH_MODE=hnsw` a large retired share thins out what each scan returns. Measured with 30% of 20,000 documents retired, 8 tenants on one table, against the exact scan:
+- **Retired documents stay in the vector index.** They are filtered after the index scan, like another tenant's rows, so with `POSTGRES_VECTOR_SEARCH_MODE=hnsw` a large retired share thins out what each scan returns. Measured on 2026-12-04 with 30% of 20,000 documents retired and 8 tenants on one table (pgvector 0.8.7, in CI), as the share of the exact scan's same-topic results that the index also returned. All four rows are one index and the same 100 queries, with the planner made to use the index:
 
-  | pgvector | Scan settings | Recall at 15 | Fell back to exact | Median |
-  |---|---|---|---|---|
-  | 0.8.7 (CI) | as first written: scan sized to the limit, strict order | 0.884 | 0% | 11 to 12 ms |
-  | 0.8.7 (CI) | relaxed order only | 0.932 | 0% | 9 ms |
-  | 0.8.7 (CI) | four times the limit only | 0.926 | 0% | 11 ms |
-  | 0.8.7 (CI) | **four times the limit, relaxed order (what ships)** | 1.0 | 0% | 8 ms |
-  | 0.6.0 (local, no iterative scans) | what ships | 0.995 | 90% | 27 ms (exact: 16 ms) |
+  | Scan settings | Index recall, top 15 on the query's topic |
+  |---|---|
+  | as first written: `strict_order`, scan sized to the row limit | 0.90 |
+  | **`relaxed_order`, scan sized to the row limit (what ships)** | 0.93 |
+  | `strict_order`, four times the row limit | 0.92 |
+  | `relaxed_order`, four times the row limit | 0.93 |
 
-  The first row is what this change would have shipped without the measurement: nothing failed and no search fell back, the candidate pool was just less complete (the top 4 were still right, 0.998). One run per row on a synthetic corpus: measure your own with `scripts/measure_hnsw_recall.py --retire-share`, which the CI `postgres` job now runs at 30% and fails under 0.9. On pgvector older than 0.8 a large retired share means most searches use the exact scan, which is correct and slower.
+  So the change that came out of the measurement is `relaxed_order`. The top 4 were right in every row (0.998). On pgvector 0.6.0, which has no iterative scans, 90% of searches came back short and were answered by the exact scan: correct, and slower (median 28 ms against 16 ms locally).
+
+  **What to take from this, and what not.** One synthetic corpus, one index build per row, 100 queries: a difference of 0.03 is an indication, not a guarantee. With 2,500 documents per tenant the exact scan takes about 8 ms, so at this size HNSW mode buys nothing; it is for tenants with tens of thousands of documents, and that size has not been measured with retired documents. Measure your own corpus with `scripts/measure_hnsw_recall.py --retire-share`.
+
+  **A correction.** While this change was in review, this page reported recall of 1.0 for four times the row limit with relaxed order, and the scan was widened on that basis. The figure was real and did not describe the index: with the wider scan and 30% of documents retired, the planner stopped using the HNSW index for these small tenants and read each tenant's rows through the tenant index instead, which is exact. Asked directly (`EXPLAIN`), all eight plan checks showed it. The widening was withdrawn before the change merged, because its only measured effect was to move the planner off the index, and how that plays out for a large tenant is unmeasured. The script now asks the planner on every run (`hnsw_plan_uses_index`), and the CI `postgres` job enforces 0.9 twice: on what a search returns, and on what the index returns when it is made to use it (`--force-index`).
 
 ## What keeps this true
 
