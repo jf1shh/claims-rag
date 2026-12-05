@@ -2,7 +2,18 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
-## 2026-12-04: One command for checks, the eval and releases
+## 2026-12-05: First golden eval with a separate judge; pypdf 7, openai 3 and the Windows wrapper fix merged
+
+The first two-stage run with a judge that did not write the answers. It sets the new baseline; the self-graded October numbers are not comparable to it.
+
+- **Setup**: `origin/main` 7b72d97 on the maintainer's CachyOS desktop (RX 9070 XT, 16 GB), the live 48-document corpus, the 34 golden questions. Generator `Qwen3-Coder-30B-A3B-Instruct-GGUF`, judge `gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF` with its thinking turned off, both on Lemonade at `--ctx-size 32768`, one model loaded at a time.
+- **Scores** (95% intervals): correctness **0.871** (0.804 to 0.929), faithfulness **0.770** (0.699 to 0.834, 33/34 scored), hybrid+rerank precision/recall **0.922 / 0.956**, naive 0.819 / 0.871. Files: `eval/answers-2026-12-05.json`, `eval/results-2026-12-05.json`.
+- **PR 97 (openai 2.46 to 3.61, dev only, the judge's client)**: the same answers judged again with openai 3. `compare_runs.py` finds no detectable change on any metric (`eval/results-2026-12-05-openai3.json`, `.compare.md`); the three questions that moved are the judge scoring identical answers differently. Merged.
+- **PR 86 (pypdf 6.21.4 to 7.2.0)**: text extracted from all 94 PDFs in `stored_documents/` and `sample_guidelines/` has the same words under both versions; 7.2.0 drops blank lines and a trailing newline. pypdf runs only at ingestion, so nothing already indexed changes. Merged.
+- **PR 116**: `run.ps1` and `run.bat` set `PYTHONUTF8=1`; the docs give the PowerShell execution-policy bypass. Merged.
+- **The Legion cannot run this eval.** Its GPU has 0.5 GB of dedicated memory: the 13 to 18 GB models do not load, and smaller ones exceed the 90 s per-question chat limit. Run it on the desktop.
+- **Not changed**: `eval/ragas_lm_studio.py` still sends no thinking switch, so `./run eval` with the Gemma judge as is fails most judgings (see [evaluation-runs.md](operations/evaluation-runs.md#naming-the-judge)). This run used a wrapper that adds it.
+
 
 The steps the maintainer typed by hand are now one command each, from any shell (fish, bash, PowerShell, cmd): `./run` on Linux, `run.ps1` / `run.bat` on Windows, all calling `scripts/tasks.py` (standard library only).
 

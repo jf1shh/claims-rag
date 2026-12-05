@@ -67,6 +67,8 @@ The answers file holds each question, the passages retrieved in both modes, the 
 
 **A judge that is not on this machine is sent the questions, the retrieved passages and the answers.** That is acceptable for the synthetic corpus and never for real claim documents, which is why the script refuses until you say which one it is. A key is only sent over `https`.
 
+**A judge that reasons before it answers needs its reasoning turned off.** On 2026-12-05 `gemma-4-26B-A4B-it` on Lemonade spent its 4096-token budget thinking and nearly every judging failed with "The output is incomplete due to a max_tokens length limit" (every score `null`). Sending `chat_template_kwargs: {"enable_thinking": false}` with each request fixed it; `eval/ragas_lm_studio.py` does not send it yet. Qwen3-Coder does not think and needs nothing.
+
 What makes a good judge: a different model from the generator, and a stronger one if you have it. A judge from the same model family shares its blind spots; say so when you report the number. Only a local OpenAI-compatible judge has been exercised by this repository's tests, and only with a fake in place of the model: the first real run with a second model is yours.
 
 ## What the results file records
@@ -121,10 +123,10 @@ This has been run only with a stand-in embedder in the test suite, which proves 
 
 ## Time
 
-A full self-graded run of 34 questions took about 58 minutes on the reference machine (2026-10-25), most of it judging. `EVAL_JUDGE_REPEATS=3` roughly triples the judge stage. Stage 1 alone is the short part.
+On 2026-12-05 the separate-judge run took about 7 minutes for stage 1 and 19 minutes for stage 2 (Gemma judge, thinking off) on the desktop. A full self-graded run of 34 questions took about 58 minutes on the reference machine (2026-10-25), most of it judging. `EVAL_JUDGE_REPEATS=3` roughly triples the judge stage. Stage 1 alone is the short part.
 
 ## What this does not fix
 
-- No number has been produced with a separate judge yet. The first two-stage run sets the new baseline, and the README's dated results stay labelled as self-graded until then.
+- One run with a separate judge exists (2026-12-05: Qwen3-Coder-30B answers, Gemma-4-26B judge, `eval/results-2026-12-05.json`). It is the baseline; the October results stay labelled as self-graded. Both models are still local and of similar size, and each answer was judged once.
 - The reference answers are still written by the repository's author, on synthetic documents, and checked by no second person ([expert-review-protocol.md](../governance/expert-review-protocol.md) is the route to that).
 - A stronger judge reduces noise; it does not make faithfulness a measure of correctness.

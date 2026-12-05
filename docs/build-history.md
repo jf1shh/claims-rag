@@ -1731,3 +1731,13 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **The settings file is the shell-agnostic part.** `export` differs between fish, bash and PowerShell, so judge settings are `KEY=VALUE` lines read by Python, never sourced by a shell; the environment wins over the file.
 - `download.pytorch.org` is still blocked here (proxy 403); the venv was built from `requirements-dev.txt` without `torch` and `sentence-transformers`, as recorded before.
 
+## 2026-12-05 — First golden eval with a separate judge; PRs 86, 97 and 116
+
+- Two-stage golden run on the desktop: Qwen3-Coder-30B generator, Gemma-4-26B judge. Correctness 0.871, faithfulness 0.770, hybrid P/R 0.922/0.956. Same answers re-judged with openai 3.61 (PR 97): no detectable change. pypdf 7.2.0 (PR 86): same words on all 94 corpus PDFs. Both merged, with PR 116 (UTF-8 mode in the Windows wrappers).
+- Files: `eval/answers-2026-12-05.json`, `eval/results-2026-12-05.json`, `eval/results-2026-12-05-openai3.json` and its `.compare.md`.
+
+### Debugging History
+
+- **The Legion cannot run the eval.** 0.5 GB of dedicated GPU memory: the 13 to 18 GB models did not load, and smaller models ran past the 90 s chat limit per question.
+- **A thinking judge leaves every score empty.** Gemma 4 on Lemonade reasoned until it hit the 4096-token limit; 90 judging calls failed in the first 24 questions with "output is incomplete due to a max_tokens length limit". `chat_template_kwargs: {"enable_thinking": false}` fixed it (0 failures in the rerun). `ragas_lm_studio.py` does not send it yet.
+- **openai 3 clients belong to one event loop.** A driver that called `asyncio.run` once per question failed "Event loop is closed" after the first question with openai 3.61 (openai 2.46 did not). `run_eval.py` uses one `asyncio.run` for the whole stage and is not affected.

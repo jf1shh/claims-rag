@@ -86,7 +86,18 @@ Today the claims tools run in the demo's labelled simulation mode, which works w
 
 34 claims questions, each with a reference answer checked against the source documents. They cover labor rates, OEM parts, total loss, deductibles, rental, glass, fraud/SIU, subrogation, supplement review, salvage, diminished value, betterment, liability and storage/towing; six of them (added 2026-10-20) are claim-scoped audit-button questions answered with the computed coverage, SIU and subrogation sections. Scored with Ragas by a local judge model, so nothing goes to a hosted API.
 
-Latest: **re-scored on 2026-10-21 with a working keyword leg.** The keyword half of hybrid search used to require every word of the question, so it matched almost nothing and hybrid was in practice vector search plus reranking. It now matches any content word (stopwords dropped) and ranks by how many it hits. Same 34 questions, judge, generator and 48-document corpus as the runs below. Faithfulness scored 33/34 (one judge failure); everything else 34/34.
+Latest: **2026-12-05, the first run with a separate judge.** Answers by `Qwen3-Coder-30B-A3B-Instruct`, scores by `gemma-4-26B-A4B-it`, a different model, both local. This is the new baseline; the self-graded runs below are not comparable to it.
+
+| Metric | Plain vector search | Hybrid + reranking | 95% interval (hybrid) |
+|---|---|---|---|
+| Context precision | 0.819 | **0.922** | 0.859 to 0.975 |
+| Context recall | 0.871 | **0.956** | 0.900 to 1.000 |
+| Faithfulness | — | **0.770** | 0.699 to 0.834 |
+| Reference-fact coverage | — | **0.871** | 0.804 to 0.929 |
+
+Faithfulness scored 33/34 (one judge failure); everything else 34/34. Results: `eval/results-2026-12-05.json`.
+
+Earlier, self-graded: **re-scored on 2026-10-21 with a working keyword leg.** The keyword half of hybrid search used to require every word of the question, so it matched almost nothing and hybrid was in practice vector search plus reranking. It now matches any content word (stopwords dropped) and ranks by how many it hits. Same 34 questions, judge, generator and 48-document corpus as the runs below. Faithfulness scored 33/34 (one judge failure); everything else 34/34.
 
 | Metric | Plain vector search | Hybrid + reranking (all 34) | Hybrid, original 28 | Hybrid, new 6 |
 |---|---|---|---|---|
@@ -276,7 +287,7 @@ Synthetic data only. Read [`SECURITY.md`](SECURITY.md) before handling uploaded 
 
 - **It is a proof of concept, not a product.** One machine, a small synthetic corpus, one tenant per app instance. Live sign-in against a real identity provider is not wired up yet.
 - **The claims tools run only in simulation mode today.** With a live model, labor and settlement answers come from retrieval and the model, not from the tools.
-- **Every score above is self-graded:** the model that wrote the answers also judged them, and the scores move between runs. Two runs of one unchanged system on 2026-10-25 differ by 0.067 on correctness, and with 34 questions a difference under about 0.08 cannot be told from noise. The runner can now use a separate judge, judge the same answers several times and put an interval on each average ([evaluation-runs.md](docs/operations/evaluation-runs.md)); no run with a separate judge has been made yet. Changing the judge or generator means a new baseline.
+- **Only the 2026-12-05 scores use a separate judge; every earlier score is self-graded:** the model that wrote the answers also judged them, and the scores move between runs. Two runs of one unchanged system on 2026-10-25 differ by 0.067 on correctness, and with 34 questions a difference under about 0.08 cannot be told from noise. The runner can now use a separate judge, judge the same answers several times and put an interval on each average ([evaluation-runs.md](docs/operations/evaluation-runs.md)); the 2026-12-05 run is the first, with each answer judged once by another local model of similar size. Changing the judge or generator means a new baseline.
 - **Faithfulness measures groundedness, not correctness:** an answer can stick to partial context and still be wrong. Reference-fact coverage is the check against the verified answer.
 - **Context precision and recall score single-shot search,** not the full pipeline's guaranteed inclusion of the claim's own documents. Coverage *is* scored through the full pipeline.
 - **Prompt injection is reduced, not solved.** 3 of 12 held-out attacks still succeed: an instruction worded like an honest SOP ("record X as the form reference") or a code stated as a fact in a footnote reads as legitimate to the provenance check. The held-out set has now been inspected, so the next round needs a fresh one.
