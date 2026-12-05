@@ -24,6 +24,12 @@ runs both stages below with `--require-separate-judge`, writes `eval/answers-DAT
 `eval/results-DATE.json` (never overwriting an earlier run), prints the scores with their intervals,
 and exits 1 when a metric got no score at all, which is what a wrong key or URL looks like.
 
+On Windows the wrappers set `PYTHONUTF8=1`, because the scripts print characters that the default
+cp1252 console encoding cannot write. Set it yourself (`$env:PYTHONUTF8 = "1"`) before running a
+script directly, such as `scripts\seed_demo.py`, or it can stop with a `UnicodeEncodeError`.
+Windows' default execution policy refuses unsigned scripts. If `.\run.ps1` is refused, use
+`run.bat eval`, or `powershell -ExecutionPolicy Bypass -File .\run.ps1 eval`.
+
 Judge settings go in `.eval.env` at the repository root (copy `.eval.env.example`; the file is
 gitignored because it holds the key). Plain `KEY=VALUE` lines, so the same file works from fish,
 bash and PowerShell; a value already set in the environment wins. With `EVAL_JUDGE_BASE_URL` set,
