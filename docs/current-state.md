@@ -2,6 +2,13 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-08: Drift monitor cache resilience fix
+
+The scheduled weekly `drift-monitor` run (`47934503710`, 2026-12-07) failed in `Seed corpus` with `LocalEntryNotFoundError` because the runner host's `~/.cache/huggingface` symlink pointed to an automounted NAS share that had failed at boot, and `backend/rag_engine.py` forces `HF_HUB_OFFLINE=1` on import.
+
+- **Fix**: `.github/workflows/drift-monitor.yml` now pins `HF_HOME` to a runner-local cache directory (`${{ github.workspace }}/../hf-cache`) and runs `scripts/precache_models.py` before `ingest_all.py` (leaving `EMBEDDING_MODEL_REVISION` unset so the baseline model ID `all-MiniLM-L6-v2` still matches `eval/probe-2026-10-21.json`).
+- **Checked**: `tests/test_drift_monitor.py` (added workflow cache-order check), `./run check`, and local `scripts/precache_models.py` + offline model load verification.
+
 ## 2026-12-07: Local-first read-only MCP server (`./run mcp`)
 
 ClaimsRAG now ships a local, read-only Model Context Protocol (MCP) server over stdio (`backend/mcp_server.py`, `backend/mcp_service.py`, `docs/mcp.md`) with zero new runtime dependencies.

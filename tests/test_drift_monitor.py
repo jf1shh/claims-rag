@@ -354,3 +354,20 @@ def test_registry_integrity_real_file():
         data = json.loads(path.read_text())
         report = compare(data, data, kind)
         assert report["status"] == "ok"
+
+
+def test_drift_workflow_precaches_models_into_runner_local_hf_home():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "drift-monitor.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["probe"]
+    env = job.get("env") or {}
+    assert env.get("HF_HOME"), "drift-monitor must set a runner-local HF_HOME"
+    assert "EMBEDDING_MODEL_REVISION" not in env
+    assert "RERANKER_MODEL_REVISION" not in env
+
+    runs = [step.get("run", "") for step in job["steps"] if "run" in step]
+    precache_idx = next((i for i, cmd in enumerate(runs) if "scripts/precache_models.py" in cmd), None)
+    ingest_idx = next((i for i, cmd in enumerate(runs) if "ingest_all.py" in cmd), None)
+    assert precache_idx is not None, "drift-monitor must run scripts/precache_models.py"
+    assert ingest_idx is not None and precache_idx < ingest_idx
