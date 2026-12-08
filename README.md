@@ -217,6 +217,17 @@ The image includes the models and runs offline. Data persists in a named volume,
 .venv/bin/python eval/parity_runner.py
 ```
 
+### Connect an AI assistant via MCP
+
+ClaimsRAG exposes a local, read-only Model Context Protocol (`stdio`) server for Claude Desktop, Claude Code, Cursor, VS Code, and Antigravity:
+
+```bash
+./run mcp setup    # print client configuration snippets
+./run mcp          # run the read-only stdio MCP server
+```
+
+See [docs/mcp.md](docs/mcp.md) for the 12 read-only tools, resources, prompts, and security guarantees.
+
 CI ([`tests.yml`](.github/workflows/tests.yml)) runs the same checks on GitHub-hosted Ubuntu, plus a second job against Postgres + pgvector. Model downloads are disabled in CI; to match it, prefix pytest with `HF_HUB_OFFLINE=1 HF_HOME=$(mktemp -d)`.
 
 The adversarial suite needs a local model and runs against a scratch copy of the store:

@@ -46,6 +46,8 @@ claims-rag/
 │   ├── rag_engine.py           ← Parsing, chunking, embedding, reranking, hybrid store
 │   ├── agentic_router.py       ← Agentic planner/retriever/synthesizer + simulation engine
 │   ├── claims_tools.py         ← Deterministic claims tools (labor caps, OEM, total loss, deductible) with cited inputs
+│   ├── mcp_service.py          ← Read-only MCP service layer (discovery, search, calculators, guarded Q&A)
+│   ├── mcp_server.py           ← Stdio JSON-RPC 2.0 MCP server + client setup snippet generator
 │   ├── reranker.py             ← Local/remote provider-neutral cross-encoder reranking seam
 │   ├── postgres_store.py       ← Postgres + pgvector backend behind the VectorStore interface (Phase 1)
 │   ├── blob_store.py           ← DocumentBlobStore ABC: local + S3 adapters (Phase 2)
@@ -280,12 +282,19 @@ returns None (fail open, logged). A refusal returns `sources: []` (so `structure
 `insufficient_evidence`) plus `answerability: {p_yes, threshold, judged}`. Measure with
 `scripts/probe_answerability.py` (the absent set is `eval/absent_queries.py`).
 
+## MCP server contract (2026-12-07)
+
+- `backend/mcp_server.py` speaks newline-delimited JSON-RPC 2.0 (`2025-03-26` and `2024-11-05`) over stdio using Python stdlib only (no new `requirements.txt` dependency). `main()` saves `stdout` for JSON-RPC frames and redirects `sys.stdout` + logging to `stderr`.
+- `backend/mcp_service.py` wraps the existing `AppDependencies` graph with a strictly read-only principal (`build_mcp_principal`: only `siu` or `adjuster`; `MCP_SUBJECT` required outside `development`/`test`) and lazy `EmbeddingEngine` initialization.
+- Exposes 12 read-only tools (all marked `readOnlyHint: true`, `destructiveHint: false`), 3 resource templates + dynamic URIs (`claimsrag://*`), and 5 advisory workflow prompts. `claimsrag_ask` enforces the same decision guard, `answer_guard`, `provenance_check`, `conflict_check`, `figure_check`, `structured_projection`, and metadata-only audit log (`channel: "mcp"`) as `POST /api/chat`.
+
 ## Component / Service Status
 
 | Component | File | Status | Notes |
 |---|---|---|---|
 | RAG Core Engine | `backend/rag_engine.py` | **Active** | Hybrid vector+FTS5+RRF retrieval with cross-encoder rerank; in-memory normalized embedding cache. |
 | Agentic Router | `backend/agentic_router.py` | **Active** | Plan → retrieve → self-correct → synthesize; online (LM Studio) + simulated modes. |
+| MCP Stdio Server | `backend/mcp_server.py`, `backend/mcp_service.py` | **Active** | Read-only stdio JSON-RPC 2.0 server (`./run mcp`), 12 tools, resources, prompts, and client setup generator. |
 | Reranking Engine | `backend/rag_engine.py` | **Active** | `cross-encoder/ms-marco-MiniLM-L-6-v2` on CPU. |
 | FastAPI Backend | `backend/app.py` | **Active** | Serving on port 8000; per-claim scoping + document serving. |
 | Web Frontend | `frontend/*` | **Active** | Claims queue, per-claim folders, viewable citations, pipeline logs. |

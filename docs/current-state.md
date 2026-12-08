@@ -2,6 +2,16 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-07: Local-first read-only MCP server (`./run mcp`)
+
+ClaimsRAG now ships a local, read-only Model Context Protocol (MCP) server over stdio (`backend/mcp_server.py`, `backend/mcp_service.py`, `docs/mcp.md`) with zero new runtime dependencies.
+
+- **Tools, resources, prompts**: exposes 12 read-only tools (`claimsrag_status`, `claimsrag_list_claims`, `claimsrag_list_documents`, `claimsrag_read_document`, `claimsrag_search`, `claimsrag_ask`, `claimsrag_run_claim_audit`, and direct `claims_tools` calculators), `claimsrag://*` resources and templates, and 5 advisory workflow prompts.
+- **Security and guardrails**: restricts MCP sessions to `adjuster` (default) or `siu` roles, requires `MCP_SUBJECT` outside `development`/`test`, enforces claim ACLs before metadata lookups, respects document currency (`as_of`), runs the same `answer_guard` / `provenance_check` / `conflict_check` / `figure_check` / `structured_projection` pipeline as `/api/chat`, and logs metadata-only audit events (`channel: "mcp"`).
+- **CLI integration**: `./run mcp` launches the stdio server without stdout banners; `./run mcp setup [--client ...]` prints copy-paste configs for Claude Desktop, Claude Code, Cursor, VS Code, and Antigravity.
+- **Deferred (out of scope)**: HTTP/Streamable-HTTP MCP transport and write/upload/delete/currency-mutation MCP tools.
+- **Checked**: `tests/test_mcp_server.py` (20 tests covering tools, protocol framing, ACLs, currency filtering, guardrails, calculators, resources/prompts, production guards, and real stdio subprocess E2E under `HF_HUB_OFFLINE=1`) plus `./run check`.
+
 ## 2026-12-05: First golden eval with a separate judge; pypdf 7, openai 3 and the Windows wrapper fix merged
 
 The first two-stage run with a judge that did not write the answers. It sets the new baseline; the self-graded October numbers are not comparable to it.
