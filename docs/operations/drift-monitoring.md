@@ -85,12 +85,14 @@ and a note naming the two cases. An aggregate-only comparison would have hidden 
 ## Scheduled run
 
 `.github/workflows/drift-monitor.yml` runs weekly (Monday 09:00 UTC, plus `workflow_dispatch` for an
-on-demand run): seed the corpus (`generate_auto_pdfs.py`, `create_sample_files.py`, `ingest_all.py`,
-`scripts/rebuild_golden_source_docs.py`), run the probe, then `eval/drift_monitor.py`. It stays on the
-`[self-hosted, linux, claimsrag]` runner even once the repo is public, unlike `tests.yml` — the probe
-needs the embedding model downloaded, so the job does not set `HF_HUB_OFFLINE`. The drift report
-(`probe-result.json`, `drift-report.md`, `drift-report.json`) uploads as a build artifact; a regression
-(exit 1) or a `not_comparable` result (exit 2) fails the job.
+on-demand run): set a runner-local `HF_HOME`, pre-cache the embedding and reranker models with
+`scripts/precache_models.py`, seed the corpus (`generate_auto_pdfs.py`, `create_sample_files.py`,
+`ingest_all.py`, `scripts/rebuild_golden_source_docs.py`), run the probe, then `eval/drift_monitor.py`.
+Pre-caching into a runner-local `HF_HOME` is required because `backend/rag_engine.py` sets
+`HF_HUB_OFFLINE=1` on import, so a cold or broken `~/.cache/huggingface` would otherwise fail `Seed corpus`.
+It stays on the `[self-hosted, linux, claimsrag]` runner even once the repo is public, unlike `tests.yml`.
+The drift report (`probe-result.json`, `drift-report.md`, `drift-report.json`) uploads as a build artifact;
+a regression (exit 1) or a `not_comparable` result (exit 2) fails the job.
 
 This was verified once by hand before scheduling: a fresh venv on the runner's own machine reproduced
 `eval/probe-2026-10-21.json` exactly (0 regressions, 0 warnings), so the CPU-float-difference concern

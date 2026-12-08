@@ -11,9 +11,11 @@ permissions:
 
 jobs:
   probe:
-    # Needs the embedding model downloaded (no HF_HUB_OFFLINE here, unlike tests.yml),
-    # so it stays on the self-hosted runner even once the repo goes public.
+    # backend/rag_engine.py forces HF_HUB_OFFLINE=1 on import, so this job pre-caches
+    # the models into a runner-local HF_HOME rather than relying on ~/.cache/huggingface.
     runs-on: [self-hosted, linux, claimsrag]
+    env:
+      HF_HOME: ${{ github.workspace }}/../hf-cache
     steps:
       - uses: actions/checkout@v7
 
@@ -24,6 +26,12 @@ jobs:
 
       - name: Install dependencies
         run: .venv/bin/pip install -r requirements-dev.txt
+
+      # Pre-cache before ingest_all.py imports backend.rag_engine (which sets HF_HUB_OFFLINE=1).
+      # Keep EMBEDDING_MODEL_REVISION unset so probe_retrieval.py still records "all-MiniLM-L6-v2"
+      # to match eval/probe-2026-10-21.json.
+      - name: Pre-cache models
+        run: .venv/bin/python scripts/precache_models.py
 
       # Seeds a throwaway rag_store.db with the full 48-document golden
       # corpus (docs/operations/drift-monitoring.md), matching how the
