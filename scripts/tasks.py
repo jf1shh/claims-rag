@@ -483,6 +483,21 @@ def cmd_release(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    """Run the read-only stdio MCP server or print client setup snippets."""
+    if args.action == "setup":
+        cmd = [sys.executable, "-m", "backend.mcp_server", "setup", "--client", args.client]
+        return subprocess.run(cmd, cwd=ROOT, check=False).returncode
+    if err := require_venv():
+        return err
+    cmd = [sys.executable, "-m", "backend.mcp_server"]
+    if args.role is not None:
+        cmd.extend(["--role", args.role])
+    if args.subject is not None:
+        cmd.extend(["--subject", args.subject])
+    return subprocess.run(cmd, cwd=ROOT, check=False).returncode
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -519,6 +534,14 @@ def build_parser() -> argparse.ArgumentParser:
     rel.add_argument("--yes", action="store_true", help="do not ask before publishing")
     rel.add_argument("--skip-ci-check", action="store_true", help="publish even if CI on the target is not green")
     rel.set_defaults(func=cmd_release)
+
+    mcp = sub.add_parser("mcp", help="run the read-only stdio MCP server or print client configs")
+    mcp.add_argument("action", nargs="?", choices=("serve", "setup"), default="serve")
+    mcp.add_argument("--client", choices=("all", "claude-desktop", "claude-code", "cursor", "vscode", "antigravity"),
+                     default="all", help="client format for `mcp setup`")
+    mcp.add_argument("--role", choices=("siu", "adjuster"), default=None, help="read-only RBAC role")
+    mcp.add_argument("--subject", default=None, help="principal subject for audit logs")
+    mcp.set_defaults(func=cmd_mcp)
     return parser
 
 

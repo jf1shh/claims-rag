@@ -34,6 +34,7 @@
 | Check an eval run for drift, or accept a new baseline | `eval/drift_monitor.py`, `eval/drift_baselines.json` | `docs/operations/drift-monitoring.md` |
 | Run foundation gates | `scripts/run_foundation_gates.py` | `stages/verify/CONTEXT.md` |
 | Check tests + gate, eval numbers, domain coverage, status (one screen each) | `.venv/bin/python scripts/crag.py check\|evals\|coverage\|status` | `docs/roadmap-focus.md` |
+| Run or extend the read-only MCP stdio server | `backend/mcp_server.py`, `backend/mcp_service.py` | `docs/mcp.md`, `tests/test_mcp_server.py` |
 | Pick the next feature | `docs/roadmap-focus.md` (P1 → P6) | `scripts/crag.py coverage` |
 | Run / check CI | `.github/workflows/tests.yml` | `docs/operations/local-and-production.md` |
 | Build or run the Docker image | `Dockerfile`, `docker-compose.yml` | `docs/operations/local-and-production.md` (Docker section) |
