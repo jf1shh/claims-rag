@@ -1,0 +1,27 @@
+{
+  "version": "v2.2.0",
+  "title": "ClaimsRAG v2.2.0 checks policy limits and explains estimate differences",
+  "description": "ClaimsRAG is a local AI assistant for auto insurance adjusters. It checks repair estimates against policy documents, shows how it calculated each amount and cites the sources. Try it with six fictional claims.",
+  "homepage": "https://jaredfisher.dev/claimsrag/",
+  "topics": [
+    "auto-insurance",
+    "claims",
+    "fastapi",
+    "hybrid-search",
+    "insurance",
+    "insurance-claims",
+    "insurtech",
+    "llm-evaluation",
+    "local-first",
+    "local-llm",
+    "mcp-server",
+    "pgvector",
+    "prompt-injection",
+    "python",
+    "rag",
+    "ragas",
+    "reranking",
+    "retrieval-augmented-generation",
+    "vector-search"
+  ]
+}

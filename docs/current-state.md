@@ -2,7 +2,9 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
-## 2026-12-16 — v2.2.0 release verification
+## ClaimsRAG v2.2.0 on December 16, 2026
+
+[Release PR #128](https://github.com/jf1shh/claims-rag/pull/128) passed both GitHub workflows on commit `7d2c276`. The next review should address false conflict warnings and planted identifiers in the [document tests](adversarial-evaluation.md). Follow the [documentation checklist](release-checklist.md#documentation-for-every-release) for every release.
 
 The [fresh 34-question run after the hydrolock fix](../eval/results-2026-12-16-v2.2.0.compare.md) scored 0.882 reference coverage, 0.813 faithfulness on 33 answers, and hybrid precision/recall of 0.922/0.956. This supersedes the earlier pre-fix run for release reporting. Next, review the Jenkins repaint and Chen theft references against their sources and the audit evidence available to the judge.
 

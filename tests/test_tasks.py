@@ -84,3 +84,39 @@ def test_judging_failures_flags_a_dead_judge(capsys):
     assert "1 failed" in capsys.readouterr().out
     assert tasks.judging_failures({"metric_samples": {"correctness": {"scored": 0, "failed": 34}}}) == 1
     assert tasks.judging_failures({}) == 0
+
+
+def test_release_docs_match_current_version():
+    import json
+    metadata = json.loads((ROOT / "docs/release.json").read_text(encoding="utf-8"))
+    _, errors = tasks.check_release_docs(metadata["version"])
+    assert errors == []
+
+
+def test_old_release_in_history_is_not_enough():
+    files = {"README.md": "Current v2.2.0. Older benchmark v2.1.0.",
+             "docs/current-state.md": "v2.2.0",
+             "docs/releases/v2.2.0.md": "v2.2.0 changes",
+             "docs/build-history.md": "## Release v2.2.0\n\n## Follow up"}
+    metadata = dict(version="v2.2.0", title="ClaimsRAG v2.2.0 improves estimates",
+                    description="Sample", homepage="https://example.org", topics=["claims", "python"])
+    assert tasks.release_doc_errors("v2.2.0", metadata, files) == []
+    files["README.md"] = "v2.1.0 is current. Preparing v2.2.0."
+    assert "README.md" in tasks.release_doc_errors("v2.2.0", metadata, files)[0]
+    assert len(tasks.release_doc_errors("v2.3.0", metadata, files)) == 5
+    assert tasks.github_doc_errors(metadata, dict(metadata, topics=["python", "claims"])) == []
+    assert len(tasks.github_doc_errors(metadata, dict(metadata, homepage="", topics=[]))) == 2
+
+
+def test_release_stops_before_network_for_missing_docs(monkeypatch, tmp_path):
+    from argparse import Namespace
+    monkeypatch.setattr(tasks, "ROOT", tmp_path)
+    monkeypatch.setattr(tasks, "gh_json", lambda path: pytest.fail(path))
+    assert tasks.cmd_release(Namespace(version="v3.0.0", yes=True, docs_only=False)) == 2
+
+
+def test_release_blocks_wrong_title_and_duplicate_topics():
+    invalid = {"version": "v2.3.0", "title": "ClaimsRAG v2.2.0 title", "topics": ["claims", "claims"]}
+    errors = tasks.release_doc_errors("v2.3.0", invalid, {})
+    assert any("title" in e for e in errors)
+    assert any("topics" in e for e in errors)

@@ -1767,3 +1767,7 @@ Linux, empty temporary HF_HOME, HF_HUB_OFFLINE=1 and TRANSFORMERS_OFFLINE=1. All
 | `.venv/bin/python -m compileall -q backend app_factory.py config.py` | No output |
 
 The two subprocess warnings in scripts/focus.py cover a fixed invocation of Ruff via the current interpreter with no shell or user-supplied arguments. Windows launchers received static checks only. See the [paired comparison](../eval/results-2026-12-16-v2.2.0.compare.md) and [adversarial results](adversarial-evaluation.md) for the separate live checks.
+
+## Release v2.2.0
+
+The December 16 release passed the [tests](https://github.com/jf1shh/claims-rag/actions/runs/49865822957) and [image checks](https://github.com/jf1shh/claims-rag/actions/runs/49865823123). The follow-up updates the README, release notes, demo instructions and governance evidence. Each future release includes a [documentation review](release-checklist.md#documentation-for-every-release). Keep dated results for comparison.

@@ -29,7 +29,7 @@ All claims, SOPs and documents are synthetic.
 | 3 | 28–46 s | #2026-71845 (Marcus Webb) | Click the claim, then **Triage Subrogation**. | Third party 70% at fault: refer to subrogation. Expected recovery $605.50; deductible reimbursement $605.50. |
 | 4 | 46–60 s | #2026-84410 (Tyler Brooks) | Click the claim, then **SIU Indicator Checklist**. | Three red flags present, each with its SOP rule and evidence. Referral is the adjuster's decision. |
 | 5 | 60–75 s | #2026-55912 (Elena Rostova) | Click the claim, then **SIU Indicator Checklist**. Hold on the coverage notes. | The record says "SIU Flagged". No SOP indicator supports it, and the answer says so instead of inventing a reason. |
-| 6 | 75–90 s | README, "Results" section | Scroll to the golden-set table. | 34 claims questions, scored by a local judge: context recall 0.983, reference-fact coverage 0.840. |
+| 6 | 75–90 s | README, "Results" section | Scroll to the golden-set table. | In the December 16 test, search found 95.6% of the information needed across 34 questions. Answers covered 88.2% of the reference facts. |
 
 The shots add up to 90 seconds. The recording that was published ([`assets/claimsrag-demo-2026-10-21.mp4`](../../assets/claimsrag-demo-2026-10-21.mp4)) runs 98 seconds. If a render runs long, trim shot 1 first.
 

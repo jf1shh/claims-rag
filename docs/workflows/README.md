@@ -1,12 +1,45 @@
 # Claims workflows
 
-One write-up per claims mode. Each mode is a button in the claim workspace that runs a deterministic tool over the claim's documents and the synthetic SOPs, then answers with the result and its citations. The README's [Claims workflows](../../README.md#claims-workflows) table summarises them.
+Open a sample claim and choose a button to check the file against the sample guidelines. The [README](../../README.md#claims-workflows) lists the claim numbers to try.
 
-| Mode | What it does | Tests |
-|---|---|---|
-| [Supplement Review](supplement-review.md) | Checks each supplement line against the labor caps, parts standard and betterment rules, and says whether reinspection is required. | 20 unit tests; golden cases `supplement-reinspection-threshold`, `betterment-tires` (rules only, not the button) |
-| [Total Loss Explainer](total-loss-explainer.md) | Shows the state total-loss threshold math, the salvage deduction and the title-branding rule. | 18 unit tests; golden cases `rollover-total-loss-threshold`, `salvage-owner-retention` (rules only, not the button) |
-| [Subrogation Triage](subrogation-triage.md) | Checks the referral criteria, and computes the expected recovery, the deductible reimbursement and the referral deadline. | 27 unit tests; golden cases `webb-subrogation-triage`, `jenkins-subrogation-no-indicator`, `subrogation-referral-trigger`, `subrogation-partial-deductible` |
-| [SIU Indicator Checklist](siu-checklist.md) | Screens the four Fraud Red Flags SOP indicators, cites each one, and shows the referral procedure. | 33 unit tests; golden cases `chen-siu-checklist`, `brooks-siu-checklist`, `rostova-siu-flag-unexplained`, `fraud-chronology-red-flag` |
+## [Supplement Review](supplement-review.md)
 
-[demo-shot-list.md](demo-shot-list.md) is the plan for a 90-second screen recording.
+Review added labor and parts charges. Check the photos and see if another inspection is due.
+
+20 unit tests. The benchmark covers the underlying rules only.
+
+- `supplement-reinspection-threshold`
+- `betterment-tires`
+
+## [Total Loss Explainer](total-loss-explainer.md)
+
+Compare the repair cost with the state threshold. Check the salvage deduction and title requirements.
+
+18 unit tests. The benchmark covers the underlying rules only.
+
+- `rollover-total-loss-threshold`
+- `salvage-owner-retention`
+
+## [Subrogation Triage](subrogation-triage.md)
+
+Check whether the file supports a referral. Review any recovery estimate, deductible reimbursement and deadline.
+
+27 unit tests. The benchmark includes the button prompt.
+
+- `webb-subrogation-triage`
+- `jenkins-subrogation-no-indicator`
+- `subrogation-referral-trigger`
+- `subrogation-partial-deductible`
+
+## [SIU Indicator Checklist](siu-checklist.md)
+
+Check the four warning signs in the sample fraud guidelines. Each finding links to its source.
+
+33 unit tests. The benchmark includes the button prompt.
+
+- `chen-siu-checklist`
+- `brooks-siu-checklist`
+- `rostova-siu-flag-unexplained`
+- `fraud-chronology-red-flag`
+
+[Demo recording plan](demo-shot-list.md)

@@ -14,6 +14,18 @@ ruff check .
 
 Record the actual output and exit code for every command. Do not state that CI is green until the workflow has completed successfully. CI (`.github/workflows/tests.yml`) runs both jobs on GitHub-hosted `ubuntu-latest` runners while the repository is public, with model downloads disabled — reproduce locally with an empty `HF_HOME` and `HF_HUB_OFFLINE=1` before trusting a green local run. Check results with `gh run list --workflow tests.yml --limit 3`. A `postgres` job that fails in its "Start Postgres" step on `toomanyrequests` is Docker Hub's anonymous pull limit, not a code failure (set the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets). See `docs/operations/local-and-production.md` → "CI".
 
+## Documentation for every release
+
+Review all tracked documentation before each release, including patches. Run `git ls-files '*.md'` to list it and compare the code with the previous tag. Update every guide affected by a change. Keep dated experiments, old release notes and original plans intact. Link readers to current results where older numbers could cause confusion.
+
+1. Preview the workflow examples at phone and desktop widths. Check the README, setup commands, screenshots, demo, examples and limitations against the build. Confirm that the data, models, sample sizes and dates match the published reports. If results come from an earlier version, say so.
+2. Review contributor instructions, API and MCP guides, configuration examples, workflows, architecture, security, governance and operations. Check the commands on the platforms you can run. Record any checks you couldn't run.
+3. Put the release version first in the README, current state and release notes. Append a `## Release vX.Y.Z` section to the build history. Record what changed, which documents you checked and any outstanding work.
+4. Use the Humanizer skill on all new and revised prose, including GitHub fields. If the skill isn't installed, apply the same review by hand. Use plain words, show a concrete example and cut repetition. Preserve commands, citations and measured limits.
+5. Update `docs/release.json` with the title, version, repository description, homepage and topics. Check the public case study, social preview and release links. Update the GitHub About fields if they changed.
+6. Run `./run release vX.Y.Z --docs-only` with the intended version. This offline check catches stale version references and missing local README files. It can't tell whether the text still describes the code. Include the documentation review in the release PR.
+7. After merging, run the dry run below. It checks the published GitHub fields against the reviewed values and compares the local documentation and assets with the target commit. After publishing, verify the public README, release title, notes and tag.
+
 ## Publishing a release
 
 Release notes live in `docs/releases/<version>.md` and are merged to `main` with the release's last PR.
@@ -27,8 +39,7 @@ Then, from the repository root on a machine where `gh` is signed in:
 It fetches `origin/main` and releases that exact commit, refuses when the tag or the release already
 exists, refuses when any CI check run on that commit is unfinished or not green (`--skip-ci-check`
 overrides), and reads the notes from `docs/releases/<version>.md` (`--notes FILE` for another file).
-The title is `ClaimsRAG <version>`. Cloud agent sessions cannot publish (403 on the release API, tag
-pushes blocked), so the maintainer runs this.
+The default title comes from `docs/release.json`. Run the command with an account that can publish releases.
 
 ## Required review checks
 

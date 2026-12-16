@@ -85,7 +85,7 @@ all dev sessions since 2026-08-29) -- use `.venv/bin/`, not `.venv\Scripts\`.
 One-command tasks (`scripts/tasks.py`, via `./run`, `run.ps1` or `run.bat`; any shell, including fish):
 `./run check` (what CI's pytest job runs; `--postgres` adds the postgres job), `./run eval` (golden eval
 with a separate judge, settings in the gitignored `.eval.env`), `./run release vX.Y.Z` (notes from
-`docs/releases/vX.Y.Z.md`; the maintainer runs it, cloud sessions get 403). Put a release's notes in
+`docs/releases/vX.Y.Z.md`; requires permission to publish). Put a release's notes in
 `docs/releases/` in its last PR.
 
 Or in Docker: `docker compose up --build` (see `docs/operations/local-and-production.md`).
@@ -107,3 +107,9 @@ For policy table rendering and direct answers see `backend/evidence_lookup.py` a
 Start with `./run progress` for recurring weak cases and `./run focus` for offline edit feedback. Check the selected count. Use `./run check` before declaring a change verified. Cached development scores must be identified as reused. See [fast feedback](docs/operations/fast-feedback.md).
 
 For v2.2.0 use the [post-fix paired comparison](eval/results-2026-12-16-v2.2.0.compare.md). The unsuffixed December 16 reports predate the hydrolock fix. Review [adversarial results](docs/adversarial-evaluation.md) separately from the independent judge scores.
+
+## GitHub overview
+
+For every release, review all documentation and update each affected page. Use Humanizer for all changed text. Follow the [release checklist](docs/release-checklist.md#documentation-for-every-release) before pushing and verify the public pages after publishing.
+
+Keep the README's worked example and plain-language score definitions in sync with the latest release. Link to dated comparisons for older scores. The repository homepage points to Jared's [case study](https://jaredfisher.dev/claimsrag/).
