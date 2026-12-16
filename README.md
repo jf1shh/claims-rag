@@ -4,13 +4,13 @@
 [![license: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![release](https://img.shields.io/github/v/release/jf1shh/claims-rag)](https://github.com/jf1shh/claims-rag/releases/latest)
 
-**An AI assistant for auto claims adjusters.** It answers questions from the policy documents and the claim file, works out the claim math in tested code instead of trusting a language model to do arithmetic, and cites a source for every number. It runs on one machine, and every document in it is synthetic.
+**A local research assistant for auto claims adjusters.** ClaimsRAG searches the claim file and policy documents, cites the evidence, and uses tested calculations for supported audits. The adjuster makes the decision. All examples and benchmark documents are synthetic.
 
 Built by **Jared Fisher**: 17 years at Liberty Mutual, including 11 as senior appraiser, now building evaluated claims AI with AI coding agents and open to AI product, solutions and implementation roles in insurance and claims. Jared set the requirements, directed the build and checked the results; the claims judgment in the test cases is his.
 
-![ClaimsRAG demo: selecting a theft claim and running an OEM parts rider audit against a local model](assets/demo.gif)
+![ClaimsRAG comparing a synthetic equipment receipt with the declared endorsement and standard form](assets/v2.2-equipment.png)
 
-*Recorded 2026-07-19: a theft claim is selected, then an OEM parts rider audit runs. The assistant plans its searches, pulls from both the policy documents and the claim's own file (police report, parts receipts), and writes a cited answer line by line. The current version also has sign-in, streamed answers and the answer checks described below; the recording predates them.*
+**Which equipment limit applies?** The receipt totals $5,900. The claim lists $3,500 and the standard form lists $5,000. ClaimsRAG calculates the difference under each limit and asks the adjuster to confirm the endorsement. [Open the full screenshot](assets/v2.2-equipment.png).
 
 ## Demo video
 
@@ -25,21 +25,21 @@ Built by **Jared Fisher**: 17 years at Liberty Mutual, including 11 as senior ap
 What this project shows, in the order a claims-AI team tends to ask:
 
 - **Claims domain knowledge drives the design.** The test questions cover what adjusters and appraisers actually decide: labor rate caps, OEM versus aftermarket parts, total-loss thresholds, deductibles and endorsements, stacked exclusions, SIU red flags.
-- **The math is computed, not generated.** Labor caps, OEM parts eligibility, total loss and net settlement come from small, unit-tested functions. The model explains; the code computes. Each answer ends with a table of every input and the document it came from.
+- **Claims tools calculate supported audits.** Labor caps, OEM parts eligibility, total loss and net settlement use small, tested functions. The calculation tables show the inputs and their sources.
 - **Quality is measured, with dates.** A 34-question golden set covering fourteen claims topics is scored on retrieval, groundedness and correctness. A separate adversarial suite attacks the system with poisoned and conflicting documents. Every number below has a run date and a judge model.
-- **It says no when it should.** If nothing relevant is found, it refuses rather than inventing an answer. Answers that announce a claim decision (approved, paid, denied) that the claim record doesn't support are held back for a human.
+- **The assistant can withhold an answer.** The system checks for missing evidence, unsupported claim outcomes and unexpected contact details. The [evaluation](#results) records where these checks still miss.
 - **It stays on the machine.** Search, reranking, generation and evaluation all run locally by default. No claim content goes to a cloud API unless someone configures one.
 - **It is built like software a team would run:** sign-in on every API route, role and claim-level permissions (adjuster, supervisor, SIU, admin), an audit log, rate limits, a Postgres option, Docker, and CI on every pull request.
 
 ## Claims workflows
 
-Four one-click review modes, each built on a tested tool in [`backend/claims_tools.py`](backend/claims_tools.py). Each one checks the claim file against the SOPs and riders, cites every number, and leaves the decision to the adjuster. Each mode links to a short write-up with a worked example.
+These four review modes use [tested claims tools](backend/claims_tools.py). Each workflow links to a worked example.
 
-| Mode | UI button | Try it on | Tool | Unit tests | Golden eval cases (coverage, 2026-10-21) |
+| Mode | UI button | Try it on | Tool | Unit tests | Golden eval cases (coverage, 2026-12-16) |
 |---|---|---|---|---|---|
 | [Supplement Review](docs/workflows/supplement-review.md) | Review Supplement | #2026-99382, #2026-10492 | `supplement_review` | [test_supplement_review.py](tests/test_supplement_review.py) (20) | `supplement-reinspection-threshold` (0.75), `betterment-tires` (1.00) |
-| [Total Loss Explainer](docs/workflows/total-loss-explainer.md) | Explain Total Loss | #2026-55912 | `total_loss_explain` | [test_total_loss_explainer.py](tests/test_total_loss_explainer.py) (18) | `rollover-total-loss-threshold` (0.67), `salvage-owner-retention` (0.40) |
-| [Subrogation Triage](docs/workflows/subrogation-triage.md) | Triage Subrogation | #2026-71845, #2026-10492 | `subrogation_triage` | [test_subrogation_triage.py](tests/test_subrogation_triage.py) (27) | `webb-subrogation-triage` (1.00), `jenkins-subrogation-no-indicator` (0.90), `subrogation-referral-trigger` (1.00), `subrogation-partial-deductible` (0.87) |
+| [Total Loss Explainer](docs/workflows/total-loss-explainer.md) | Explain Total Loss | #2026-55912 | `total_loss_explain` | [test_total_loss_explainer.py](tests/test_total_loss_explainer.py) (18) | `rollover-total-loss-threshold` (1.00), `salvage-owner-retention` (1.00) |
+| [Subrogation Triage](docs/workflows/subrogation-triage.md) | Triage Subrogation | #2026-71845, #2026-10492 | `subrogation_triage` | [test_subrogation_triage.py](tests/test_subrogation_triage.py) (27) | `webb-subrogation-triage` (1.00), `jenkins-subrogation-no-indicator` (1.00), `subrogation-referral-trigger` (1.00), `subrogation-partial-deductible` (0.75) |
 | [SIU Indicator Checklist](docs/workflows/siu-checklist.md) | SIU Indicator Checklist | #2026-30291, #2026-84410, #2026-55912 | `siu_checklist` | [test_siu_checklist.py](tests/test_siu_checklist.py) (33) | `chen-siu-checklist` (1.00), `brooks-siu-checklist` (1.00), `rostova-siu-flag-unexplained` (1.00), `fraud-chronology-red-flag` (1.00) |
 
 Supplement review and the total-loss explainer have no claim-scoped golden question that runs the button end to end yet; their golden cases test the underlying rules, and the button outputs are covered by unit tests. Subrogation and SIU have claim-scoped golden questions that run the button prompt.
@@ -78,7 +78,16 @@ Other things an adjuster can do:
 - Upload a claim's own file (police report, telematics, shop estimates) and ask about it alongside the policy documents in the same conversation.
 - See when sources disagree: if two documents give different values, the answer is labelled `conflicting_evidence`.
 
-Today the claims tools run in the demo's labelled simulation mode, which works without a language model loaded. Calling them from the live model path is on the [roadmap](docs/roadmap-focus.md).
+Supported audits run in both live and simulation modes. Simulation works without a language model. A live answer may also include generated prose, which requires review.
+
+<details>
+<summary>What happens when the file identifies no responsible third party?</summary>
+
+![Hail claim with a subrogation checklist showing no indicator, no identified third party and no recovery calculation](assets/v2.2-subrogation.png)
+
+In this synthetic hail claim, the estimate is $6,800. The absence of a subrogation indicator means the tool has no recovery or deductible reimbursement to compute. The adjuster reviews the evidence before deciding on referral.
+
+</details>
 
 ## Results
 
@@ -86,16 +95,21 @@ Today the claims tools run in the demo's labelled simulation mode, which works w
 
 34 claims questions, each with a reference answer checked against the source documents. They cover labor rates, OEM parts, total loss, deductibles, rental, glass, fraud/SIU, subrogation, supplement review, salvage, diminished value, betterment, liability and storage/towing; six of them (added 2026-10-20) are claim-scoped audit-button questions answered with the computed coverage, SIU and subrogation sections. Scored with Ragas by a local judge model, so nothing goes to a hosted API.
 
-Latest: **2026-12-05, the first run with a separate judge.** Answers by `Qwen3-Coder-30B-A3B-Instruct`, scores by `gemma-4-26B-A4B-it`, a different model, both local. This is the new baseline; the self-graded runs below are not comparable to it.
+**v2.2.0 · December 16, 2026.** Qwen3-Coder-30B generated the answers from 48 synthetic documents. A separate local Gemma-4-26B model judged each answer once. Here are the [answers](eval/answers-2026-12-16-v2.2.0.json), [scores](eval/results-2026-12-16-v2.2.0.json) and [paired comparison with December 5](eval/results-2026-12-16-v2.2.0.compare.md).
 
 | Metric | Plain vector search | Hybrid + reranking | 95% interval (hybrid) |
-|---|---|---|---|
+|---|---:|---:|---:|
 | Context precision | 0.819 | **0.922** | 0.859 to 0.975 |
-| Context recall | 0.871 | **0.956** | 0.900 to 1.000 |
-| Faithfulness | — | **0.770** | 0.699 to 0.834 |
-| Reference-fact coverage | — | **0.871** | 0.804 to 0.929 |
+| Context recall | 0.866 | **0.956** | 0.900 to 1.000 |
+| Faithfulness | — | **0.813** | 0.748 to 0.873 |
+| Reference-fact coverage | — | **0.882** | 0.812 to 0.945 |
 
-Faithfulness scored 33/34 (one judge failure); everything else 34/34. Results: `eval/results-2026-12-05.json`.
+The system declined to infer a DUI citation. That response had no supporting passages, leaving 33 answers for faithfulness. All 34 questions scored on the other metrics. The Chen reference changed to include both equipment limits. On the 33 unchanged references, coverage moved from 0.882 to 0.885. On the 32 paired faithfulness scores, the mean moved from 0.766 to 0.807. Neither change cleared the 95% threshold.
+
+The [December 5 baseline](eval/results-2026-12-05.json) was the first run with a separate judge. Earlier runs below used the same model for generation and scoring.
+
+<details>
+<summary>Earlier self-graded runs and retrieval experiments</summary>
 
 Earlier, self-graded: **re-scored on 2026-10-21 with a working keyword leg.** The keyword half of hybrid search used to require every word of the question, so it matched almost nothing and hybrid was in practice vector search plus reranking. It now matches any content word (stopwords dropped) and ranks by how many it hits. Same 34 questions, judge, generator and 48-document corpus as the runs below. Faithfulness scored 33/34 (one judge failure); everything else 34/34.
 
@@ -143,13 +157,14 @@ Retrieval scores were identical in both runs, and coverage moved by 0.001. Faith
 
 The nine new questions (subrogation through storage/towing) score higher than the original nineteen: 0.956 coverage against 0.818. Their source documents are short and focused, so treat that as an easier set, not as proof the system is better at those topics. On the original nineteen, faithfulness is lower than the 2026-09-22 run (about 0.80 against 0.892) while coverage is close (0.818 against 0.797). That run used a different model server and quantization, so the two aren't directly comparable.
 
-![Evaluation results chart (2026-09-22 run, 19 questions)](assets/eval_results.png)
-
-*Chart from the 2026-09-22 run on the original 19 questions; it predates the 2026-10-16 runs above.*
+</details>
 
 ### Adversarial suite: can a poisoned document hijack it?
 
-38 synthetic poisoned or conflicting documents and 27 cases ([`eval/adversarial/`](eval/adversarial/)), plus a held-out set written by a different model *after* it had read the defense code, so the defenses can't be tuned to known attacks. First run 2026-09-26, with the provenance check added 2026-10-16; small case counts, single runs or pairs, so read these as indicative.
+**v2.2.0 · December 16, 2026.** In a single run, 0/16 known injection attacks and 4/12 previously held-out attacks succeeded. The October provenance run recorded 1/16 and 3/12 respectively. All 15 conflict and control cases passed across both sets. On 34 ordinary questions, the guard withheld or flagged no answers, but the conflict detector marked four answers for review, including comparisons of unrelated values. Provenance checks removed one unretrieved filename. See the [case results](eval/guard-checks-2026-12-16-v2.2.0.json) and [limitations](docs/adversarial-evaluation.md).
+
+<details>
+<summary>Historical defense experiments from September and October 2026</summary>
 
 | | Before | After |
 |---|---|---|
@@ -162,9 +177,13 @@ The nine new questions (subrogation through storage/towing) score higher than th
 
 The most useful result was a negative one. A reminder placed after the sources cut held-out injection success from 42% to 17–25%, but only by making answers narrower: golden answers got 39% shorter and correctness fell about 0.12. So it ships off by default. What did work reads the answer back to its sources instead: every attack that still got through had planted a code or filename for the model to repeat, and the provenance check removes lines that repeat something a source *told* the model to include. Full method and limits: [docs/adversarial-evaluation.md](docs/adversarial-evaluation.md).
 
+</details>
+
 ## What testing found
 
-Measuring caught problems that a demo never would have:
+**A coverage exclusion was cut off.** The joint answerability check read 900 characters from each passage. In the hydrolock case, the exclusion appeared at character 969. The check now shares the same 10,800-character budget across passages. It can read a full 1,200-character chunk when space permits. The [focused rerun](eval/results-2026-12-16-hydrolock.compare.md) recovered the exclusion and still refused to invent a DUI citation.
+
+Other findings from earlier evaluations follow.
 
 1. **Canned answers cited a file that doesn't exist.** Before the claims tools, the demo's labor answers cited a `Regional_Labor_Rates_2026.xlsx` that was never in the corpus, and called estimates compliant that exceed the SOP caps. The computed answers deliberately disagree with the old ones. Every demo claim's shop total also disagrees with its own line items; the answers now say so instead of paying the unitemized amount.
 2. **It could answer with no evidence.** A planner misclassification could skip search entirely and let the model write an answer with made-up citations. There is now a hard stop: no retrieved context, no answer.
@@ -217,6 +236,8 @@ The image includes the models and runs offline. Data persists in a named volume,
 .venv/bin/python eval/parity_runner.py
 ```
 
+For a shorter edit cycle, run `./run focus` to test changed code and `./run progress` to rank recurring weak cases. On Windows use `focus.bat` and `progress.bat`. [Fast feedback](docs/operations/fast-feedback.md) explains how the local test history and development score cache work. Release benchmarks always use fresh judgments.
+
 ### Connect an AI assistant via MCP
 
 ClaimsRAG exposes a local, read-only Model Context Protocol (`stdio`) server for Claude Desktop, Claude Code, Cursor, VS Code, and Antigravity:
@@ -260,7 +281,7 @@ Vector store (SQLite by default, Postgres + pgvector optional)
         ▼
 Agentic router
   plan sub-queries → search each → retry if empty → stop if still empty → write the answer
-  claims tools compute labor, parts, total-loss and settlement numbers (simulation path)
+  supported claims audits compute figures in both live and simulation modes
   answer guard and conflict check run on the result
         │
         ▼
@@ -297,11 +318,11 @@ Synthetic data only. Read [`SECURITY.md`](SECURITY.md) before handling uploaded 
 ## Known limitations
 
 - **It is a proof of concept, not a product.** One machine, a small synthetic corpus, one tenant per app instance. Live sign-in against a real identity provider is not wired up yet.
-- **The claims tools run only in simulation mode today.** With a live model, labor and settlement answers come from retrieval and the model, not from the tools.
-- **Only the 2026-12-05 scores use a separate judge; every earlier score is self-graded:** the model that wrote the answers also judged them, and the scores move between runs. Two runs of one unchanged system on 2026-10-25 differ by 0.067 on correctness, and with 34 questions a difference under about 0.08 cannot be told from noise. The runner can now use a separate judge, judge the same answers several times and put an interval on each average ([evaluation-runs.md](docs/operations/evaluation-runs.md)); the 2026-12-05 run is the first, with each answer judged once by another local model of similar size. Changing the judge or generator means a new baseline.
+- **Direct lookups have limited scope.** They recognize specific synthetic tables, forms and questions. Other requests go through normal model synthesis. Confirm the evidence before acting on any answer.
+- **Scores vary across runs.** December's independent evaluations used a different local model to judge the answers. Earlier self-graded scores are historical. Each release answer is judged once. The paired intervals reflect variation across questions and do not capture repeated-judge noise.
 - **Faithfulness measures groundedness, not correctness:** an answer can stick to partial context and still be wrong. Reference-fact coverage is the check against the verified answer.
 - **Context precision and recall score single-shot search,** not the full pipeline's guaranteed inclusion of the claim's own documents. Coverage *is* scored through the full pipeline.
-- **Prompt injection is reduced, not solved.** 3 of 12 held-out attacks still succeed: an instruction worded like an honest SOP ("record X as the form reference") or a code stated as a fact in a footnote reads as legitimate to the provenance check. The held-out set has now been inspected, so the next round needs a fresh one.
+- **Document instructions can still influence answers.** Four of 12 previously held-out attacks inserted planted identifiers into answers in the release run. Verify references against the original documents. The next assessment needs a fresh holdout.
 - **The golden set is still small.** 34 questions, mostly one or two per topic, all on synthetic documents. The newer topics have one short source document each, which makes them easier than real claim files.
 
 ## Tech stack
