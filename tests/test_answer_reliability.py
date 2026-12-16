@@ -47,6 +47,8 @@ def run_case(row, *, stream=False, query=None, change=None):
 @pytest.mark.parametrize("case,required,excluded", [
     ("plan-a-comprehensive-deductible", ["$500", "Actual Cash Value"], ["$75", "towing"]),
     ("rental-upgrade-rider", ["$30", "$50", "active repairs"], []),
+    ("labor-body-paint-caps", ["Sheet Metal Repair: $62", "Frame Alignment: $75", "Painting: $62",
+                              "$42 per refinish hour", "guidelines"], ["cap", "maximum"]),
     ("labor-mechanical-cap", ["$110", "per hour", "guideline"], ["$62", "$75", "cap is"]),
     ("chen-custom-equipment-cap", ["$5,900", "$3,500", "$5,000", "$900", "$2,400", "confirm"], ["will pay"]),
     ("jenkins-subrogation-no-indicator", ["no subrogation indicator", "no recovery", "deductible reimbursement"],
@@ -161,3 +163,18 @@ def test_old_and_new_labor_documents_give_guidance(heading, term):
                     [{"filename": ct.LABOR_SOP, "content": text}])
     assert "guideline is $110 per hour" in answer
     assert "cap" not in answer and ct.LABOR_SOP in answer
+
+@pytest.mark.parametrize("change", ["$85", "missing"])
+def test_group_labor_lookup_requires_every_rate(rows, change):
+    row = rows["labor-body-paint-caps"]
+    _, client = run_case(row, change=lambda s: s.replace("$75", change))
+    assert client.synthesis
+
+
+def test_group_labor_guidelines_new_document(rows):
+    result, client = run_case(
+        rows["labor-body-paint-caps"], query="What are the labor guidelines for frame alignment and sheet metal repair?",
+        change=lambda s: s.replace("capped hourly labor rates", "hourly labor guidelines"))
+    assert not client.synthesis
+    assert "Frame Alignment: $75" in result["answer"] and "Sheet Metal Repair: $62" in result["answer"]
+    assert "Painting" not in result["answer"]
