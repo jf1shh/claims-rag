@@ -20,14 +20,33 @@ ClaimsRAG shows both calculations so the adjuster can check which endorsement ap
 
 ## Claims workflows
 
-Open a sample claim and choose a button. You can also ask a question in your own words.
+Open a sample claim and choose one of these four buttons. Each link opens a worked example.
 
-| Button | Sample claim | What to check |
-|---|---|---|
-| [Review Supplement](docs/workflows/supplement-review.md) | #2026-99382 or #2026-10492 | Did the shop document the extra work? Do the new charges call for another inspection? |
-| [Explain Total Loss](docs/workflows/total-loss-explainer.md) | #2026-55912 | How close is the repair cost to the total loss threshold? Try entering $14,000 for the vehicle's cash value and $2,500 for salvage. |
-| [Triage Subrogation](docs/workflows/subrogation-triage.md) | #2026-71845 or #2026-10492 | Does the file identify another party who might owe money for the damage? |
-| [SIU Indicator Checklist](docs/workflows/siu-checklist.md) | #2026-30291, #2026-84410 or #2026-55912 | What evidence supports a referral to the Special Investigations Unit? |
+### [Review Supplement](docs/workflows/supplement-review.md)
+
+Did the shop document the extra work? Check the added charges against the labor limits and see whether the car needs another inspection.
+
+Try `#2026-99382` or `#2026-10492`.
+
+### [Explain Total Loss](docs/workflows/total-loss-explainer.md)
+
+How close is the repair estimate to the total loss threshold? See how the calculation changes when you include additional repairs.
+
+Try `#2026-55912` with a cash value of $14,000 and a salvage value of $2,500.
+
+### [Triage Subrogation](docs/workflows/subrogation-triage.md)
+
+Could another party owe money for the damage? Compare a claim that identifies a third party with a hail claim that doesn't.
+
+Try `#2026-71845` and `#2026-10492`.
+
+### [SIU Indicator Checklist](docs/workflows/siu-checklist.md)
+
+What evidence supports a referral to the Special Investigations Unit? Check each warning sign against the file.
+
+Try `#2026-55912` for a flag with no explanation. Compare it with `#2026-30291` or `#2026-84410`.
+
+## More examples
 
 The [video](assets/claimsrag-demo-2026-10-21.mp4) shows what happens when the file has an investigation flag but gives no reason. It uses Simulation Mode. If GitHub opens the file page, choose Download to play the MP4.
 

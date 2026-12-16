@@ -18,7 +18,7 @@ Record the actual output and exit code for every command. Do not state that CI i
 
 Review all tracked documentation before each release, including patches. Run `git ls-files '*.md'` to list it and compare the code with the previous tag. Update every guide affected by a change. Keep dated experiments, old release notes and original plans intact. Link readers to current results where older numbers could cause confusion.
 
-1. Check the README, setup commands, screenshots, demo, examples and limitations against the build. Confirm that the data, models, sample sizes and dates match the published reports. If results come from an earlier version, say so.
+1. Preview the workflow examples at phone and desktop widths. Check the README, setup commands, screenshots, demo, examples and limitations against the build. Confirm that the data, models, sample sizes and dates match the published reports. If results come from an earlier version, say so.
 2. Review contributor instructions, API and MCP guides, configuration examples, workflows, architecture, security, governance and operations. Check the commands on the platforms you can run. Record any checks you couldn't run.
 3. Put the release version first in the README, current state and release notes. Append a `## Release vX.Y.Z` section to the build history. Record what changed, which documents you checked and any outstanding work.
 4. Use the Humanizer skill on all new and revised prose, including GitHub fields. If the skill isn't installed, apply the same review by hand. Use plain words, show a concrete example and cut repetition. Preserve commands, citations and measured limits.
