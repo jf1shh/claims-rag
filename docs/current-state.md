@@ -2,6 +2,10 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-16 — v2.2.0 release verification
+
+The [fresh 34-question run after the hydrolock fix](../eval/results-2026-12-16-v2.2.0.compare.md) scored 0.882 reference coverage, 0.813 faithfulness on 33 answers, and hybrid precision/recall of 0.922/0.956. This supersedes the earlier pre-fix run for release reporting. Next, review the Jenkins repaint and Chen theft references against their sources and the audit evidence available to the judge.
+
 ## 2026-12-16 — Answer reliability review
 
 The [December review](answer-review-2026-12-16.md) covers the 14 lowest or unscored cases under the stated thresholds. Both live chat routes now use bounded source lookups for supported policy questions and a computed summary for no-indicator subrogation triage. Existing Excel indexes need no migration. The Chen custom-equipment reference now distinguishes the claim limit from the standard form. Historical evaluation artifacts remain unchanged.

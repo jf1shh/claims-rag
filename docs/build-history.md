@@ -1753,3 +1753,17 @@ Started the user Lemonade daemon on localhost, generated all 34 answers on Qwen,
 ## 2026-12-16 — Hydrolock and fast feedback
 
 The joint answerability check lost the exclusion beyond character 900. Sharing the existing text budget recovered the clause without lowering the threshold. The new replay failed before the fix and passed after it. [Four live cases](../eval/results-2026-12-16-hydrolock.compare.md) scored full coverage. The [local feedback commands](operations/fast-feedback.md) learn file timings and failure associations, rank recurring weak cases and reuse exact completed scores only in development.
+
+## 2026-12-16 — v2.2.0 release checks
+
+Linux, empty temporary HF_HOME, HF_HUB_OFFLINE=1 and TRANSFORMERS_OFFLINE=1. All five commands exited 0.
+
+| Command | Result |
+|---|---|
+| `.venv/bin/python -m pytest -q` | 1991 passed, 180 skipped, 1 xfailed in 85.66s |
+| `ruff check .` | All checks passed! |
+| `.venv/bin/python scripts/run_foundation_gates.py --mode gate` | foundation gate passed: 62 finding(s), 0 blocking |
+| `.venv/bin/python eval/parity_runner.py` | PARITY PASS: mean recall@4 1.0000 vs tolerance 1.0 |
+| `.venv/bin/python -m compileall -q backend app_factory.py config.py` | No output |
+
+The two subprocess warnings in scripts/focus.py cover a fixed invocation of Ruff via the current interpreter with no shell or user-supplied arguments. Windows launchers received static checks only. See the [paired comparison](../eval/results-2026-12-16-v2.2.0.compare.md) and [adversarial results](adversarial-evaluation.md) for the separate live checks.
