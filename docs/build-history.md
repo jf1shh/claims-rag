@@ -1741,3 +1741,15 @@ Four untracked items had been sitting in the repo root across several handoffs, 
 - **The Legion cannot run the eval.** 0.5 GB of dedicated GPU memory: the 13 to 18 GB models did not load, and smaller models ran past the 90 s chat limit per question.
 - **A thinking judge leaves every score empty.** Gemma 4 on Lemonade reasoned until it hit the 4096-token limit; 90 judging calls failed in the first 24 questions with "output is incomplete due to a max_tokens length limit". `chat_template_kwargs: {"enable_thinking": false}` fixed it (0 failures in the rerun). `ragas_lm_studio.py` does not send it yet.
 - **openai 3 clients belong to one event loop.** A driver that called `asyncio.run` once per question failed "Event loop is closed" after the first question with openai 3.61 (openai 2.46 did not). `run_eval.py` uses one `asyncio.run` for the whole stage and is not affected.
+
+## 2026-12-16 — Live answer reliability
+
+The first replay fixture treated a saved source list as a single filename. After fixing the fixture, 11 behavioral checks failed before implementation. The source lookup, table labels and no-indicator summary now run on both live paths. See [review notes](answer-review-2026-12-16.md) for limits and verification. Local model service unavailable on port 13305. No new live score.
+
+## 2026-12-16 — Independent benchmark rerun
+
+Started the user Lemonade daemon on localhost, generated all 34 answers on Qwen, then swapped to Gemma at 32,768 tokens. The run-only wrapper set the judge's InstructorLLM model_args extra_body to {"chat_template_kwargs":{"enable_thinking":false}}. All coverage scores returned. Two refusals lacked evidence for faithfulness. See the [paired comparison](../eval/results-2026-12-16.compare.md) and the separate original-reference Chen score.
+
+## 2026-12-16 — Hydrolock and fast feedback
+
+The joint answerability check lost the exclusion beyond character 900. Sharing the existing text budget recovered the clause without lowering the threshold. The new replay failed before the fix and passed after it. [Four live cases](../eval/results-2026-12-16-hydrolock.compare.md) scored full coverage. The [local feedback commands](operations/fast-feedback.md) learn file timings and failure associations, rank recurring weak cases and reuse exact completed scores only in development.

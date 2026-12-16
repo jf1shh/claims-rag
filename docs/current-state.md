@@ -2,6 +2,14 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
+## 2026-12-16 — Answer reliability review
+
+The [December review](answer-review-2026-12-16.md) covers the 14 lowest or unscored cases under the stated thresholds. Both live chat routes now use bounded source lookups for supported policy questions and a computed summary for no-indicator subrogation triage. Existing Excel indexes need no migration. The Chen custom-equipment reference now distinguishes the claim limit from the standard form. Historical evaluation artifacts remain unchanged.
+
+The [separate-judge rerun](../eval/results-2026-12-16.compare.md) scored 0.890 reference coverage on the revised set and 0.885 with the original references. Faithfulness was 0.793 on 32 scored answers. Neither paired change was statistically detectable. The [hydrolock rerun](../eval/results-2026-12-16-hydrolock.compare.md) recovered the missed exclusion. Next, reconcile the Jenkins estimate with the case study before revising its reference.
+
+For iterative work, use [fast feedback](operations/fast-feedback.md). The local failure and timing history informs test selection. The independent benchmark and full checks remain separate.
+
 ## 2026-12-08: Drift monitor cache resilience fix
 
 The scheduled weekly `drift-monitor` run (`47934503710`, 2026-12-07) failed in `Seed corpus` with `LocalEntryNotFoundError` because the runner host's `~/.cache/huggingface` symlink pointed to an automounted NAS share that had failed at boot, and `backend/rag_engine.py` forces `HF_HUB_OFFLINE=1` on import.

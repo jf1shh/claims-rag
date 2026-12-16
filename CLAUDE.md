@@ -93,3 +93,11 @@ Or in Docker: `docker compose up --build` (see `docs/operations/local-and-produc
 ## Portfolio wording update — 2026-10-12
 
 README author positioning now matches Jared's confirmed October 10 LinkedIn wording: 17 years at Liberty Mutual, 11 as senior appraiser, building with AI coding agents, moving into AI enablement and product. Retrieval behavior and dated evaluation evidence are unchanged.
+
+## Answer reliability — 2026-12-16
+
+For policy table rendering and direct answers see `backend/evidence_lookup.py` and `tests/test_answer_reliability.py`. Keep lookups downstream of context trimming and preserve JSON and streaming parity. See [the review](docs/answer-review-2026-12-16.md) before comparing December scores.
+
+## Iterative testing — 2026-12-16
+
+Start with `./run progress` for recurring weak cases and `./run focus` for offline edit feedback. Check the selected count. Use `./run check` before declaring a change verified. Cached development scores must be identified as reused. See [fast feedback](docs/operations/fast-feedback.md).
