@@ -14,6 +14,15 @@ Retrieval is **hybrid**: dense vector search over child chunks is fused with FTS
 ---
 ---
 
+## Standing rule for claims language
+
+Keep facts precise and advice neutral. Apply this rule to the app, tools, prompts, synthetic examples, documentation, releases, screenshots, narration, captions and public posts.
+
+- Call a labor benchmark a **guideline**. Cite the source. Show the shop rate, the guideline rate, the hours and the difference where available. Never turn a rate comparison into a mandatory maximum, an automatic reduction, a payment instruction or a finding of noncompliance.
+- For example, "The shop billed $75 per hour. The sample guideline lists $62. For six hours the difference is $78. The adjuster reviews the work, local rates and applicable requirements."
+- Distinguish a policy term stated in a document from an internal guideline. Quote the applicable source accurately. Flag missing evidence, disputed terms and jurisdiction questions for review. A flag alone cannot establish fraud. Leave decisions to the adjuster.
+- Keep historical evidence, verbatim sources and compatibility fields intact. Check both streaming and ordinary responses, including the no-comparison case. Review all visible and spoken copy before publishing.
+
 ## Always Read First
 
 Read `IDENTITY.md` and `CONTEXT.md` before exploring the repository. They are the ICM navigation layer and route to the foundation spec, implementation plan, stage contracts, and verification commands; they supplement this guide rather than replace it.

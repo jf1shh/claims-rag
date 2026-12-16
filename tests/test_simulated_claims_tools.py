@@ -24,7 +24,7 @@ def run(query, claim_id):
 
 def test_labor_query_flags_rates_over_the_sop_caps():
     answer, logs = run("Audit the labor rates on this estimate", "#2026-99382")
-    assert "**Result: OVER CAP** ($272.00 billed above the SOP caps)" in answer
+    assert "**For review: $272.00 above the sample labor guidelines.**" in answer
     assert "SOP_Auto_Repair_Labor_Rates.pdf, 1. Standard Repair Labor Rates" in answer
     assert "Regional_Labor_Rates_2026.xlsx" not in answer
     assert any("[Tool] labor_rate_check" in line for line in logs)
@@ -76,3 +76,29 @@ def test_fraud_query_runs_the_siu_checklist():
 def test_global_scope_still_lists_references():
     answer, _ = run("labor rates", None)
     assert answer.startswith("### [Agentic RAG Assistant]")
+
+
+@pytest.mark.parametrize("query", [
+    "Compare the labor guidelines on this estimate",
+    "Is the labor rate above the cap?",
+    "Review the repair supplement",
+    "Draft the settlement letter",
+    "Is this a total loss? ACV $14,000",
+])
+def test_labor_comparisons_are_advisory(query):
+    import re
+    answer, logs = run(query, "#2026-99382")
+    text = answer + "\n" + "\n".join(logs)
+    assert "guideline" in answer.lower()
+    assert not re.search(r"\bcap(?:s|ped)?\b|is not paid|allowable|over_cap|within_cap", text, re.I)
+    if query.startswith(("Compare", "Is the labor")):
+        assert all(value in answer for value in ("$272.00", "$78.00", "$75.00", "$62.00"))
+        assert "adjuster" in answer.lower()
+
+
+def test_no_hourly_lines_means_no_rate_comparison():
+    router = AgenticRAGRouter()
+    claim = {"id": "#2026-99382", "insured": "Sample", "totalEst": "$100",
+             "estimate": [{"cat": "Glass", "op": "Glass", "rate": "Flat", "qty": "1 Unit", "total": "$100"}]}
+    answer = "\n".join(router._computed_claim_answer(claim, "labor", "", []))
+    assert "No comparable hourly lines" in answer

@@ -187,7 +187,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "claimsrag_labor_rate_check",
-            "description": "Check hourly estimate labor lines against ClaimsRAG SOP labor rate caps.",
+            "description": "Compare hourly shop rates with labor guidelines for adjuster review.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

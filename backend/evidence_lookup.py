@@ -70,18 +70,39 @@ def _deductible(q, matches):
 def _labor(q, matches):
     q = re.sub(r"^(?:what is |what's |show )?(?:the )?", "", q)
     text = " ".join(_source(matches, ct.LABOR_SOP).split())
-    years = re.findall(r"capped hourly labor rates for the (\d{4}) calendar year:", text)
+    years = re.findall(r"(?:capped hourly labor rates|hourly labor guidelines) for the (\d{4}) calendar year:", text)
     if len(years) != 1:
         return None
     year = years[0]
     q = re.sub(rf" (?:under|in|for) (?:the )?{year}(?: standard labor rate guidelines)?$", "", q)
-    cap = r"(?:labor rate|hourly|rate|labor) cap"
+    group = re.fullmatch(
+        r"(?:what are (?:the )?)?(?:(?:capped )?labor rates|labor (?:rate )?guidelines) for (.+)", q)
+    if group:
+        labels = {label.lower().replace(" / ", "/"): (label, ct.LABOR_CAPS[key])
+                  for key, label in ct.LABOR_CAP_LABELS.items()}
+        requested = re.split(r", (?:and )?| and ", group[1].replace(" / ", "/"))
+        if len(set(requested)) != len(requested) or not all(name in labels for name in requested):
+            return None
+        lines = [f"Sample labor guidelines for {year}:"]
+        for name in requested:
+            label, expected = labels[name]
+            rates = re.findall(re.escape(label) + r": \$(\d{1,5}) per hour\b", text)
+            if rates != [str(expected)]:
+                return None
+            lines.append(f"- {label}: ${rates[0]} per hour")
+        if "refinishing/painting" in requested:
+            materials = re.findall(r"paint materials (?:are capped at|guideline is) \$(\d+) per refinish hour",
+                                   text, re.I)
+            if len(materials) == 1:
+                lines.append(f"- Paint materials (separate from labor): ${materials[0]} per refinish hour")
+        return "\n".join(lines) + f"\n\nSource: {ct.LABOR_SOP}. The adjuster reviews whether these guidelines apply."
+    rate_term = r"(?:(?:labor rate|hourly|rate|labor) (?:cap|guideline)|labor rate)"
     for key, label in ct.LABOR_CAP_LABELS.items():
         term = re.escape(label.lower())
-        if re.fullmatch(rf"(?:{cap} for {term}|{term} {cap})", q):
+        if re.fullmatch(rf"(?:{rate_term} for {term}|{term} {rate_term})", q):
             rates = re.findall(re.escape(label) + r": \$(\d{1,5}) per hour\b", text)
             if rates == [str(ct.LABOR_CAPS[key])]:
-                return f"The {year} {label} cap is ${rates[0]} per hour. Source: {ct.LABOR_SOP}."
+                return f"The {year} {label} guideline is ${rates[0]} per hour. Source: {ct.LABOR_SOP}."
 
 
 def _rental(q, matches):
@@ -96,7 +117,7 @@ def _rental(q, matches):
                        r"(\$\d{1,5}) per day\b", text)
     if len(rates) == 1 and "Rental reimbursement is strictly limited to the actual time of active repairs." in text:
         old, new = rates[0]
-        return (f"The rider raises the daily rental reimbursement cap from {old} to {new} per day, "
+        return (f"The rider raises the daily rental reimbursement limit from {old} to {new} per day, "
                 f"only for the actual time of active repairs. Source: {RENTAL_RIDER}.")
 
 

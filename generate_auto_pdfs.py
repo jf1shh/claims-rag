@@ -288,16 +288,16 @@ def gen_sop_labor_rates():
     title = "SOP: Labor Rates & Repair Shop Guidelines"
     sections = [
         ("1. Standard Repair Labor Rates",
-         "Body shop labor claims are subject to regional maximum limits. Adjusters must verify that body shop "
-         "estimates adhere to the following capped hourly labor rates for the 2026 calendar year:\n"
+         "These fictional rates are starting points for review. Compare the shop estimate with local evidence "
+         "and applicable requirements before making a decision. Use these hourly labor guidelines for the 2026 calendar year:\n"
          "- Sheet Metal Repair: $62 per hour\n"
          "- Frame Alignment: $75 per hour\n"
          "- Refinishing / Painting: $62 per hour\n"
          "- Mechanical Work: $110 per hour\n"
          "- Aluminum Structural Repair: $120 per hour"),
         ("2. Paint & Material Calculations",
-         "Paint materials are capped at $42 per refinish hour. Paint supplies must be detailed on the invoice. "
-         "Any invoice requesting flat rates for paint materials without hourly breakdowns must be rejected."),
+         "The sample paint materials guideline is $42 per refinish hour. Check the invoice for details. "
+         "If the shop lists a flat amount, ask for a breakdown before assessing it."),
         ("3. Aftermarket vs. OEM Parts Policy",
          "For vehicles under 3 years old or with less than 36,000 miles, Original Equipment Manufacturer (OEM) parts "
          "must be approved for all safety-related components (suspension, steering, airbags, and collision sensors). "

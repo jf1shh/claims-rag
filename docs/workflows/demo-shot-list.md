@@ -1,6 +1,22 @@
-# Demo shot list: 90-second screen recording
+# Labor review demo
 
-## Before recording
+[Watch the 90-second demo](../../assets/claimsrag-labor-demo.mp4) · [Captions](../../assets/claimsrag-labor-demo.srt)
+
+| Time | What to show |
+| --- | --- |
+| 0:00 | Introduce the $272 difference in the sample estimate. |
+| 0:09 | Open Matthew Sterling’s claim in Simulation Mode and highlight the bumper line. |
+| 0:18 | Select Verify Labor Rates and zoom in on the four lines. |
+| 0:37 | Compare $75 per hour with the $62 guideline. Six hours gives a $78 difference. |
+| 0:48 | Add $104 for paint, $50 for frame work and $40 for mechanical work. |
+| 1:00 | Trace the hours and the hourly guideline to their sources. |
+| 1:11 | Explain how the adjuster checks the work, local rates and applicable requirements before deciding. |
+| 1:22 | Point viewers to the sample files. |
+
+## Earlier recording plan
+
+
+### Before recording
 
 1. Seed and ingest the synthetic corpus:
 
@@ -20,7 +36,7 @@
 
 All claims, SOPs and documents are synthetic.
 
-## Shots
+### Shots
 
 | # | Time | On screen | Action | Caption |
 |---|---|---|---|---|
@@ -33,7 +49,7 @@ All claims, SOPs and documents are synthetic.
 
 The shots add up to 90 seconds. The recording that was published ([`assets/claimsrag-demo-2026-10-21.mp4`](../../assets/claimsrag-demo-2026-10-21.mp4)) runs 98 seconds. If a render runs long, trim shot 1 first.
 
-## Notes
+### Notes
 
 - Use only the four mode buttons: **Review Supplement**, **Explain Total Loss**, **Triage Subrogation**, **SIU Indicator Checklist**. To show the total-loss mode instead of shot 3, click **Explain Total Loss** and caption the threshold result on screen. The example in [total-loss-explainer.md](total-loss-explainer.md) uses a typed prompt with its own ACV and salvage figures, not the button, so its numbers won't match the button's output.
 - Shot 5 is the refusal shot. The live-model path also refuses outright when retrieval finds no supporting document. A short demo can't trigger that reliably on the seeded corpus, so the recording shows the SIU probe instead.

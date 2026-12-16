@@ -1300,7 +1300,7 @@ async function triggerAudit(type) {
             queryText = `Verify coverage for claim ${activeCase.id} (${activeCase.vehicle}, ${activeCase.facility}): policy period on the loss date, the driver, the peril and coverage part, and notice of loss, citing the Coverage Verification SOP.`;
             break;
         case 'labor':
-            queryText = `For claim ${activeCase.id} involving vehicle ${activeCase.vehicle} being repaired at ${activeCase.facility}: Check the regional labor rate schedules for 2026. Compare the standard capped rates for Sheet Metal, Frame, Painting, and Mechanical work against the shop charges in our estimate. Highlight any repair lines that exceed the allowable cap limits.`;
+            queryText = `For claim ${activeCase.id} involving vehicle ${activeCase.vehicle} being repaired at ${activeCase.facility}: Check the regional labor rate schedules for 2026. Compare the shop's hourly charges with the sample labor rate guidelines for Sheet Metal, Frame, Painting, and Mechanical work. Show the rates, hours and differences for adjuster review.`;
             break;
         case 'oem':
             queryText = `Review the OEM Parts policy rider terms. For claim ${activeCase.id} involving a ${activeCase.vehicle} (which is currently under the coverage details specified), does the policy allow the adjuster to write aftermarket or LKQ parts, or does the policyholder's riders mandate brand-new OEM factory-original parts?`;
@@ -1309,7 +1309,7 @@ async function triggerAudit(type) {
             queryText = `Run the SIU indicator checklist for claim ${activeCase.id} (${activeCase.vehicle}). Screen the Fraud Red Flags SOP's chronology, paper-accident, pre-existing-damage and duplicate-invoice indicators, cite each one, and say whether a referral to SIU is indicated. This is a cited checklist, not a decision.`;
             break;
         case 'supplement':
-            queryText = `Review the repair supplement on claim ${activeCase.id} (${activeCase.vehicle}, ${activeCase.facility}). Check every added line against the Supplement Review SOP, the labor rate caps, the parts standard for this vehicle and the betterment guideline, and say whether a field reinspection is required.`;
+            queryText = `Review the repair supplement on claim ${activeCase.id} (${activeCase.vehicle}, ${activeCase.facility}). Check every added line against the Supplement Review SOP, the labor rate guidelines, the parts standard for this vehicle and the betterment guideline, and say whether a field reinspection is required.`;
             break;
         case 'total_loss':
             queryText = `Explain whether claim ${activeCase.id} (${activeCase.vehicle}, ${activeCase.facility}) is a total loss under the state rule in the Total Loss Valuation SOP. Show the threshold math, include any supported supplements in the repair cost, check the valuation sources on file, and list what follows a total loss declaration.`;

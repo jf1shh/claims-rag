@@ -1771,3 +1771,10 @@ The two subprocess warnings in scripts/focus.py cover a fixed invocation of Ruff
 ## Release v2.2.0
 
 The December 16 release passed the [tests](https://github.com/jf1shh/claims-rag/actions/runs/49865822957) and [image checks](https://github.com/jf1shh/claims-rag/actions/runs/49865823123). The follow-up updates the README, release notes, demo instructions and governance evidence. Each future release includes a [documentation review](release-checklist.md#documentation-for-every-release). Keep dated results for comparison.
+
+## 2026-12-16 — Reviewing labor guidelines
+
+Made neutral claims language a standing rule in CLAUDE.md and the release checklist.
+The labor review shows the rates, hours, source and difference for adjuster review.
+Older indexed documents and API fields still work. Added regression tests and a
+captioned demo that traces the $272 difference to four repair lines.
