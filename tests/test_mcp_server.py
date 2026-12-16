@@ -448,7 +448,7 @@ def test_ask_simulated_mode_with_real_router(tmp_path):
     service, _ = _build_service(tmp_path, simulation_mode=True)
     try:
         res = service.ask("Check labor rates for this claim", claim_id="#2026-99382", engine="simulated")
-        assert "OVER CAP" in res["answer"]
+        assert "above the sample labor guidelines" in res["answer"]
         assert res["advisory_notice"]
         assert res["structured"]["evidence"]
     finally:

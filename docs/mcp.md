@@ -80,7 +80,7 @@ On Windows, point `"command"` at `.venv\Scripts\python.exe` (or run `.\run.ps1 m
 | Tool | Purpose |
 |---|---|
 | `claimsrag_run_claim_audit` | Run `labor`, `oem`, `total_loss`, `settlement`, `supplement`, `subrogation`, `coverage`, or `siu` against a claim record |
-| `claimsrag_labor_rate_check` | Check estimate hourly lines against SOP labor caps |
+| `claimsrag_labor_rate_check` | Compare shop rates with the sample labor guidelines |
 | `claimsrag_oem_rider_check` | Determine OEM rider, SOP safety-parts, or LKQ/aftermarket parts standard |
 | `claimsrag_total_loss_check` | Evaluate state total-loss threshold or formula from repair cost, ACV, and salvage |
 | `claimsrag_deductible_apply` | Compute net payout after exclusions, custom-equipment limits, glass waiver, and deductible |

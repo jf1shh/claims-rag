@@ -160,7 +160,7 @@ class TestSimulatedSupplementAnswer:
         answer, logs = run("Review the supplement against the labor rate caps", "#2026-99382")
         assert "### 🧾 Supplement Review: Matthew Sterling (#2026-99382)" in answer
         assert "Reinspection recommended before the adjuster's decision" in answer
-        assert "Original estimate at SOP caps" in answer
+        assert "Original estimate using sample guidelines" in answer
         assert "SOP_Supplement_Review.pdf, 2. Reinspection Threshold" in answer
         assert "not a coverage decision" in answer
         assert any("[Tool] supplement_review: reinspection_required" in line for line in logs)

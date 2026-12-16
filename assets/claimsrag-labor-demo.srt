@@ -1,0 +1,117 @@
+1
+00:00:00,230 --> 00:00:05,660
+This sample estimate differs from the
+labor guidelines by $272.
+
+2
+00:00:05,660 --> 00:00:08,678
+Here's how to check the math in ClaimsRAG.
+
+3
+00:00:09,363 --> 00:00:12,743
+Open Matthew Sterling's claim in
+simulation mode.
+
+4
+00:00:12,743 --> 00:00:15,593
+Find the rear bumper line.
+
+5
+00:00:15,593 --> 00:00:18,345
+It shows six hours at $75 an hour.
+
+6
+00:00:19,030 --> 00:00:23,350
+Scroll down to the audit buttons and
+select Verify Labor Rates.
+
+7
+00:00:23,350 --> 00:00:27,606
+The calculator matches each hourly charge
+to its type of work.
+
+8
+00:00:28,297 --> 00:00:31,357
+On four lines, the shop's charges come
+
+9
+00:00:31,357 --> 00:00:35,027
+to $272 more than the sample guidelines.
+
+10
+00:00:35,027 --> 00:00:37,001
+Let's check the first line.
+
+11
+00:00:37,697 --> 00:00:40,337
+The shop billed $75 an hour.
+
+12
+00:00:40,337 --> 00:00:42,967
+The guideline lists sixty two.
+
+13
+00:00:42,967 --> 00:00:44,977
+That's $13 per hour.
+
+14
+00:00:44,977 --> 00:00:48,406
+Over six hours, the difference is $78.
+
+15
+00:00:49,097 --> 00:00:51,557
+Paint adds another $104.
+
+16
+00:00:51,557 --> 00:00:53,497
+Frame work adds fifty.
+
+17
+00:00:53,497 --> 00:00:55,737
+Mechanical work adds forty.
+
+18
+00:00:55,737 --> 00:01:00,275
+Together with the bumper, that explains
+the full $272.
+
+19
+00:01:00,963 --> 00:01:03,623
+Scroll to tool inputs and citations.
+
+20
+00:01:03,623 --> 00:01:06,133
+You can trace the hours to the estimate,
+
+21
+00:01:06,133 --> 00:01:10,563
+and the sheet metal rate to section one of
+the sample labor guidelines.
+
+22
+00:01:11,263 --> 00:01:13,393
+A guideline is a starting point.
+
+23
+00:01:13,393 --> 00:01:15,753
+Check the work involved, local labor rates
+
+24
+00:01:15,753 --> 00:01:19,093
+and the requirements that apply to the
+claim.
+
+25
+00:01:19,093 --> 00:01:22,079
+The difference alone doesn't determine
+payment.
+
+26
+00:01:22,763 --> 00:01:26,033
+The adjuster reviews the difference with
+the shop.
+
+27
+00:01:26,033 --> 00:01:29,483
+Try the same example with the sample files
+on GitHub.

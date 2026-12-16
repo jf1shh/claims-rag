@@ -41,7 +41,7 @@ def test_system_prompt_restores_enumeration_and_calculation_clauses():
     sys_p, _user_p, _sources, _filenames = router._assemble_context(
         _chunks(1), _matches(1), "q", "#c", caps=None)
     assert "do not calculate from a single item if more than one applies" in sys_p
-    assert "Perform calculations (payouts, caps, deductibles) if asked" in sys_p
+    assert "Perform calculations (payouts, policy limits, deductibles) if asked" in sys_p
 
 
 class _PlannerAndSynthesisStubClient:

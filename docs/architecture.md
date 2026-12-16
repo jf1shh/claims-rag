@@ -45,7 +45,7 @@ claims-rag/
 │   ├── app.py                  ← FastAPI REST API + per-claim endpoints
 │   ├── rag_engine.py           ← Parsing, chunking, embedding, reranking, hybrid store
 │   ├── agentic_router.py       ← Agentic planner/retriever/synthesizer + simulation engine
-│   ├── claims_tools.py         ← Deterministic claims tools (labor caps, OEM, total loss, deductible) with cited inputs
+│   ├── claims_tools.py         ← Deterministic claims tools (labor guidelines, OEM, total loss, deductible) with cited inputs
 │   ├── mcp_service.py          ← Read-only MCP service layer (discovery, search, calculators, guarded Q&A)
 │   ├── mcp_server.py           ← Stdio JSON-RPC 2.0 MCP server + client setup snippet generator
 │   ├── reranker.py             ← Local/remote provider-neutral cross-encoder reranking seam

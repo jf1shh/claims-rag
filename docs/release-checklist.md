@@ -43,6 +43,8 @@ The default title comes from `docs/release.json`. Run the command with an accoun
 
 ## Required review checks
 
+- Apply the [standing claims language rule](../CLAUDE.md#standing-rule-for-claims-language) to every public surface. Check the app, examples, recordings and captions. Confirm that rate differences stay advisory and that any policy terms have a source.
+
 - Approved design and implementation plan are linked.
 - No real claims files, secrets, databases, model caches, or logs are committed.
 - P0 isolation, input validation, evidence grounding, and migration checks pass.

@@ -1,14 +1,14 @@
 # Supplement Review
 
-Checks every line a shop adds after teardown against the labor caps, the vehicle's parts standard and the betterment rules, then says whether the supplement needs photos, a field reinspection, or a response by a deadline.
+Checks every line a shop adds after teardown against the labor guidelines, the vehicle's parts standard and the betterment rules, then says whether the supplement needs photos, a field reinspection, or a response by a deadline.
 
 ## The adjuster's problem
 
-Supplements arrive after the first estimate is approved, usually after teardown finds hidden damage. Each added line has to be checked against the same labor caps as the original, the parts standard for that vehicle, and the betterment rules for wear items. The adjuster also has to know whether the supplement crosses the reinspection threshold (one supplement over $1,500, or all supplements over 25% of the original approved estimate) and when the response is due. Doing that by hand for every line is slow and easy to get wrong.
+Supplements arrive after the first estimate is approved, usually after teardown finds hidden damage. Each added line has to be checked against the same labor guidelines as the original, the parts standard for that vehicle, and the betterment rules for wear items. The adjuster also has to know whether the supplement crosses the reinspection threshold (one supplement over $1,500, or all supplements over 25% of the original approved estimate) and when the response is due. Doing that by hand for every line is slow and easy to get wrong.
 
 ## What it does
 
-- Re-prices each added line: labor over the SOP cap for its labor type, betterment on wear items (tires, batteries), and the supported amount after both.
+- Shows the labor difference for each type of work and how wear on tires or batteries affects the sample calculation. The adjuster reviews each figure.
 - Flags a part type that doesn't fit the vehicle's parts standard (for example OEM billed on a non-safety part when the standard calls for LKQ or aftermarket).
 - Applies the reinspection threshold to this supplement and to all supplements to date.
 - Holds the supplement when the SOP's required documentation (itemized lines, teardown photos) is missing, and starts the response clock (2 business days) only once it is complete.
@@ -22,7 +22,7 @@ Claim #2026-99382 (Matthew Sterling), **Review Supplement** button:
 >
 > Supplement S1 (received 2026-01-14): billed $1,205.00, supported $1,006.00
 >
-> | # | Added line | Billed | Labor over cap | Betterment | Supported |
+> | # | Added line | Billed | Above guideline | Betterment | Supported |
 > | --- | --- | --- | --- | --- | --- |
 > | 1 | Replace Rear Bumper Reinforcement Bar | $625.00 | $39.00 | $0.00 | $586.00 |
 > | 2 | Repair Hidden Rear Rail Kink | $340.00 | $40.00 | $0.00 | $300.00 |
@@ -30,7 +30,7 @@ Claim #2026-99382 (Matthew Sterling), **Review Supplement** button:
 >
 > Reinspection: required: supplements to date ($1,205.00) are 56.5% of the original approved estimate, over 25%. Response due: 2026-01-16 (2 business days).
 
-Line 1 is billed at $75.00/hr against the $62.00/hr Sheet Metal Repair cap; the battery betterment is $240.00 x 30/60 months, cited to `Guideline_Betterment_Adjustments.docx`.
+The shop billed $75 per hour on the first line. The sheet metal guideline lists $62. For three hours, the difference is $39. The sample battery adjustment uses 30 of 60 months of wear on a $240 part. See `Guideline_Betterment_Adjustments.docx`.
 
 On #2026-10492 (Sarah Jenkins) the same button returns **HOLD: documentation incomplete**: teardown photos are missing, an OEM door shell is billed on a non-safety part, the two front tires carry $240.00 of betterment, and the $2,105.00 supplement is over the $1,500.00 single-supplement threshold.
 
@@ -44,7 +44,7 @@ On #2026-10492 (Sarah Jenkins) the same button returns **HOLD: documentation inc
 
 ## Limits
 
-- The SOPs, caps, thresholds and claims are synthetic.
+- The SOPs, guidelines, thresholds and claims are synthetic.
 - The example shows the simulation path (no model loaded), where every number comes from [`backend/claims_tools.py`](../../backend/claims_tools.py). With a local model loaded, the model writes the explanation around the same tool output.
 - Advisory only: the output is not a coverage or claim decision. The adjuster decides whether to approve, hold or reinspect.
 

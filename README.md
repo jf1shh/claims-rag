@@ -8,7 +8,7 @@ ClaimsRAG is a local AI assistant for auto insurance adjusters. Ask it to check 
 
 My 11 years as a senior appraiser shaped the questions in this demo. It comes with six fictional claims. Use synthetic data only.
 
-[Watch the 98-second demo](assets/claimsrag-demo-2026-10-21.mp4) · [Try it locally](#try-it-locally) · [Results](#results) · [v2.2.0 release notes](https://github.com/jf1shh/claims-rag/releases/tag/v2.2.0) · [About me](#about)
+[Watch the 90-second demo](assets/claimsrag-labor-demo.mp4) · [Try it locally](#try-it-locally) · [Results](#results) · [v2.2.0 release notes](https://github.com/jf1shh/claims-rag/releases/tag/v2.2.0) · [About me](#about)
 
 ## Which equipment limit applies?
 
@@ -24,7 +24,7 @@ Open a sample claim and choose one of these four buttons. Each link opens a work
 
 ### [Review Supplement](docs/workflows/supplement-review.md)
 
-Did the shop document the extra work? Check the added charges against the labor limits and see whether the car needs another inspection.
+Did the shop document the extra work? Compare the added charges with the labor guidelines and see whether the car needs another inspection.
 
 Try `#2026-99382` or `#2026-10492`.
 
@@ -48,14 +48,14 @@ Try `#2026-55912` for a flag with no explanation. Compare it with `#2026-30291` 
 
 ## More examples
 
-The [video](assets/claimsrag-demo-2026-10-21.mp4) shows what happens when the file has an investigation flag but gives no reason. It uses Simulation Mode. If GitHub opens the file page, choose Download to play the MP4.
+[Watch the labor review](assets/claimsrag-labor-demo.mp4) or [read the captions](assets/claimsrag-labor-demo.srt). The 90-second demo follows one fictional estimate in Simulation Mode. If GitHub opens a file page, choose Download to play the MP4.
 
 <details>
 <summary>Check a shop's labor charges</summary>
 
-On claim #2026-99382, ask "Audit the labor rates on this estimate." Four lines exceed the rates in the sample repair guidelines by a total of $272.
+On claim #2026-99382, ask "Audit the labor rates on this estimate." The shop billed $75 an hour for six hours on the bumper. The sample guideline lists $62. The difference is $78 on that line and $272 across four lines. The adjuster reviews the repair details, local rates and applicable requirements before deciding what to pay.
 
-| Work | Billed per hour | Allowed per hour | Hours | Excess |
+| Work | Billed per hour | Guideline per hour | Hours | Above guideline |
 |---|---:|---:|---:|---:|
 | Replace rear bumper cover | $75 | $62 | 6 | $78 |
 | Refinish bumper and blend trunk | $75 | $62 | 8 | $104 |

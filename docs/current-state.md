@@ -2,7 +2,11 @@
 
 > Moved out of `CLAUDE.md` on 2026-10-02. This is the living status record: **read it at session start and update it at session end** (Current State, What's Next, phase notes).
 
-## ClaimsRAG v2.2.0 on December 16, 2026
+## ClaimsRAG v2.2.0 and follow-up work
+
+The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
+
+### December 16, 2026
 
 [Release PR #128](https://github.com/jf1shh/claims-rag/pull/128) passed both GitHub workflows on commit `7d2c276`. The next review should address false conflict warnings and planted identifiers in the [document tests](adversarial-evaluation.md). Follow the [documentation checklist](release-checklist.md#documentation-for-every-release) for every release.
 

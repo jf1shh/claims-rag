@@ -9,9 +9,9 @@ A total-loss call depends on the loss state's rule, a repair cost that only coun
 ## What it does
 
 - Takes the loss state from the repair facility and applies that state's threshold rule (synthetic table).
-- Builds the repair cost from the original estimate at the SOP labor caps plus any supported supplements, and says how far it is from the threshold and whether supplements flip the result.
+- Builds the repair cost from the original estimate using the labor guidelines plus any supported supplements, and says how far it is from the threshold and whether supplements flip the result.
 - Checks the valuation file: at least two independent sources, with Kelley Blue Book treated as secondary.
-- Shows the owner-retains-salvage figure and lists the follow-on steps: title branding, the storage cap and cut-off, and the salvage transfer deadline.
+- Shows the owner-retains-salvage figure and lists the follow-on steps: title branding, the storage amount and cut-off, and the salvage transfer deadline.
 - Asks for ACV or salvage value when they are missing instead of guessing, and cites every input in a tool-inputs table. The code computes; a model, when loaded, only explains.
 
 ## Example
@@ -21,7 +21,7 @@ Claim #2026-55912 (Elena Rostova), prompt *"Is this a total loss? ACV $14,000, s
 > **Result: TOTAL LOSS**
 >
 > 1. FL rule: threshold is 80% of ACV (SOP_Total_Loss_Valuation.pdf, section 1).
-> 2. Repair cost: $11,940.00 original at the SOP labor caps + $0.00 supported supplements = $11,940.00.
+> 2. Repair cost: $11,940.00 original using the labor guidelines + $0.00 supported supplements = $11,940.00.
 > 3. Threshold: 80% of ACV $14,000.00 = $11,200.00, compared with repair cost $11,940.00.
 > 4. Repair cost is $740.00 over the threshold.
 >
@@ -41,7 +41,7 @@ It also catches that the shop total ($12,500.00) is $560.00 more than the itemiz
 
 ## Limits
 
-- State rules, valuation methodology, storage caps and claims are synthetic.
+- State rules, valuation methodology, storage amounts and claims are synthetic.
 - The example shows the simulation path (no model loaded), where every number comes from [`backend/claims_tools.py`](../../backend/claims_tools.py).
 - Advisory only: the output is not a coverage or claim decision. The adjuster declares the total loss and chooses the title brand.
 

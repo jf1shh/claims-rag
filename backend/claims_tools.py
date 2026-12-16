@@ -23,7 +23,7 @@ GLASS_RIDER = "Endorsement_Windshield_Zero_Deductible.docx"
 CPE_FORM = "Endorsement_Custom_Equipment_Form402.pdf"
 DOSSIER = "claim dossier"
 
-# SOP_Auto_Repair_Labor_Rates.pdf, section 1: capped hourly rates for 2026.
+# SOP_Auto_Repair_Labor_Rates.pdf, section 1: hourly guideline rates for 2026.
 LABOR_CAPS: Dict[str, Decimal] = {
     "sheet_metal": Decimal("62"),
     "frame": Decimal("75"),
@@ -39,7 +39,7 @@ LABOR_CAP_LABELS = {
     "aluminum": "Aluminum Structural Repair",
 }
 # Estimate category -> SOP labor class. Electrical work has no class of its own in the SOP,
-# so it is checked against the mechanical cap and the output says so.
+# so it is checked against the mechanical guideline and the output says so.
 CATEGORY_TO_LABOR = {
     "Body": "sheet_metal",
     "Paint": "refinish",
@@ -235,9 +235,9 @@ def is_glass_line(line: Dict[str, Any]) -> bool:
 
 
 def labor_rate_check(estimate: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-    """Check each hourly estimate line against the SOP labor cap for its class.
+    """Check each hourly estimate line against the labor guideline for its class.
 
-    Returns per-line results and the total billed over the caps (rate excess x hours).
+    Returns per-line results and the total billed above the guidelines (rate excess x hours).
     Flat-fee lines are listed as not checked. A line whose total exceeds rate x hours
     carries parts; only the labor portion is compared.
     """
@@ -274,7 +274,7 @@ def labor_rate_check(estimate: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
             "mapped_from_electrical": row["cat"] == "Electrical",
         })
     for labor_class in sorted(used_caps):
-        inputs.append(cite(f"{LABOR_CAP_LABELS[labor_class]} cap", f"{fmt(LABOR_CAPS[labor_class])}/hr",
+        inputs.append(cite(f"{LABOR_CAP_LABELS[labor_class]} guideline", f"{fmt(LABOR_CAPS[labor_class])}/hr",
                            LABOR_SOP, "1. Standard Repair Labor Rates"))
     checked = [line for line in lines if line["status"] != "not_checked"]
     status = "over_cap" if any(line["status"] == "over_cap" for line in checked) else (
@@ -364,7 +364,7 @@ def deductible_apply(*, lines: Iterable[Dict[str, Any]], plan: str, deductible: 
     """Payout math: approved lines, exclusions, custom-equipment limit, glass waiver, deductible.
 
     `lines` are dicts with `op`, `cat` and `approved` (labor_rate_check output, which has
-    already removed any labor billed over the cap). `excluded` maps an op to the reason.
+    already removed any labor billed above the guideline). `excluded` maps an op to the reason.
     """
     endorsements = list(endorsements)
     excluded = excluded or {}
@@ -493,7 +493,7 @@ def supplement_review(*, original: Iterable[Dict[str, Any]], supplements: Iterab
                       mileage: Optional[int] = None) -> Dict[str, Any]:
     """Check each supplement line against the same rules as the original estimate.
 
-    Per line: labor over the SOP cap, betterment on wear items, and the parts standard. Per
+    Per line: labor above the guideline, betterment on wear items, and the parts standard. Per
     supplement: documentation, the reinspection threshold (single and cumulative) and the
     response due date. Amounts are what the guidelines support; the decision stays with the
     adjuster.
@@ -503,8 +503,8 @@ def supplement_review(*, original: Iterable[Dict[str, Any]], supplements: Iterab
     base = labor_rate_check(original)
     original_approved = sum((line.get("approved", line["total"]) for line in base["lines"]), ZERO)
     parts = oem_rider_check(vehicle=vehicle, loss_year=loss_year, endorsements=endorsements, mileage=mileage)
-    inputs = [cite("original approved estimate", fmt(original_approved), DOSSIER, "estimate at SOP labor caps"),
-              cite("supplement labor", "same caps as the original estimate", SUPPLEMENT_SOP, "1. Supplement Submission")]
+    inputs = [cite("original guideline estimate", fmt(original_approved), DOSSIER, "estimate using labor guidelines"),
+              cite("supplement labor", "same guidelines as the original estimate", SUPPLEMENT_SOP, "1. Supplement Submission")]
     if not supplements:
         return {"tool": "supplement_review", "status": "no_supplement", "supplements": [],
                 "original_approved": original_approved, "cumulative_billed": ZERO, "parts": parts, "inputs": inputs}
@@ -526,7 +526,7 @@ def supplement_review(*, original: Iterable[Dict[str, Any]], supplements: Iterab
             excess = checked.get("excess", ZERO)
             flags = []
             if checked["status"] == "over_cap":
-                flags.append(f"labor {fmt(checked['rate'])}/hr over the {fmt(checked['cap'])}/hr cap")
+                flags.append(f"labor {fmt(checked['rate'])}/hr compared with the {fmt(checked['cap'])}/hr guideline")
             # Betterment is on the replacement part's price: labor is never prorated.
             price = checked["parts"] if "parts" in checked else billed
             amount, flag, citation = _betterment(row, price)
@@ -563,7 +563,7 @@ def supplement_review(*, original: Iterable[Dict[str, Any]], supplements: Iterab
                          "cumulative_billed": cumulative, "due": due})
 
     for labor_class in sorted(used_caps):
-        inputs.append(cite(f"{LABOR_CAP_LABELS[labor_class]} cap", f"{fmt(LABOR_CAPS[labor_class])}/hr",
+        inputs.append(cite(f"{LABOR_CAP_LABELS[labor_class]} guideline", f"{fmt(LABOR_CAPS[labor_class])}/hr",
                            LABOR_SOP, "1. Standard Repair Labor Rates"))
     if any(s["due"] for s in reviewed):
         inputs.append(cite("response time", f"{SUPPLEMENT_RESPONSE_DAYS} business days from complete documentation",
@@ -598,7 +598,7 @@ def total_loss_explain(*, original: Iterable[Dict[str, Any]], supplements: Itera
                        valuations: Iterable[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """Explain the total-loss decision: the state rule, the math, the headroom, and what follows.
 
-    Repair cost is the original estimate at the SOP labor caps plus the supported amount of every
+    Repair cost is the original estimate using the labor guidelines plus the supported amount of every
     documented supplement (supplement_review), so the explainer can say whether the supplements
     flip the result. Supplements held for documentation are reported as pending, not counted.
     """
@@ -610,7 +610,7 @@ def total_loss_explain(*, original: Iterable[Dict[str, Any]], supplements: Itera
     repair_cost = original_cost + supplement_cost
     valuations = list(valuations)
     check = total_loss_check(state=state, repair_cost=repair_cost, acv=acv, salvage=salvage)
-    inputs = [cite("original repair at SOP caps", fmt(original_cost), DOSSIER, "estimate"),
+    inputs = [cite("original repair using labor guidelines", fmt(original_cost), DOSSIER, "estimate"),
               cite("supported supplements", fmt(supplement_cost), DOSSIER, "supplement_review")]
     inputs += [item for item in check["inputs"] if item["name"] != "repair cost"]
     for v in valuations:
@@ -629,7 +629,7 @@ def total_loss_explain(*, original: Iterable[Dict[str, Any]], supplements: Itera
 
     rule = TOTAL_LOSS_RULES[state]
     steps = [f"{state} rule: {rule['text']} ({TOTAL_LOSS_SOP}, section 1).",
-             f"Repair cost: {fmt(original_cost)} original at the SOP labor caps + {fmt(supplement_cost)} "
+             f"Repair cost: {fmt(original_cost)} original using the labor guidelines + {fmt(supplement_cost)} "
              f"supported supplements = {fmt(repair_cost)}."]
     if rule["kind"] == "formula":
         break_even = acv - salvage
@@ -664,7 +664,7 @@ def total_loss_explain(*, original: Iterable[Dict[str, Any]], supplements: Itera
             "the total loss declaration.",
         ]
         inputs += [cite("title branding", "Salvage or Junk / Destruction", TOTAL_LOSS_SOP, "3. Salvage & Title Branding"),
-                   cite("storage cap and cut-off", f"${STORAGE_DAILY_CAP}/day; {STORAGE_NOTICE_DAYS} calendar days "
+                   cite("storage guideline and cut-off", f"${STORAGE_DAILY_CAP}/day; {STORAGE_NOTICE_DAYS} calendar days "
                         "after notice", STORAGE_SOP, "1-2. Covered Storage, Notice and Cut-Off"),
                    cite("salvage transfer", f"{SALVAGE_TRANSFER_DAYS} business days", STORAGE_SOP, "3. Moving the Vehicle")]
     if salvage is not None:
@@ -708,7 +708,7 @@ def subrogation_triage(*, state: Optional[str], loss_date: Optional[str], damage
     collision_source = liability.get("collision_source", DOSSIER)
     inputs = [cite("loss state", state or "unknown", DOSSIER, "repair facility"),
               cite("loss date", loss_date or "not on file", DOSSIER),
-              cite("damages", fmt(damages), DOSSIER, "estimate at SOP caps + supported supplements"),
+              cite("damages", fmt(damages), DOSSIER, "estimate using labor guidelines + supported supplements"),
               cite("deductible", fmt(deductible) if deductible is not None else "not on file", DOSSIER, "policy"),
               cite("identified third party", third_party or "none", liability.get("third_party_source", DOSSIER))]
     flags: List[str] = []

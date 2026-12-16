@@ -248,3 +248,11 @@ def test_a_siu_question_on_a_seeded_claim_carries_the_computed_checklist():
     assert "SIU Indicator Checklist" in result["tool_section"]
     assert "`siu_checklist`" in result["tool_section"]
     assert "<computed_figures>" in _user_prompt(client)
+
+
+@pytest.mark.parametrize("runner", [_run, _stream_final])
+def test_guideline_question_preserves_advisory_tool_output(runner):
+    result, _ = runner("Compare the labor guidelines on this estimate", CLAIM)
+    section = result["tool_section"]
+    assert "$272.00" in section and "guideline" in section
+    assert "OVER CAP" not in section and "is not paid" not in section

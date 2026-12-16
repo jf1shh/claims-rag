@@ -47,7 +47,7 @@ def run_case(row, *, stream=False, query=None, change=None):
 @pytest.mark.parametrize("case,required,excluded", [
     ("plan-a-comprehensive-deductible", ["$500", "Actual Cash Value"], ["$75", "towing"]),
     ("rental-upgrade-rider", ["$30", "$50", "active repairs"], []),
-    ("labor-mechanical-cap", ["$110", "per hour"], ["$62", "$75"]),
+    ("labor-mechanical-cap", ["$110", "per hour", "guideline"], ["$62", "$75", "cap is"]),
     ("chen-custom-equipment-cap", ["$5,900", "$3,500", "$5,000", "$900", "$2,400", "confirm"], ["will pay"]),
     ("jenkins-subrogation-no-indicator", ["no subrogation indicator", "no recovery", "deductible reimbursement"],
      ["payout", "$6,300"]),
@@ -148,3 +148,16 @@ def test_gold_reference_distinguishes_declared_and_standard_limits():
 def test_no_equipment_comparison_for_unrelated_thresholds(rows, query):
     _, client = run_case(rows["chen-custom-equipment-cap"], query=query)
     assert client.synthesis
+
+
+@pytest.mark.parametrize("heading", ["capped hourly labor rates", "hourly labor guidelines"])
+@pytest.mark.parametrize("term", ["cap", "guideline"])
+def test_old_and_new_labor_documents_give_guidance(heading, term):
+    from backend import claims_tools as ct
+    from backend.evidence_lookup import _labor
+
+    text = f"{heading} for the 2026 calendar year: Mechanical Work: $110 per hour"
+    answer = _labor(f"what is the mechanical work labor rate {term}",
+                    [{"filename": ct.LABOR_SOP, "content": text}])
+    assert "guideline is $110 per hour" in answer
+    assert "cap" not in answer and ct.LABOR_SOP in answer

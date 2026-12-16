@@ -84,8 +84,8 @@ class TestLaborRateCheck:
     def test_every_cap_used_is_cited(self):
         result = ct.labor_rate_check(claim("#2026-99382")["estimate"])
         sop = [i for i in result["inputs"] if i["source"] == ct.LABOR_SOP]
-        assert {i["name"] for i in sop} == {"Sheet Metal Repair cap", "Refinishing / Painting cap",
-                                             "Frame Alignment cap", "Mechanical Work cap"}
+        assert {i["name"] for i in sop} == {"Sheet Metal Repair guideline", "Refinishing / Painting guideline",
+                                             "Frame Alignment guideline", "Mechanical Work guideline"}
 
     def test_flat_only_estimate_is_not_checked(self):
         result = ct.labor_rate_check([{"cat": "Glass", "op": "x", "rate": "Flat", "qty": "1 Unit", "total": "$100"}])
