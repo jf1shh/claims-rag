@@ -6,7 +6,7 @@
 
 **An AI assistant for auto claims adjusters.** It answers questions from the policy documents and the claim file, works out the claim math in tested code instead of trusting a language model to do arithmetic, and cites a source for every number. It runs on one machine, and every document in it is synthetic.
 
-Built by **Jared Fisher**: 17 years at Liberty Mutual, including 11 as senior appraiser, now building with AI coding agents and moving into AI enablement and product. Jared set the requirements, directed the build and checked the results; the claims judgment in the test cases is his.
+Built by **Jared Fisher**: 17 years at Liberty Mutual, including 11 as senior appraiser, now building evaluated claims AI with AI coding agents and open to AI product, solutions and implementation roles in insurance and claims. Jared set the requirements, directed the build and checked the results; the claims judgment in the test cases is his.
 
 ![ClaimsRAG demo: selecting a theft claim and running an OEM parts rider audit against a local model](assets/demo.gif)
 
@@ -310,7 +310,7 @@ Python · FastAPI (JSON + server-sent events) · SQLite with a custom hybrid vec
 
 ## About
 
-Built independently by [Jared Fisher](https://www.linkedin.com/in/jaredfisher-ai/) with AI coding agents, drawing on 17 years at Liberty Mutual, including 11 as senior appraiser. Jared defines the requirements, directs the build, and verifies the results. Moving into AI enablement and product; open to Associate Product Manager, AI operations, and claims roles.
+Built independently by [Jared Fisher](https://www.linkedin.com/in/jaredfisher-ai/) with AI coding agents, drawing on 17 years at Liberty Mutual, including 11 as senior appraiser. Jared defines the requirements, directs the build, and verifies the results. Open to AI product, solutions and implementation roles in insurance and claims (remote, US); case study at [jaredfisher.dev/claimsrag](https://jaredfisher.dev/claimsrag/).
 
 **Data and employer note.** Every document, claim, claimant and figure in this repo is synthetic, generated for this project ([`generate_auto_pdfs.py`](generate_auto_pdfs.py), [`create_sample_files.py`](create_sample_files.py), [`ingest_all.py`](ingest_all.py)). No Liberty Mutual material, process or data is used anywhere in this repo. Built on Jared's own time and equipment, not as part of his employment.
 
