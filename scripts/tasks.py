@@ -500,10 +500,37 @@ def cmd_mcp(args) -> int:
 
 # ---------------------------------------------------------------- main
 
+def cmd_feedback(args):
+    if (missing := require_venv()) is not None:
+        return missing
+    sys.path.insert(0, str(ROOT))
+    from scripts import focus, lean_score, progress
+    try:
+        return {"focus": focus, "score": lean_score, "progress": progress}[args.command].main(args)
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        return fail(str(exc)[:350])
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="run", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    focus = sub.add_parser("focus", help="offline tests selected by edits and local history")
+    focus.add_argument("--plan", action="store_true", help="show selection without running")
+    focus.add_argument("--all", action="store_true", help="force all test files and refresh timing history")
+    focus.set_defaults(func=cmd_feedback)
+
+    progress = sub.add_parser("progress", help="rank recurring weak cases across saved independent runs")
+    progress.add_argument("--limit", type=int, choices=range(1, 21), default=5)
+    progress.set_defaults(func=cmd_feedback)
+
+    score = sub.add_parser("score", help="incremental development scoring with a separate local judge")
+    score.add_argument("answers", type=Path, help="saved eval answers JSON")
+    score.add_argument("--ids", help="comma-separated question IDs")
+    score.add_argument("--fresh", action="store_true", help="ignore cached scores and refresh selected rows")
+    score.add_argument("--revision", default="default", help="cache namespace for local model or runtime changes")
+    score.set_defaults(func=cmd_feedback)
 
     check = sub.add_parser("check", help="lint, gates, tests and parity, as CI runs them")
     check.add_argument("--quick", action="store_true", help="lint and tests only, stop at the first failing test")
