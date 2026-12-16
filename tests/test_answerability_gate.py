@@ -80,3 +80,42 @@ def test_gate_skips_computed_tool_audits():
     result = _run(client, _caps(), query=query, claim_id="#2026-30291")
     assert client.judged == [] and len(client.synthesis) == 1
     assert result.get("tool_section")
+
+
+def test_hydrolock_exclusion_reaches_judge_but_does_not_establish_dui():
+    """Replay the indexed passage that was cut off before the mitigation clause."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "eval/answers-2026-12-05.json"
+    rows = {r["id"]: r for r in json.loads(path.read_text(encoding="utf-8"))["rows"]}
+    hydro = rows["rostova-hydrolock-coverage"]
+    passage = hydro["hybrid_contexts"][0]
+    clause = "this damage is excluded from coverage"
+    assert passage.index(clause) > 900
+
+    class Store(FakeVectorStore):
+        def search_similarity(self, *args, **kwargs):
+            return [dict(filename=hydro["source"][0], content=passage, score=0.95, file_type="pdf")]
+
+    class EvidenceJudge(JudgingClient):
+        def yes_probability(self, messages, *, model, stage):
+            prompt = messages[1]["content"]
+            self.p_yes = 0.99 if clause in prompt and "covered loss" in prompt else 0.01
+            return super().yes_probability(messages, model=model, stage=stage)
+
+    def ask(row):
+        client = EvidenceJudge(0)
+        result = AgenticRAGRouter().run_query(
+            query_text=row["query"], claim_id=row["claim_id"], engine="lm-studio", embedding_engine=FakeEmbedder(),
+            vector_store=Store(), reranking_engine=None, llm_client=client, caps=_caps(),
+        )
+        assert len(client.judged) == 1
+        return result, client
+
+    result, client = ask(hydro)
+    assert result["sources"] and len(client.synthesis) == 1
+    assert clause in client.synthesis[0]["messages"][1]["content"]
+    refusal, client = ask(rows["rostova-dui-hallucination-probe"])
+    assert refusal["sources"] == [] and not client.synthesis
+    assert clause in client.refusals[0]["messages"][1]["content"]

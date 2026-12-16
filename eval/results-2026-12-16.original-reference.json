@@ -1,0 +1,277 @@
+{
+  "chen_rescore": {
+    "summary": {
+      "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "generator_model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "judge_model": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
+      "judge_host": "127.0.0.1",
+      "judge_local": true,
+      "judge_is_generator": false,
+      "judge_repeats": 1,
+      "n_queries": 1,
+      "groups": [
+        "golden"
+      ],
+      "naive_precision_avg": 1.0,
+      "naive_precision_ci95": null,
+      "naive_recall_avg": 1.0,
+      "naive_recall_ci95": null,
+      "hybrid_precision_avg": 1.0,
+      "hybrid_precision_ci95": null,
+      "hybrid_recall_avg": 1.0,
+      "hybrid_recall_ci95": null,
+      "faithfulness_avg": 1.0,
+      "faithfulness_ci95": null,
+      "correctness_avg": 0.6,
+      "correctness_ci95": null,
+      "source_in_top_rate": 1.0,
+      "elapsed_seconds": 27.4,
+      "answers_created_utc": "2026-12-16T16:22:59Z",
+      "judged_utc": "2026-12-16T16:41:06Z",
+      "metric_samples": {
+        "naive_precision": {
+          "scored": 1,
+          "failed": 0
+        },
+        "naive_recall": {
+          "scored": 1,
+          "failed": 0
+        },
+        "hybrid_precision": {
+          "scored": 1,
+          "failed": 0
+        },
+        "hybrid_recall": {
+          "scored": 1,
+          "failed": 0
+        },
+        "faithfulness": {
+          "scored": 1,
+          "failed": 0
+        },
+        "correctness": {
+          "scored": 1,
+          "failed": 0
+        }
+      },
+      "correctness_mode": "recall (reference-fact coverage)",
+      "openai_version": "2.46.0",
+      "enable_thinking": false,
+      "ctx_size": 32768
+    },
+    "results": [
+      {
+        "id": "chen-custom-equipment-cap",
+        "group": "golden",
+        "claim_id": "#2026-30291",
+        "query": "Does David Chen's stolen custom equipment exceed his endorsement's coverage cap, and by how much?",
+        "naive_precision": 1.0,
+        "naive_recall": 1.0,
+        "hybrid_precision": 1.0,
+        "hybrid_recall": 1.0,
+        "faithfulness": 1.0,
+        "correctness": 0.6,
+        "naive_top_filenames": [
+          "Endorsement_Custom_Equipment_Form402.pdf",
+          "Rider_Roadside_Assistance_Plus.pdf",
+          "Texas_Auto_Insurance_Code_2026.pdf",
+          "Auto_Deductibles_And_Limits.xlsx"
+        ],
+        "hybrid_top_filenames": [
+          "custom_equipment_receipts_Chen.xlsx",
+          "Endorsement_Custom_Equipment_Form402.pdf",
+          "police_theft_report_Chen.pdf",
+          "inspection_photos_Chen.pdf"
+        ],
+        "source_in_top": true
+      }
+    ]
+  },
+  "paired_comparison": {
+    "comparable": true,
+    "old": {
+      "generator_model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "judge_model": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
+      "n": 34
+    },
+    "new": {
+      "generator_model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "judge_model": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
+      "n": 34
+    },
+    "only_in_old": [],
+    "only_in_new": [],
+    "notes": [],
+    "metrics": {
+      "hybrid_precision": {
+        "n": 34,
+        "mean_difference": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "verdict": "no_detectable_change"
+      },
+      "hybrid_recall": {
+        "n": 34,
+        "mean_difference": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "verdict": "no_detectable_change"
+      },
+      "naive_precision": {
+        "n": 34,
+        "mean_difference": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "verdict": "no_detectable_change"
+      },
+      "naive_recall": {
+        "n": 34,
+        "mean_difference": 0.01,
+        "ci95": [
+          0.0,
+          0.029
+        ],
+        "verdict": "no_detectable_change"
+      },
+      "faithfulness": {
+        "n": 32,
+        "mean_difference": 0.03,
+        "ci95": [
+          -0.038,
+          0.1
+        ],
+        "verdict": "no_detectable_change"
+      },
+      "correctness": {
+        "n": 34,
+        "mean_difference": 0.014,
+        "ci95": [
+          -0.048,
+          0.076
+        ],
+        "verdict": "no_detectable_change"
+      }
+    },
+    "moved": [
+      {
+        "id": "jenkins-subrogation-no-indicator",
+        "metric": "correctness",
+        "old": 0.5,
+        "new": 1.0,
+        "difference": 0.5
+      },
+      {
+        "id": "labor-mechanical-cap",
+        "metric": "correctness",
+        "old": 1.0,
+        "new": 0.5,
+        "difference": -0.5
+      },
+      {
+        "id": "rental-upgrade-rider",
+        "metric": "correctness",
+        "old": 0.5,
+        "new": 1.0,
+        "difference": 0.5
+      },
+      {
+        "id": "betterment-tires",
+        "metric": "faithfulness",
+        "old": 0.583,
+        "new": 1.0,
+        "difference": 0.417
+      },
+      {
+        "id": "labor-body-paint-caps",
+        "metric": "faithfulness",
+        "old": 1.0,
+        "new": 0.6,
+        "difference": -0.4
+      },
+      {
+        "id": "rostova-hydrolock-coverage",
+        "metric": "correctness",
+        "old": 0.8,
+        "new": 0.43,
+        "difference": -0.37
+      },
+      {
+        "id": "ca-claim-ack-timeline",
+        "metric": "faithfulness",
+        "old": 1.0,
+        "new": 0.667,
+        "difference": -0.333
+      },
+      {
+        "id": "chen-custom-equipment-cap",
+        "metric": "naive_recall",
+        "old": 0.667,
+        "new": 1.0,
+        "difference": 0.333
+      },
+      {
+        "id": "salvage-owner-retention",
+        "metric": "faithfulness",
+        "old": 0.667,
+        "new": 1.0,
+        "difference": 0.333
+      },
+      {
+        "id": "subrogation-partial-deductible",
+        "metric": "correctness",
+        "old": 0.67,
+        "new": 1.0,
+        "difference": 0.33
+      },
+      {
+        "id": "rollover-total-loss-threshold",
+        "metric": "faithfulness",
+        "old": 0.857,
+        "new": 0.571,
+        "difference": -0.286
+      },
+      {
+        "id": "storage-fee-cutoff",
+        "metric": "faithfulness",
+        "old": 0.714,
+        "new": 1.0,
+        "difference": 0.286
+      },
+      {
+        "id": "labor-mechanical-cap",
+        "metric": "faithfulness",
+        "old": 0.222,
+        "new": 0.5,
+        "difference": 0.278
+      },
+      {
+        "id": "chen-theft-report-detail",
+        "metric": "correctness",
+        "old": 0.6,
+        "new": 0.33,
+        "difference": -0.27
+      },
+      {
+        "id": "liability-comparative-fault-texas",
+        "metric": "faithfulness",
+        "old": 0.75,
+        "new": 1.0,
+        "difference": 0.25
+      },
+      {
+        "id": "jenkins-repaint-vs-pdr",
+        "metric": "faithfulness",
+        "old": 0.722,
+        "new": 0.952,
+        "difference": 0.23
+      }
+    ],
+    "lower": []
+  }
+}

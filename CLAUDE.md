@@ -97,3 +97,13 @@ README author positioning now matches Jared's confirmed October 10 LinkedIn word
 ## Portfolio wording update — 2026-12-16
 
 README target-roles wording now matches the Dec 16 brand review used on LinkedIn, GitHub and jaredfisher.dev: open to AI product, solutions and implementation roles in insurance and claims. No code, retrieval or evaluation changes.
+
+## Answer reliability — 2026-12-16
+
+For policy table rendering and direct answers see `backend/evidence_lookup.py` and `tests/test_answer_reliability.py`. Keep lookups downstream of context trimming and preserve JSON and streaming parity. See [the review](docs/answer-review-2026-12-16.md) before comparing December scores.
+
+## Iterative testing — 2026-12-16
+
+Start with `./run progress` for recurring weak cases and `./run focus` for offline edit feedback. Check the selected count. Use `./run check` before declaring a change verified. Cached development scores must be identified as reused. See [fast feedback](docs/operations/fast-feedback.md).
+
+For v2.2.0 use the [post-fix paired comparison](eval/results-2026-12-16-v2.2.0.compare.md). The unsuffixed December 16 reports predate the hydrolock fix. Review [adversarial results](docs/adversarial-evaluation.md) separately from the independent judge scores.

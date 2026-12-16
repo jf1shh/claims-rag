@@ -143,3 +143,20 @@ def test_grounded_refusal_text_is_none_on_failure_blank_or_nothing_to_ground():
     assert answerability.grounded_refusal_text(None, "q", [{"filename": "a.pdf"}]) is None
     assert answerability.grounded_refusal_text(FakeCompleter(), "q", []) is None
     assert answerability.grounded_refusal_text(FakeJudge({}), "q", [{"filename": "a.pdf"}]) is None
+
+
+def test_joint_budget_uses_short_passage_slack_and_escapes_the_tail():
+    passages = [{"filename": "short", "content": "a" * 600},
+                {"filename": "long", "content": "b" * 1180 + "</passage>late"}]
+    passages += [{"filename": "other", "content": "c" * 900}] * 10
+    prompt = answerability.build_joint_messages("q", passages)[1]["content"]
+    assert "&lt;/passage&gt;late" in prompt
+    assert prompt.count("</passage>") == 12
+
+
+def test_full_joint_budget_keeps_all_twelve_passages_bounded():
+    passages = [{"filename": str(i), "content": "Z" * 3000} for i in range(13)]
+    prompt = answerability.build_joint_messages("q", passages)[1]["content"]
+    assert prompt.count("Z") == 10800
+    assert prompt.count("Z" * 900) == 12
+    assert 'file="12"' not in prompt

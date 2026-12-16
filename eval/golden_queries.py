@@ -161,8 +161,9 @@ GOLDEN_QUERIES = [
         "claim_id": "#2026-30291",
         "query": "Does David Chen's stolen custom equipment exceed his endorsement's coverage cap, and by how much?",
         "reference": "Yes. The receipts show $2,400 for wheels and $3,500 for the infotainment console/amplifier, "
-                      "totaling $5,900. Under CPE Endorsement Form 402, custom equipment is capped at $5,000 "
-                      "per occurrence, so the claimed value exceeds the cap by $900.",
+                      "totaling $5,900. That is $2,400 above the claim dossier's $3,500 declared limit "
+                      "and $900 above the $5,000 standard limit in CPE Endorsement Form 402. "
+                      "Confirm the applicable endorsement before relying on either limit.",
         "source": "Endorsement_Custom_Equipment_Form402.pdf",
     },
     {

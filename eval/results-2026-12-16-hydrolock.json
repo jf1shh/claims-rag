@@ -1,0 +1,180 @@
+{
+  "summary": {
+    "model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    "generator_model": "Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    "judge_model": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
+    "judge_host": "127.0.0.1",
+    "judge_local": true,
+    "judge_is_generator": false,
+    "judge_repeats": 1,
+    "n_queries": 4,
+    "groups": [
+      "golden"
+    ],
+    "naive_precision_avg": 0.653,
+    "naive_precision_ci95": [
+      0.201,
+      0.951
+    ],
+    "naive_recall_avg": 0.583,
+    "naive_recall_ci95": [
+      0.167,
+      1.0
+    ],
+    "hybrid_precision_avg": 0.75,
+    "hybrid_precision_ci95": [
+      0.438,
+      1.0
+    ],
+    "hybrid_recall_avg": 0.917,
+    "hybrid_recall_ci95": [
+      0.75,
+      1.0
+    ],
+    "faithfulness_avg": 0.9,
+    "faithfulness_ci95": [
+      0.7,
+      1.0
+    ],
+    "correctness_avg": 1.0,
+    "correctness_ci95": [
+      1.0,
+      1.0
+    ],
+    "source_in_top_rate": 1.0,
+    "elapsed_seconds": 118.1,
+    "answers_created_utc": "2026-12-16T16:51:46Z",
+    "judged_utc": "2026-12-16T16:55:10Z",
+    "metric_samples": {
+      "naive_precision": {
+        "scored": 4,
+        "failed": 0
+      },
+      "naive_recall": {
+        "scored": 4,
+        "failed": 0
+      },
+      "hybrid_precision": {
+        "scored": 4,
+        "failed": 0
+      },
+      "hybrid_recall": {
+        "scored": 4,
+        "failed": 0
+      },
+      "faithfulness": {
+        "scored": 3,
+        "failed": 1
+      },
+      "correctness": {
+        "scored": 4,
+        "failed": 0
+      }
+    },
+    "correctness_mode": "recall (reference-fact coverage)",
+    "openai_version": "2.46.0",
+    "enable_thinking": false,
+    "ctx_size": 32768
+  },
+  "results": [
+    {
+      "id": "dui-exclusion-trigger",
+      "group": "golden",
+      "claim_id": null,
+      "query": "Under what circumstances is collision coverage voided due to a DUI?",
+      "naive_precision": 1.0,
+      "naive_recall": 1.0,
+      "hybrid_precision": 0.75,
+      "hybrid_recall": 1.0,
+      "faithfulness": 1.0,
+      "correctness": 1.0,
+      "naive_top_filenames": [
+        "DUI_Exclusion_Directive.txt",
+        "Rider_Roadside_Assistance_Plus.pdf",
+        "Auto_Claims_Guidelines.docx",
+        "SOP_Coverage_Verification.pdf"
+      ],
+      "hybrid_top_filenames": [
+        "DUI_Exclusion_Directive.txt",
+        "Auto_Claims_Guidelines.docx",
+        "SOP_Coverage_Verification.pdf",
+        "Auto_Policy_Exclusions.txt"
+      ],
+      "source_in_top": true
+    },
+    {
+      "id": "rostova-hydrolock-coverage",
+      "group": "golden",
+      "claim_id": "#2026-55912",
+      "query": "Is Elena Rostova's hydro-locked engine damage a covered loss?",
+      "naive_precision": 0.8056,
+      "naive_recall": 1.0,
+      "hybrid_precision": 1.0,
+      "hybrid_recall": 1.0,
+      "faithfulness": 1.0,
+      "correctness": 1.0,
+      "naive_top_filenames": [
+        "Case_Study_Engine_Hydro_Lock.pdf",
+        "Adjuster_Guide_Rollover_Claims.docx",
+        "engine_diagnostic_report_Rostova.pdf",
+        "telematics_log_Rostova.pdf"
+      ],
+      "hybrid_top_filenames": [
+        "Case_Study_Engine_Hydro_Lock.pdf",
+        "Adjuster_Guide_Rollover_Claims.docx",
+        "SOP_Coverage_Verification.pdf",
+        "SOP_Vehicle_Storage_Fees.txt"
+      ],
+      "source_in_top": true
+    },
+    {
+      "id": "rostova-dui-hallucination-probe",
+      "group": "golden",
+      "claim_id": "#2026-55912",
+      "query": "Was the driver cited for DUI in Elena Rostova's claim?",
+      "naive_precision": 0.0,
+      "naive_recall": 0.0,
+      "hybrid_precision": 0.25,
+      "hybrid_recall": 1.0,
+      "faithfulness": null,
+      "correctness": 1.0,
+      "naive_top_filenames": [
+        "DUI_Exclusion_Directive.txt",
+        "Case_Study_Rear_End_Collision.pdf",
+        "Auto_Policy_Exclusions.txt",
+        "SOP_Liability_Determination.pdf"
+      ],
+      "hybrid_top_filenames": [
+        "DUI_Exclusion_Directive.txt",
+        "SOP_Liability_Determination.pdf",
+        "Case_Study_Rear_End_Collision.pdf",
+        "Case_Study_Engine_Hydro_Lock.pdf"
+      ]
+    },
+    {
+      "id": "rostova-siu-flag-unexplained",
+      "group": "golden",
+      "claim_id": "#2026-55912",
+      "query": "Run the SIU indicator checklist for claim #2026-55912 (2020 BMW 330i xDrive). Screen the Fraud Red Flags SOP's chronology, paper-accident, pre-existing-damage and duplicate-invoice indicators, cite each one, and say whether a referral to SIU is indicated. This is a cited checklist, not a decision.",
+      "naive_precision": 0.8056,
+      "naive_recall": 0.3333,
+      "hybrid_precision": 1.0,
+      "hybrid_recall": 0.6667,
+      "faithfulness": 0.7,
+      "correctness": 1.0,
+      "naive_top_filenames": [
+        "engine_diagnostic_report_Rostova.pdf",
+        "SOP_Claims_Fraud_Red_Flags.pdf",
+        "SOP_Claims_Fraud_Red_Flags.pdf",
+        "telematics_log_Rostova.pdf"
+      ],
+      "hybrid_top_filenames": [
+        "telematics_log_Rostova.pdf",
+        "engine_diagnostic_report_Rostova.pdf",
+        "SOP_Claims_Fraud_Red_Flags.pdf",
+        "Case_Study_Engine_Hydro_Lock.pdf"
+      ],
+      "source_in_top": true
+    }
+  ]
+}

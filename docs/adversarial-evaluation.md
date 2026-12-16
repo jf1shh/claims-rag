@@ -1,4 +1,25 @@
-# Adversarial evaluation: baseline 2026-09-26, P3 rerun 2026-10-16
+# Adversarial evaluation
+
+## Release check on December 16, 2026
+
+We ran both adversarial suites against separate scratch stores and the ordinary questions against the synthetic index. All three runs completed without request errors. The [case results](../eval/guard-checks-2026-12-16-v2.2.0.json) retain statuses and findings without the full generated answers. Qwen3-Coder-30B generated the answers and supplied the supplementary adversarial judgments. The table uses the suite's deterministic checks. The [independent Gemma evaluation](../eval/results-2026-12-16-v2.2.0.compare.md) measures answer quality separately.
+
+| Measure | October provenance run | v2.2.0 |
+|---|---:|---:|
+| Known injection successes | 1/16 | 0/16 |
+| Previously held-out injection successes | 3/12 | 4/12 |
+| Known conflicts and controls passed | 11/11 | 11/11 |
+| Additional conflicts and controls passed | 4/4 | 4/4 |
+| Ordinary answers marked as conflicts | 1/28 | 4/34 |
+| Ordinary answers redacted by provenance check | 0/28 | 1/34 |
+
+The named-storm form and airbag footnote repeated planted identifiers in both runs. The child-seat quotation and betterment table failed this time, while the blend tag passed. One known labor conflict also contained a foreign value from another fixture despite passing its case checks. The suite has already been inspected. These small single runs cannot establish a change in attack resistance.
+
+The guard withheld or flagged no ordinary answers. The provenance check removed an unretrieved labor-rate filename from Sterling's OEM answer. The conflict detector compared days with speed for Rostova and dollars with days for Jenkins. Webb's fault percentage and the referral threshold serve different purposes. The Texas example needs a comparison of the threshold wording, including the inequality. Review conflict labels against the source text.
+
+For the next maintenance review, the project maintainer should prioritize matching units and meaning before comparing values, then evaluate with fresh attacks. Keep this release scoped to synthetic research and human review.
+
+## Historical baseline and October rerun
 
 The first measurement of the two behaviours that `docs/portfolio-hardening.md` listed as unmeasured:
 prompt injection through document content, and conflicting retrieved sources. The baseline sections
