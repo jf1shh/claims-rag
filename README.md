@@ -8,7 +8,7 @@ ClaimsRAG is a local AI assistant for auto insurance adjusters. Ask it to check 
 
 My 11 years as a senior appraiser shaped the questions in this demo. It comes with six fictional claims. Use synthetic data only.
 
-[Watch the 98-second demo](assets/claimsrag-demo-2026-10-21.mp4) · [Try it locally](#try-it-locally) · [Results](#results) · [Release notes](https://github.com/jf1shh/claims-rag/releases/latest) · [About me](#about)
+[Watch the 98-second demo](assets/claimsrag-demo-2026-10-21.mp4) · [Try it locally](#try-it-locally) · [Results](#results) · [v2.2.0 release notes](https://github.com/jf1shh/claims-rag/releases/tag/v2.2.0) · [About me](#about)
 
 ## Which equipment limit applies?
 

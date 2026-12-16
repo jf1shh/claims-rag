@@ -418,11 +418,76 @@ def repo_slug() -> str | None:
     return match.group(1) if match else None
 
 
+def release_doc_errors(version, metadata, files):
+    """Check the current release markers, not historical mentions of older versions."""
+    errors = []
+    if metadata.get("version") != version or not str(metadata.get("title", "")).startswith(f"ClaimsRAG {version} "):
+        errors.append(f"Update the version and title in docs/release.json for {version}.")
+    topics = metadata.get("topics")
+    if (not isinstance(topics, list) or not 1 <= len(topics) <= 20
+            or not all(isinstance(t, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", t) for t in topics)
+            or len(set(topics)) != len(topics)):
+        errors.append("Set 1 to 20 distinct GitHub topics in docs/release.json.")
+    for key in ("description", "homepage"):
+        if not isinstance(metadata.get(key), str) or not metadata[key].strip():
+            errors.append(f"Set {key} in docs/release.json.")
+    for path in ("README.md", "docs/current-state.md", f"docs/releases/{version}.md"):
+        text = files.get(path, "")
+        marker = re.search(r"\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\b", text)
+        if not marker or marker.group() != version:
+            errors.append(f"Make {version} the first release mentioned in {path}.")
+    releases = re.findall(r"^## Release (v\S+)", files.get("docs/build-history.md", ""), re.MULTILINE)
+    if not releases or releases[-1] != version:
+        errors.append(f"Append a '## Release {version}' entry to docs/build-history.md.")
+    return errors
+
+
+def github_doc_errors(metadata, live):
+    errors = [f"GitHub {key} differs from docs/release.json."
+              for key in ("description", "homepage") if metadata[key] != live.get(key)]
+    if sorted(metadata["topics"]) != sorted(live.get("topics") or []):
+        errors.append("GitHub topics differ from docs/release.json.")
+    return errors
+
+
+def check_release_docs(version):
+    paths = ["README.md", "docs/current-state.md", "docs/build-history.md",
+             f"docs/releases/{version}.md"]
+    try:
+        metadata = json.loads((ROOT / "docs/release.json").read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict):
+            raise ValueError("docs/release.json must contain an object")
+        files = {p: (ROOT / p).read_text(encoding="utf-8") for p in paths}
+    except (OSError, ValueError) as exc:
+        return {}, [str(exc)]
+    errors = release_doc_errors(version, metadata, files)
+    tracked = run(["git", "ls-files", "-z"], capture=True, check=True).stdout.split("\0")
+    links = re.findall(r"\]\(([^)\s]+)\)", files["README.md"])
+    for link in links:
+        url = urllib.parse.urlsplit(link)
+        if url.scheme or not url.path:
+            continue
+        path = urllib.parse.unquote(url.path).removeprefix("./")
+        if path not in tracked or not (ROOT / path).is_file():
+            errors.append(f"Missing tracked README link target: {path}")
+    print(f"   {sum(p.endswith('.md') for p in tracked)} Markdown files. "
+          "Review changed features against docs/release-checklist.md.")
+    return metadata, errors
+
+
 def cmd_release(args) -> int:
     version = normalise_version(args.version)
     if version is None:
         return fail(f"{args.version!r} is not a version like v2.2.0.")
-    if not shutil.which("gh") or not shutil.which("git"):
+    if not shutil.which("git"):
+        return fail("Git is required to check tracked documentation.")
+    metadata, problems = check_release_docs(version)
+    if problems:
+        return fail("Release documentation needs attention:\n  - " + "\n  - ".join(problems))
+    if args.docs_only:
+        print(f"Local release documentation checks passed for {version}. GitHub was not contacted.")
+        return 0
+    if not shutil.which("gh"):
         return fail("needs git and the GitHub CLI (gh), signed in with `gh auth login`.")
     repo = repo_slug()
     if repo is None:
@@ -439,6 +504,15 @@ def cmd_release(args) -> int:
     sha = run(["git", "rev-parse", "FETCH_HEAD"], capture=True).stdout.strip()
     subject = run(["git", "log", "-1", "--format=%s", sha], capture=True).stdout.strip()
     print(f"   target: origin/{args.target} = {sha[:7]} {subject}")
+
+    # Check what will ship, even when invoked from another branch or with --yes.
+    if run(["git", "diff", "--quiet", sha, "--", "*.md", "docs/release.json", "assets/"]).returncode:
+        return fail("Local documentation or images differ from the target. Check out the reviewed revision.")
+    ok, remote = gh_json(f"repos/{repo}")
+    if not ok or not isinstance(remote, dict):
+        return fail("Could not verify GitHub repository details.")
+    if problems := github_doc_errors(metadata, remote):
+        return fail("\n".join(problems))
 
     exists, _ = gh_json(f"repos/{repo}/git/ref/tags/{version}")
     if exists:
@@ -461,7 +535,7 @@ def cmd_release(args) -> int:
             return fail(f"CI on {sha[:7]} is not green:\n  - " + "\n  - ".join(bad))
         print(f"   CI: {len(runs)} check runs green on {sha[:7]}")
 
-    title = args.title or f"ClaimsRAG {version}"
+    title = args.title or metadata["title"]
     cmd = ["gh", "release", "create", version, "--repo", repo, "--target", sha,
            "--title", title, "--notes-file", str(notes)]
     if args.draft:
@@ -553,9 +627,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     rel = sub.add_parser("release", help="publish a GitHub release of origin/main, after checks")
     rel.add_argument("version", help="e.g. v2.2.0")
+    rel.add_argument("--docs-only", action="store_true", help="check local release documentation and exit offline")
     rel.add_argument("--notes", help="notes file (default docs/releases/<version>.md)")
     rel.add_argument("--target", default="main", help="branch to release (default main)")
-    rel.add_argument("--title", help="release title (default 'ClaimsRAG <version>')")
+    rel.add_argument("--title", help="release title (default from docs/release.json)")
     rel.add_argument("--draft", action="store_true", help="create it as a draft")
     rel.add_argument("--dry-run", action="store_true", help="run every check, print the command, publish nothing")
     rel.add_argument("--yes", action="store_true", help="do not ask before publishing")
