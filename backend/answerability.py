@@ -43,7 +43,8 @@ JOINT_SYSTEM_PROMPT = (
     "is no, not covered, or excluded. Say no if that information is not stated. Passages about a "
     "similar but different form, state, document, person or event do not answer the question."
 )
-JOINT_PASSAGE_CHARS = 900
+JOINT_TOTAL_CHARS = MAX_PASSAGES * 900
+JOINT_PASSAGE_CHARS = 1200  # Full parent chunk in both stores.
 
 REFUSAL_STAGE = "answerability_refusal"
 REFUSAL_SYSTEM_PROMPT = (
@@ -79,8 +80,26 @@ def build_messages(query: str, passage: dict) -> list[dict]:
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 
+def _joint_blocks(passages: Sequence[dict]) -> str:
+    """Share the original text budget without dropping later passages.
+
+    Short passages use less than their share. Allocate those first, then split
+    the balance evenly across longer passages, preserving retrieval order.
+    """
+    selected = list(passages)[:MAX_PASSAGES]
+    remaining = JOINT_TOTAL_CHARS
+    limit = JOINT_PASSAGE_CHARS
+    lengths = sorted(len(str((p or {}).get("content") or "")) for p in selected)
+    for i, length in enumerate(lengths):
+        limit = min(JOINT_PASSAGE_CHARS, remaining // (len(lengths) - i))
+        if length >= limit:
+            break
+        remaining -= length
+    return "\n\n".join(_passage_block(p, limit) for p in selected)
+
+
 def build_joint_messages(query: str, passages: Sequence[dict]) -> list[dict]:
-    blocks = "\n\n".join(_passage_block(p, JOINT_PASSAGE_CHARS) for p in list(passages)[:MAX_PASSAGES])
+    blocks = _joint_blocks(passages)
     user = f"Question: {query}\n\n{blocks}\n\nDo these passages answer the question?"
     return [{"role": "system", "content": JOINT_SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
@@ -105,7 +124,7 @@ def grounded_refusal_text(llm_client, query: str, passages: Sequence[dict], *, m
     passages = list(passages)
     if llm_client is None or not passages or not hasattr(llm_client, "complete"):
         return None
-    blocks = "\n\n".join(_passage_block(p, JOINT_PASSAGE_CHARS) for p in passages[:MAX_PASSAGES])
+    blocks = _joint_blocks(passages)
     messages = [
         {"role": "system", "content": REFUSAL_SYSTEM_PROMPT},
         {"role": "user", "content": f"Question: {query}\n\n{blocks}\n\nWrite the refusal."},

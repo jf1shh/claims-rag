@@ -6,6 +6,7 @@ import time
 from typing import Optional, List, Dict, Any
 
 from backend import claims_tools as ct
+from backend.evidence_lookup import label_policy_table, lookup_answer
 from backend.claims_source import DEMO as _DEMO_CLAIMS, ClaimsSource
 from backend.llm_client import ChatClientError, LLMDeadlineExceeded
 
@@ -482,7 +483,10 @@ class AgenticRAGRouter:
             "every item and its value individually before computing any total, sum, or cap comparison -- "
             "do not calculate from a single item if more than one applies. Perform calculations (payouts, "
             "caps, deductibles) if asked. If the source guidelines exclude coverage or indicate fraud, "
-            "state it clearly. Cite source filenames in your explanation."
+            "state it clearly. Cite source filenames in your explanation. Answer only what was asked. "
+            "Keep each table value with its row and column label. Include relevant limits, timing conditions "
+            "and exceptions. Distinguish a claim-specific endorsement from a standard form and flag differences "
+            "for review. Never infer a payout from a repair estimate or a recovery calculation."
         )
         if "datamark" in defenses:
             system_prompt += " " + DATAMARK_SYSTEM_NOTE
@@ -505,7 +509,7 @@ class AgenticRAGRouter:
             return str(value).replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
 
         def _source_content(match: Dict[str, Any]) -> str:
-            content = str(match["content"])
+            content = str(label_policy_table(match))
             return datamark(content) if "datamark" in defenses else content
 
         def _render_source_block(match: Dict[str, Any]) -> str:
@@ -776,7 +780,7 @@ class AgenticRAGRouter:
             query_text, claim_id, vector_store, embedding_engine,
             reranking_engine, llm_client, caps, logs, start_time,
         )
-        tool_section = self._live_tool_section(claim_id, query_text, logs)
+        tool_section, summary = self._live_tools(claim_id, query_text, logs)
         # api.tools_result appends the section after the guard/provenance chain, so it is
         # carried on every live result -- including refusals -- but never on the simulated fallback.
         tools = {"tool_section": tool_section} if tool_section is not None else {}
@@ -807,7 +811,7 @@ class AgenticRAGRouter:
             }
 
         # Step 4: Final LLM Synthesis
-        logs.append("✍️ [Step 2: Synthesis] Invoking local LLM to generate context-grounded audit response...")
+        logs.append("✍️ [Step 2: Synthesis] Preparing context-grounded audit response...")
 
         system_prompt, user_prompt, top_matches, _filenames = self._assemble_context(
             claim_chunks, all_matches, query_text, claim_id, caps, tool_section=tool_section
@@ -828,11 +832,14 @@ class AgenticRAGRouter:
         # folded the same markdown into user_prompt without exposing it.
         claim_context = self._get_claim_context_markdown(claim_id) if claim_id else ""
 
+        direct = summary or lookup_answer(query_text, top_matches, claim_id, self.claims)
+        if direct:
+            logs.append("[Evidence] Used a direct source or claims tool answer.")
         try:
             # Timeouts are owned by the injected client: the configured
             # synthesis timeout (default 120s for a 14B-class model on consumer
             # hardware) applies unless this model is the fast planner.
-            answer = llm_client.complete(
+            answer = direct or llm_client.complete(
                 [{"role": "system", "content": system_prompt},
                  {"role": "user", "content": user_prompt}],
                 model=llm_client.model_for_stage("synthesis"),
@@ -958,7 +965,7 @@ class AgenticRAGRouter:
                 reranking_engine, llm_client, caps, logs, start_time,
             )
             # Same computed section as _run_online_agent, carried on every live final event.
-            tool_section = self._live_tool_section(claim_id, query_text, logs)
+            tool_section, summary = self._live_tools(claim_id, query_text, logs)
             tools = {"tool_section": tool_section} if tool_section is not None else {}
 
             # Refuse an empty retrieval; evidence is checked again after context trimming.
@@ -972,7 +979,7 @@ class AgenticRAGRouter:
                 )
                 return
 
-            logs.append("✍️ [Step 2: Synthesis] Invoking local LLM to generate context-grounded audit response (streaming)...")
+            logs.append("✍️ [Step 2: Synthesis] Preparing context-grounded audit response (streaming)...")
 
             system_prompt, user_prompt, top_matches, filenames = self._assemble_context(
                 claim_chunks, all_matches, query_text, claim_id, caps, tool_section=tool_section
@@ -982,17 +989,21 @@ class AgenticRAGRouter:
                 yield {"type": "final", **self._no_context(logs), **tools}
                 return
 
+            direct = summary or lookup_answer(query_text, top_matches, claim_id, self.claims)
+            if direct:
+                logs.append("[Evidence] Used a direct source or claims tool answer.")
             chunks: List[str] = []
             first_token_at: Optional[float] = None
             try:
                 # Timeouts are owned by the injected client, same as the JSON path.
-                for token in llm_client.complete_stream(
+                tokens = (direct,) if direct else llm_client.complete_stream(
                     [{"role": "system", "content": system_prompt},
                      {"role": "user", "content": user_prompt}],
                     model=llm_client.model_for_stage("synthesis"),
                     temperature=0.1,
                     max_tokens=1000,
-                ):
+                )
+                for token in tokens:
                     if first_token_at is None:
                         first_token_at = time.time()
                     chunks.append(token)
@@ -1164,25 +1175,35 @@ class AgenticRAGRouter:
         }
 
     def _live_tool_section(self, claim_id: Optional[str], query_text: str, logs: List[str]) -> Optional[str]:
-        """The simulated path's computed claim answer, for the live path to ground on and append.
-        None when there is no claim or no audit type; a tool error never fails the request."""
+        return self._live_tools(claim_id, query_text, logs)[0]
+
+    def _live_tools(self, claim_id, query_text, logs) -> tuple[Optional[str], Optional[str]]:
+        """Return the audit section and optional direct summary. Tool errors leave both unset."""
         if not claim_id:
-            return None
+            return None, None
         audit_type = self._detect_live_audit_type(query_text)
         if audit_type == "general":
-            return None
+            return None, None
         claim = self.claims.get(claim_id)
         if claim is None:
             # A document-only claim has no structured record, so nothing can be computed. SIU is
             # the audit where the model otherwise invents the missing date (fairness probe
             # 2026-10-24), so it alone gets a section: chronology undetermined.
-            return "\n".join(self._siu_document_only_answer(claim_id, logs)) if audit_type == "fraud" else None
+            section = "\n".join(self._siu_document_only_answer(claim_id, logs)) if audit_type == "fraud" else None
+            return section, None
         try:
-            return "\n".join(self._computed_claim_answer(claim, audit_type, query_text, logs))
+            if audit_type == "subrogation":
+                lines, status = self._subrogation_answer(claim, self.claims.evidence(claim_id), logs)
+                summary = None
+                if status == "no_indicator" and re.search(r"\btriage\b", query_text, re.I):
+                    summary = ("No subrogation indicator is on file. No recovery or deductible reimbursement "
+                               "was computed. Review the criteria and evidence below before deciding on referral.")
+                return "\n".join(lines), summary
+            return "\n".join(self._computed_claim_answer(claim, audit_type, query_text, logs)), None
         except Exception as exc:  # noqa: BLE001 -- the live answer still goes out, just without computed figures
             logger.warning("live tool section failed for claim %s (%s): %s", claim_id, audit_type, type(exc).__name__)
             logs.append(f"⚠️ [Tool] Computed figures unavailable ({type(exc).__name__}); answering from sources only.")
-            return None
+            return None, None
 
     def _computed_claim_answer(self, claim: Dict[str, Any], audit_type: str, query_text: str,
                                logs: List[str]) -> List[str]:
@@ -1204,7 +1225,7 @@ class AgenticRAGRouter:
             return self._supplement_answer(claim, evidence, logs)
 
         if audit_type == "subrogation":
-            return self._subrogation_answer(claim, evidence, logs)
+            return self._subrogation_answer(claim, evidence, logs)[0]
 
         if audit_type == "coverage":
             return self._coverage_answer(claim, evidence, logs)
@@ -1491,7 +1512,7 @@ class AgenticRAGRouter:
             letter, coverage = ct.plan_letter(claim.get("plan", "")), ct.coverage_of(claim.get("deductible", ""))
             return ct.DEDUCTIBLES.get((letter, coverage))
 
-    def _subrogation_answer(self, claim: Dict[str, Any], evidence: Dict[str, Any], logs: List[str]) -> List[str]:
+    def _subrogation_answer(self, claim: Dict[str, Any], evidence: Dict[str, Any], logs: List[str]) -> tuple[List[str], str]:
         """Subrogation triage: referral criteria, liability evidence and recovery math from claims_tools."""
         name, cid = claim["insured"], claim["id"]
         # Damages are what the carrier pays for the repair: the original estimate at the SOP caps plus
@@ -1546,7 +1567,7 @@ class AgenticRAGRouter:
         if result["flags"]:
             out += ["", "**Flags**", ""] + [f"* {flag}." for flag in result["flags"]]
         out += ["", "*Advisory triage for the adjuster, who decides on the referral; not a liability or coverage decision.*"]
-        return out + ct.render_inputs([result])
+        return out + ct.render_inputs([result]), result["status"]
 
     @staticmethod
     def _amount_after(text: str, word: str):
