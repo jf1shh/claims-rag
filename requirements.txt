@@ -37,7 +37,7 @@ boto3==1.44.16
 
 # Authentication (Phase 4.1 OIDC JWT verification)
 PyJWT==2.15.1
-cryptography==50.0.2
+cryptography==51.0.1
 
 # Postgres + pgvector backend (Phase 1)
 sqlalchemy==2.1.9
