@@ -184,7 +184,7 @@ Contributors can start with the [repository map](IDENTITY.md) and [task guide](C
 
 ## About
 
-I'm [Jared Fisher](https://www.linkedin.com/in/jaredfisher-ai/). I spent 17 years at Liberty Mutual, including 11 as a senior appraiser. I set the requirements, directed the work with AI coding agents and checked the results against the claims scenarios. I built ClaimsRAG independently on my own time and equipment. All claim files and policy examples are fictional. I used no Liberty Mutual data, documents or processes.
+I'm [Jared Fisher](https://www.linkedin.com/in/jaredfisher-ai/). I spent 17 years at a national property and casualty insurer, including 11 as a senior appraiser. I set the requirements, directed the work with AI coding agents and checked the results against the claims scenarios. I built ClaimsRAG independently on my own time and equipment. All claim files and policy examples are fictional. I used no employer data, documents or processes.
 
 I'm open to remote US roles in AI product, solutions and implementation for insurance and claims.
 
