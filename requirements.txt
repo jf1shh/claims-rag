@@ -51,6 +51,6 @@ prometheus-client==0.26.0
 
 # Tracing (TRACING_ENABLED). opentelemetry-api is also a FastAPI dependency (0.165+);
 # keep the three on one version.
-opentelemetry-api==1.45.3
+opentelemetry-api==1.46.0
 opentelemetry-sdk==1.45.3
 opentelemetry-exporter-otlp-proto-http==1.45.3
