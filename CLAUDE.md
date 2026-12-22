@@ -117,6 +117,12 @@ Start with `./run progress` for recurring weak cases and `./run focus` for offli
 
 For v2.2.0 use the [post-fix paired comparison](eval/results-2026-12-16-v2.2.0.compare.md). The unsuffixed December 16 reports predate the hydrolock fix. Review [adversarial results](docs/adversarial-evaluation.md) separately from the independent judge scores.
 
+## Answer checks — 2026-12-21
+
+Keep ordinary chat, the final stream event and MCP in sync. Pass the query to provenance checks
+and skip conflict detection when provenance withholds an answer. See the [offline cases](tests/test_provenance_check.py)
+and [quantity comparisons](tests/test_conflict_check.py).
+
 ## GitHub overview
 
 For every release, review all documentation and update each affected page. Use Humanizer for all changed text. Follow the [release checklist](docs/release-checklist.md#documentation-for-every-release) before pushing and verify the public pages after publishing.

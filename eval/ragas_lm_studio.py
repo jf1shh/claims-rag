@@ -43,7 +43,7 @@ from ragas.llms.base import InstructorLLM, InstructorModelArgs  # noqa: E402
 
 
 def get_lm_studio_judge(model: str, base_url: str = "http://127.0.0.1:13305/v1", max_tokens: int = 4096,
-                        api_key: str = "not-needed") -> InstructorLLM:
+                        api_key: str = "not-needed", *, disable_thinking: bool = False) -> InstructorLLM:
     """Returns a Ragas-compatible LLM wrapper pointed at a local Lemonade server, or at any
     other OpenAI-compatible endpoint that accepts `response_format: json_schema` (`base_url`,
     `api_key`; chosen in eval/judge_config.py).
@@ -56,9 +56,15 @@ def get_lm_studio_judge(model: str, base_url: str = "http://127.0.0.1:13305/v1",
     """
     async_client = AsyncOpenAI(api_key=api_key or "not-needed", base_url=base_url)
     instructor_client = instructor.from_openai(async_client, mode=instructor.Mode.JSON_SCHEMA)
+    # InstructorModelArgs only keeps its declared fields. Pass OpenAI request
+    # options directly to InstructorLLM so they reach every judging call.
+    request_options = {}
+    if disable_thinking:
+        request_options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
     return InstructorLLM(
         client=instructor_client,
         model=model,
         provider="openai",
         model_args=InstructorModelArgs(max_tokens=max_tokens),
+        **request_options,
     )

@@ -1778,3 +1778,11 @@ Made neutral claims language a standing rule in CLAUDE.md and the release checkl
 The labor review shows the rates, hours, source and difference for adjuster review.
 Older indexed documents and API fields still work. Added regression tests and a
 captioned demo that traces the $272 difference to four repair lines.
+
+## 2026-12-21 — Answer provenance and numeric conflicts
+
+The first layout check treated genuine IDs as planted and let a figure in a neighboring cell
+or before a footnote hide a planted label. The revised check uses the local text and table headings.
+Conflict detection now compares known quantity families, preserves unknown labels for comparison,
+and converts units before comparing thresholds. Offline tests cover the original held-out excerpts,
+query handling and withheld answers across chat, streaming and MCP.

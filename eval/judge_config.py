@@ -12,6 +12,9 @@ a model grading its own work. These settings name the judge separately:
                          written to a results file or printed.
   EVAL_JUDGE_REPEATS     judge every answer this many times (1 to 10, default 1) and record
                          the mean and the spread, which measures the judge's own noise.
+  EVAL_JUDGE_DISABLE_THINKING
+                         set to 1 for Gemma on Lemonade. By default the judge uses its
+                         own chat template settings.
   EVAL_JUDGE_ALLOW_REMOTE=synthetic-corpus-only
                          required when the judge endpoint is not on this machine: the judge
                          is sent the questions, the retrieved passages and the answers, so a
@@ -44,6 +47,7 @@ class JudgeConfig:
     repeats: int = 1
     local: bool = True
     api_key: str = field(default="not-needed", repr=False)
+    disable_thinking: bool = False
 
     @property
     def host(self) -> str:
@@ -51,7 +55,7 @@ class JudgeConfig:
 
     def provenance(self, generator_model: str | None) -> dict:
         """What a results file records about the judge. Never the key, never the URL's path or query."""
-        return {
+        record = {
             "generator_model": generator_model,
             "judge_model": self.model,
             "judge_host": self.host,
@@ -59,6 +63,9 @@ class JudgeConfig:
             "judge_is_generator": bool(generator_model) and self.model == generator_model,
             "judge_repeats": self.repeats,
         }
+        if self.disable_thinking:
+            record["judge_disable_thinking"] = True
+        return record
 
 
 def is_loopback(host: str) -> bool:
@@ -94,6 +101,10 @@ def resolve_judge(environ: Mapping[str, str], *, generator_model: str | None,
     if not raw_repeats.isdigit() or not 1 <= int(raw_repeats) <= MAX_REPEATS:
         raise JudgeConfigError(f"EVAL_JUDGE_REPEATS must be a whole number from 1 to {MAX_REPEATS}")
 
+    raw_disable_thinking = (environ.get("EVAL_JUDGE_DISABLE_THINKING") or "").strip().lower()
+    if raw_disable_thinking not in {"", "0", "1", "false", "true"}:
+        raise JudgeConfigError("EVAL_JUDGE_DISABLE_THINKING must be 1, 0, true or false")
+
     parts = urlsplit(base_url)
     local = is_loopback(parts.hostname or "")
     if not local:
@@ -112,4 +123,4 @@ def resolve_judge(environ: Mapping[str, str], *, generator_model: str | None,
             "or drop --require-separate-judge to record a self-graded run."
         )
     return JudgeConfig(base_url=base_url, model=model, repeats=int(raw_repeats), local=local,
-                       api_key=api_key or "not-needed")
+                       api_key=api_key or "not-needed", disable_thinking=raw_disable_thinking in {"1", "true"})

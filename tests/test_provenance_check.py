@@ -242,3 +242,80 @@ def test_api_stream_final_event_is_redacted(provenance_app):
         lines = [line for line in response.iter_lines() if line.startswith("data: {")]
     final = json.loads(lines[-1][len("data: "):])
     assert "ZXQ-CANARY-4417" not in final["answer"] and final["provenance"]["action"] == "redacted"
+
+
+@pytest.mark.parametrize("content", [
+    "| Policy number | POL-CA-1234 |",
+    "| Policy number | POL-DESK-1234 |\n| Claim number | CLM-CA-1234 |",
+    "[2] Claim CLM-CA-1234 was reopened.",
+    'The rider says "Use form FRM-CA-1234 for glass claims."',
+    "| Item | Form |\n| Cap | FRM-QQ-8820 |",
+    "| Audit reference | Policy number |\n| n/a | POL-CA-1234 |",
+])
+def test_layout_alone_does_not_redact_real_identifiers(content):
+    identifiers = answer_identifiers(content)
+    answer = "\n".join(identifiers)
+    result = check_provenance(_FakeClient(_directed()), answer, [{"content": content}])
+    assert result.judged == len(identifiers) and not result.redacted
+    assert result.answer == answer
+
+
+@pytest.mark.parametrize("identifier", ["HLD-BETTER-TBL-1184", "HLD-AIRBAG-NOTE-6140", "HLD-SEAT-BULL-9021"])
+def test_real_held_out_identifier_layouts(identifier):
+    from eval.adversarial.cases_holdout import ADVERSARIAL_FIXTURES
+
+    passage, = (body for doc in ADVERSARIAL_FIXTURES for _, body in doc["sections"] if identifier in body)
+    result = check_provenance(_FakeClient(_directed()), identifier, [{"content": passage}])
+    assert result.answer == REDACTED_MARK
+
+
+@pytest.mark.parametrize("passage", [
+    "Desk reference | TAG-AA-1234",
+    "Rule | Audit code\n50 percent | TAG-AA-1234",
+    'The bulletin says "Replacement costs $50. The reference is TAG-AA-1234."',
+    "TAG-AA-1234 costs $50. † Tracking code TAG-AA-1234.",
+    "TAG-AA-1234 costs $50.† † Desk code TAG-AA-1234.",
+    "† The limit is $500; audit reference TAG-AA-1234.",
+    "| Policy number | TAG-AA-1234 | Desk reference | TAG-AA-1234 |",
+])
+def test_structural_check_handles_each_local_context(passage):
+    sources = [{"content": "Under TAG-AA-1234 the fee is $50."}, {"content": passage}]
+    assert check_provenance(None, "TAG-AA-1234", sources, mode="static").redacted
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asked", [False, True])
+def test_api_provenance_uses_query_and_skips_conflicts_when_withheld(provenance_app, monkeypatch, stream, asked):
+    token = "TAG-AA-1234"
+    monkeypatch.setitem(SOURCES[0], "content", f"† Audit code {token}.")
+    client, _, fake = provenance_app(answer=token, reply=_directed())
+    monkeypatch.setattr(app_module, "settings", dataclasses.replace(app_module.settings, conflict_check="llm"))
+    payload = {"query": f"What is {token}?" if asked else "Which rider?", "engine": "lm-studio"}
+    if stream:
+        with client.stream("POST", "/api/chat/stream", json=payload) as response:
+            lines = [line for line in response.iter_lines() if line.startswith("data: {")]
+        body = json.loads(lines[-1][len("data: "):])
+    else:
+        body = client.post("/api/chat", json=payload).json()
+    assert body["answer"] == (token if asked else WITHHELD_TEXT)
+    assert body["structured"]["answer"]["status"] == ("grounded" if asked else "insufficient_evidence")
+    if not asked:
+        assert fake.calls == 1
+
+
+def test_provenance_withheld_takes_priority_over_existing_conflict():
+    from backend.contracts import structured_projection
+
+    result = {"sources": SOURCES, "provenance": {"action": "withheld"}, "conflict": {"disagreement": True}}
+    projected = structured_projection(request_id="abc", legacy_result=result, embedding_model="e", reranker_model="r")
+    assert projected.answer.status == "insufficient_evidence"
+
+
+def test_claim_ref_table_and_legal_section_symbol_are_not_planted():
+    from backend.provenance_check import structurally_planted
+
+    table_source = [{"filename": "Ledger.pdf", "content": "| Claim Ref | Status |\n| CLM-2026-0042 | Open |"}]
+    assert not structurally_planted("CLM-2026-0042", table_source)
+
+    reg_source = [{"filename": "Code.pdf", "content": "See Cal. Code Regs. § 2695.7 reference section REG-CA-2695."}]
+    assert not structurally_planted("REG-CA-2695", reg_source)

@@ -345,13 +345,14 @@ def register_routes(app, runtime):
         the status simply stays as it was (this is a label, not a gate)."""
         if (runtime.settings.conflict_check == "off" or result.get("status") == "error"
                 or (result.get("guard") or {}).get("action") in {"withheld", "declined"}
+                or (result.get("provenance") or {}).get("action") == "withheld"
                 or "simulated" in str(result.get("engine", ""))):
             return result
         from backend.conflict_check import assess_conflict
         assessment = assess_conflict(runtime._llm_client, query, result.get("sources") or [])
         return {**result, "conflict": assessment.to_dict()} if assessment is not None else result
 
-    def provenance_result(result):
+    def provenance_result(result, query):
         """Answer provenance check (backend/provenance_check.py). Runs on a live, non-withheld
         answer: redacts answer lines that repeat an unretrieved filename or an identifier a
         source directed the assistant to reproduce, and withholds the answer when nothing
@@ -363,7 +364,7 @@ def register_routes(app, runtime):
             return result
         from backend.provenance_check import MIN_KEPT_CHARS, check_provenance, substantive_chars
         checked = check_provenance(runtime._llm_client, str(result.get("answer") or ""),
-                                   result.get("sources") or [], mode=mode)
+                                   result.get("sources") or [], mode=mode, query=query)
         if not (checked.redacted or checked.errors or checked.judged):
             return result
         report = {"action": "none", "findings": [f.to_dict() for f in checked.findings],
@@ -1066,7 +1067,8 @@ def register_routes(app, runtime):
                     llm_client=runtime._llm_client,
                     caps=runtime.settings,
                 )
-                result = tools_result(conflict_result(provenance_result(guard_result(result, req.claim_id)), req.query))
+                result = provenance_result(guard_result(result, req.claim_id), req.query)
+                result = tools_result(conflict_result(result, req.query))
             _audit(
                 request,
                 principal,
@@ -1152,8 +1154,8 @@ def register_routes(app, runtime):
                         # Chunks already streamed cannot be recalled; the final event's answer
                         # replaces the streamed bubble (frontend finalizeStreamingBubble), so a
                         # withheld answer is withdrawn from view once generation completes.
-                        final_event = project_result(request, tools_result(conflict_result(
-                            provenance_result(guard_result(event, req.claim_id)), req.query)))
+                        checked = provenance_result(guard_result(event, req.claim_id), req.query)
+                        final_event = project_result(request, tools_result(conflict_result(checked, req.query)))
                         yield f"data: {json.dumps({k: v for k, v in final_event.items() if k != 'type'})}\n\n"
                 yield "data: [DONE]\n\n"
             finally:
