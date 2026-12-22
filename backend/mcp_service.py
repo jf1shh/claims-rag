@@ -520,7 +520,7 @@ class ClaimsRAGMcpService:
             allowed_domains=self.settings.answer_guard_allowed_domains,
         )
 
-    def _provenance_result(self, result: dict[str, Any]) -> dict[str, Any]:
+    def _provenance_result(self, result: dict[str, Any], query: str) -> dict[str, Any]:
         mode = self.settings.provenance_check
         if (
             mode == "off"
@@ -534,6 +534,7 @@ class ClaimsRAGMcpService:
             str(result.get("answer") or ""),
             result.get("sources") or [],
             mode=mode,
+            query=query,
         )
         if not (checked.redacted or checked.errors or checked.judged):
             return result
@@ -554,6 +555,7 @@ class ClaimsRAGMcpService:
     def _conflict_result(self, result: dict[str, Any], query: str) -> dict[str, Any]:
         if (
             self.settings.conflict_check == "off"
+            or (result.get("provenance") or {}).get("action") == "withheld"
             or result.get("status") == "error"
             or (result.get("guard") or {}).get("action") in {"withheld", "declined"}
             or "simulated" in str(result.get("engine", ""))
@@ -654,7 +656,7 @@ class ClaimsRAGMcpService:
                 )
                 result = self._tools_result(
                     self._conflict_result(
-                        self._provenance_result(self._guard_result(result, claim_id)),
+                        self._provenance_result(self._guard_result(result, claim_id), query),
                         query,
                     )
                 )

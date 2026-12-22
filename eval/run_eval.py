@@ -238,7 +238,12 @@ def collect_answers(rows, *, generator_model, search_fn=None, chat_fn=None, log=
             # `sources`). Score against both, or claim-scoped answers that
             # correctly cite dossier figures look unfaithful when they aren't.
             if result.get("claim_dossier"):
-                contexts = contexts + [result["claim_dossier"]]
+                contexts.append(result["claim_dossier"])
+            # /api/chat also appends the computed audit to the answer. Freeze
+            # its independent tool output for faithfulness only, never search.
+            section = result.get("tool_section")
+            if isinstance(section, str) and section.strip():
+                contexts.append(section)
             item["answer_contexts"] = contexts
         except Exception as e:
             log(f"    ! /api/chat failed: {e}")
@@ -261,7 +266,8 @@ def build_metrics(judge):
     from ragas_lm_studio import get_lm_studio_judge  # isort: skip
     from ragas.metrics.collections import ContextPrecision, ContextRecall, FactualCorrectness, Faithfulness
 
-    llm = get_lm_studio_judge(judge.model, base_url=judge.base_url, api_key=judge.api_key)
+    llm = get_lm_studio_judge(judge.model, base_url=judge.base_url, api_key=judge.api_key,
+                              disable_thinking=judge.disable_thinking)
     return {
         "precision": ContextPrecision(llm=llm),
         "recall": ContextRecall(llm=llm),

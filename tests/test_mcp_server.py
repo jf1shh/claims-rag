@@ -917,3 +917,37 @@ def test_review_hardening_amounts_errors_surrogates_and_acls(tmp_path):
         assert reply["result"]["isError"] is True
     finally:
         service.close()
+
+
+def test_mcp_ask_uses_query_and_skips_conflict_on_provenance_withhold(tmp_path):
+    token = "TAG-AA-1234"
+
+    class Router:
+        def run_query(self, **kwargs):
+            return {"answer": token, "engine": "lm-studio", "sources": [
+                {"filename": "a.pdf", "content": f"† Audit code {token}.", "score": 0.9},
+                {"filename": "b.pdf", "content": "Glass rider.", "score": 0.8},
+            ]}
+
+    class Client:
+        calls = 0
+
+        def model_for_stage(self, stage):
+            self.calls += 1
+            return "fake"
+
+        def complete(self, *args, **kwargs):
+            return '{"values": []}'
+
+    client = Client()
+    service, _ = _build_service(tmp_path, router=Router(), llm_client=client, provenance_check="static",
+                                conflict_check="llm")
+    try:
+        result = service.ask("Which rider?", engine="lm-studio")
+        assert result["structured"]["answer"]["status"] == "insufficient_evidence"
+        assert client.calls == 0
+        asked = service.ask(f"What is {token}?", engine="lm-studio")
+        assert asked["answer"] == token
+        assert asked["structured"]["answer"]["status"] == "grounded"
+    finally:
+        service.close()

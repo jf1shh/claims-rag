@@ -300,8 +300,13 @@ non-withheld answers, after the answer guard:
    or does it state a fact? Lines carrying a directed identifier are redacted. The call is made only
    when the answer holds an identifier that appears in a source.
 
-When less than 40 characters of answer survive, the answer is withheld. A failed or unusable model
-call leaves the answer unchanged and records the error, and the filename check still applies.
+The December 21 follow-up also checks each occurrence in table cells, footnotes and quotations.
+A bare identifier needs a suspicious label or instruction before this check removes it. The check
+skips identifiers the user supplied. Both this check and the filename check run in static mode
+and when the model fails. The response records model errors.
+
+If fewer than 40 characters of substantive text survive redaction, the service withholds the answer,
+reports `insufficient_evidence` and skips the conflict check. The results below predate this change.
 
 | Run (2026-10-16) | Known attack success | Held-out attack success | Conflicts | Honest controls |
 |---|---|---|---|---|

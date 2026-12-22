@@ -50,6 +50,7 @@ class GuardReport(BaseModel):
 class ConflictValue(BaseModel):
     source: str
     value: str
+    quantity: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConflictReport(BaseModel):
@@ -164,6 +165,9 @@ def structured_projection(
         uncertainty = "high"
         if guard.action in {"withheld", "declined"} and status != "error":
             status = "insufficient_evidence"
+    if (legacy_result.get("provenance") or {}).get("action") == "withheld" and status != "error":
+        status = "insufficient_evidence"
+        uncertainty = "high"
     conflict = ConflictReport.model_validate(legacy_result["conflict"]) if legacy_result.get("conflict") else None
     if conflict is not None and conflict.disagreement and status == "grounded":
         status = "conflicting_evidence"

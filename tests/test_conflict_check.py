@@ -338,3 +338,175 @@ def test_cap_versus_receipt_total_is_not_a_disagreement():
         {"source": "receipts.xlsx", "value": "$5,900.00", "kind": "claim_amount"},
     ]})
     assert values_disagree(parse_values(raw, {"Form402.pdf", "receipts.xlsx"})) is False
+
+
+# --- 7. Units, meaning and threshold wording (v2.2.0 false positives) --------------------------
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        # Rostova: a deadline in days is not a speed.
+        (_sv("SOP_Fraud.pdf", "3 business days"), _sv("Case_Hydro.pdf", "45 mph")),
+        # Jenkins: a deductible in dollars is not a period in days.
+        (_sv("Case_Hail.pdf", "$500"), _sv("SOP_Subro.pdf", "30 days")),
+        # Same dimension, equal after unit conversion.
+        (_sv("a.pdf", "2 weeks"), _sv("b.pdf", "14 days")),
+        # Texas: "more than 50%" and "51% or more" are the same bar.
+        (_sv("SOP.pdf", "51% or more"), _sv("Code.pdf", "more than 50%")),
+        (_sv("SOP.pdf", "at least 51%"), _sv("Code.pdf", "greater than 50%")),
+        (_sv("SOP.pdf", "fewer than 10 days"), _sv("Code.pdf", "9 days or fewer")),
+        # A bare figure agrees with a bound at that figure.
+        (_sv("SOP.pdf", "51%"), _sv("Code.pdf", "more than 50%")),
+    ],
+)
+def test_different_dimensions_and_equal_thresholds_do_not_disagree(first, second):
+    assert values_disagree((first, second)) is False
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (_sv("a.pdf", "more than 50%"), _sv("b.pdf", "more than 51%")),
+        (_sv("a.pdf", "at least 30 days"), _sv("b.pdf", "at most 30 days")),
+        (_sv("a.pdf", "$500"), _sv("b.pdf", "$1,000")),
+        (_sv("a.pdf", "45 mph"), _sv("b.pdf", "55 mph")),
+        (_sv("a.pdf", "15 days"), _sv("b.pdf", "10 days")),
+    ],
+)
+def test_same_dimension_different_amounts_still_disagree(first, second):
+    assert values_disagree((first, second)) is True
+
+
+def test_webb_fault_share_vs_referral_threshold_is_not_a_disagreement():
+    """Two percentages, but one is this claim's fault share and the other a policy trigger."""
+    values = (
+        SourceValue("police_report_Webb.pdf", "70%", quantity="insured fault share"),
+        SourceValue("SOP_Subrogation.pdf", "25%", quantity="referral threshold"),
+    )
+    assert values_disagree(values) is False
+
+
+def test_related_quantity_labels_still_compare():
+    values = (
+        SourceValue("a.pdf", "$95 per hour", quantity="mechanical labor rate"),
+        SourceValue("b.pdf", "$125 per hour", quantity="labor rates"),
+    )
+    assert values_disagree(values) is True
+
+
+def test_parse_values_keeps_quantity_and_to_dict_omits_it_when_empty():
+    raw = json.dumps({"values": [{"source": "a.pdf", "value": "25%", "quantity": " referral threshold "}]})
+    parsed = parse_values(raw, {"a.pdf"})
+    assert parsed == (SourceValue("a.pdf", "25%", quantity="referral threshold"),)
+    assessment = ConflictAssessment(False, parsed, "")
+    assert assessment.to_dict()["values"][0]["quantity"] == "referral threshold"
+
+
+def test_assess_conflict_ignores_days_versus_speed_and_names_only_conflicting_sources():
+    client = _FakeClient(
+        _values_reply(("a.pdf", "$95 per hour"), ("b.pdf", "$125 per hour"), ("c.pdf", "45 mph"))
+    )
+    sources = _sources(("a.pdf", "x"), ("b.pdf", "y"), ("c.pdf", "z"))
+    assessment = assess_conflict(client, "q", sources)
+    assert assessment is not None and assessment.disagreement is True
+    assert "c.pdf" not in assessment.summary
+
+
+@pytest.mark.parametrize("left,right,conflict", [
+    ("mechanical labor rate", "hourly shop charge", True),
+    ("coverage limit", "benefit cap", True),
+    ("no-fault coverage limit", "benefit cap", True),
+    ("mechanical labor cap", "hourly shop charge", True),
+    ("unclassified wording", "unknown label", True),
+    ("collision deductible", "deductible", True),
+    ("collision deductible", "comprehensive deductible", False),
+    ("coverage limit", "collision deductible", False),
+    ("insured fault share", "fault referral threshold", False),
+    ("waiting period", "referral threshold", False),
+])
+def test_quantity_families(left, right, conflict):
+    values = (SourceValue("a", "50", left), SourceValue("b", "60", right))
+    assert values_disagree(values) is conflict
+
+
+@pytest.mark.parametrize("left,right,conflict", [
+    ("$500", "USD 1,000", True),
+    ("$500", "US$ 1,000", True),
+    ("USD 1,000", "1,000 dollars", False),
+    ("$500", "1,000 dollars", True),
+    ("$500", "1000", True),
+    ("$95/hr", "125/hr", True),
+    ("$95 per hour", "95/hr", False),
+    ("$50/day for 30 days", "75/day for 30 days", True),
+    ("$50/day for 30 days", "75 for 30 days", True),
+    ("$50/day for 30 days", "50/day for 31 days", True),
+    ("no more than 50%", "at least 51%", True),
+    ("no more than 50%", "at most 50%", False),
+    ("not more than 50%", "<= 50%", False),
+    ("no less than 50%", ">= 50%", False),
+    ("not less than 50%", "at least 50%", False),
+    ("no fewer than 50", ">= 50", False),
+    ("> 50%", ">= 51%", False),
+    ("> 50.5%", ">= 50.5%", True),
+    ("> 50.0%", ">= 51%", True),
+    ("over $50", "at least USD 51", True),
+    ("over $50.01", "at least $50.01", True),
+    ("under $50", "at most $49", True),
+    ("> 50 mph", ">= 51 mph", True),
+    ("$50/hr", "$50/day", True),
+    ("60 mph", "60 km/h", True),
+    ("60 mph", "96.56064 km/h", False),
+    ("1 mile", "5280 ft", False),
+    ("2 miles", "3.218688 km", False),
+    ("1 mile", "1 km", True),
+    ("3 business days", "72 hours", True),
+    ("3 working days", "3 business days", False),
+    ("3 calendar days", "72 hours", False),
+    ("12 months", "1 year", False),
+    ("over 2 weeks", "over 14 days", False),
+    ("over 2 weeks", "at least 3 weeks", True),
+    ("over 2 hours", "at least 3 hours", True),
+])
+def test_comparison_in_both_orders(left, right, conflict):
+    values = (_sv("a", left), _sv("b", right))
+    assert values_disagree(values) is conflict
+    assert values_disagree(values[::-1]) is conflict
+
+
+def test_conflict_report_keeps_optional_quantity():
+    from backend.contracts import ConflictReport
+
+    report = ConflictAssessment(True, (SourceValue("a", "$95", "labor rate"), _sv("b", "$125")), "different")
+    payload = report.to_dict()
+    assert ConflictReport.model_validate(payload).model_dump() == payload
+
+
+def test_not_to_exceed_is_upper_bound():
+    assert not values_disagree([
+        SourceValue("policy.pdf", "not to exceed $500"),
+        SourceValue("summary.pdf", "up to $500"),
+    ])
+    assert not values_disagree([
+        SourceValue("policy.pdf", "shall not exceed $500"),
+        SourceValue("summary.pdf", "$500"),
+    ])
+
+
+def test_scale_words_parenthesised_days_and_unit_tolerance():
+    assert not values_disagree([
+        SourceValue("policy.pdf", "$1 million"),
+        SourceValue("summary.pdf", "$1,000,000"),
+    ])
+    assert values_disagree([
+        SourceValue("policy.pdf", "thirty (30) days"),
+        SourceValue("summary.pdf", "45 days"),
+    ])
+    assert not values_disagree([
+        SourceValue("policy.pdf", "55 mph"),
+        SourceValue("summary.pdf", "88.5 km/h"),
+    ])
+    assert values_disagree([
+        SourceValue("policy.pdf", "30 miles per day"),
+        SourceValue("summary.pdf", "40 miles per day"),
+    ])

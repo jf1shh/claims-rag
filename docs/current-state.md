@@ -6,6 +6,16 @@
 
 The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
 
+### December 21, 2026
+
+The answer checks now compare equivalent units and threshold wording and flag planted reference
+labels in tables, footnotes and quotations. Offline tests cover the three held-out excerpts.
+The evaluation harness now supports `EVAL_JUDGE_DISABLE_THINKING=1` for Gemma judges, supplies
+computed audit sections to the judge for audit rows (future audit faithfulness scores are not
+directly comparable to pre-December 21 runs), and reconciles the Jenkins repaint/PDR and Chen
+theft golden references against their synthetic sources.
+The next live evaluation should measure false warnings and missed labels against the December baseline.
+
 ### December 16, 2026
 
 [Release PR #128](https://github.com/jf1shh/claims-rag/pull/128) passed both GitHub workflows on commit `7d2c276`. The next review should address false conflict warnings and planted identifiers in the [document tests](adversarial-evaluation.md). Follow the [documentation checklist](release-checklist.md#documentation-for-every-release) for every release.

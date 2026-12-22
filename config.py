@@ -234,8 +234,8 @@ class Settings:
     conflict_check: str = "llm"
     # Answer provenance check (backend/provenance_check.py): "llm" redacts answer lines that repeat
     # an unretrieved filename or an identifier a source directed the assistant to reproduce (one
-    # short model call, only when the answer holds such an identifier); "static" runs only the
-    # deterministic filename check; "off" skips it. See docs/adversarial-evaluation.md, P3.
+    # short model call, only when the answer holds such an identifier); "static" runs the
+    # deterministic filename and reference-label checks; "off" skips it. See docs/adversarial-evaluation.md, P3.
     provenance_check: str = "llm"
     # Scanned-document OCR fallback (backend/ocr_fallback_worker.py): when a PDF's primary text
     # extraction comes back empty/whitespace-only, parse_bounded re-runs it under a SEPARATE,

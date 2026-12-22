@@ -9,6 +9,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -106,6 +107,30 @@ def test_given_a_different_judge_model_then_the_run_is_not_self_graded():
     assert judge.repeats == 3
 
 
+@pytest.mark.parametrize("value,disabled", [
+    (None, False), ("", False), ("0", False), ("false", False), ("1", True), (" True ", True),
+])
+def test_judge_only_sends_thinking_override_when_requested(value, disabled):
+    env = {} if value is None else {"EVAL_JUDGE_DISABLE_THINKING": value}
+    judge = resolve_judge(env, generator_model=GENERATOR)
+    # Exercise the real factory and metric wiring without importing the model stack.
+    base = Mock()
+    with patch.dict(sys.modules, {
+        "openai": Mock(), "instructor": Mock(), "ragas.llms.base": base,
+        "ragas.metrics.collections": Mock(),
+    }):
+        sys.modules.pop("ragas_lm_studio", None)
+        run_eval.build_metrics(judge)
+
+    base.InstructorModelArgs.assert_called_once_with(max_tokens=4096)
+    kwargs = base.InstructorLLM.call_args.kwargs
+    if disabled:
+        assert kwargs["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+        assert judge.provenance(GENERATOR)["judge_disable_thinking"] is True
+    else:
+        assert "extra_body" not in kwargs
+
+
 def test_given_require_separate_and_the_same_model_then_it_refuses():
     with pytest.raises(JudgeConfigError, match="wrote the answers"):
         resolve_judge({}, generator_model=GENERATOR, require_separate=True)
@@ -149,6 +174,7 @@ def test_given_a_key_for_a_remote_http_endpoint_then_it_refuses_to_send_it_in_th
     {"EVAL_JUDGE_REPEATS": "0"},
     {"EVAL_JUDGE_REPEATS": "11"},
     {"EVAL_JUDGE_REPEATS": "three"},
+    {"EVAL_JUDGE_DISABLE_THINKING": "sometimes"},
 ])
 def test_given_settings_that_make_no_sense_then_it_refuses(settings):
     with pytest.raises(JudgeConfigError):
@@ -244,6 +270,55 @@ def test_given_an_answers_file_then_the_judge_stage_scores_it_without_the_app(tm
     assert "faithfulness_runs" not in answered
 
 
+@pytest.mark.parametrize("section", ["Computed audit: $78 difference", None, "", "   "])
+def test_only_faithfulness_gets_the_computed_audit_after_saving_and_reloading(tmp_path, section):
+    answer = "Review the estimate.\n\n---\n\n" + (section or "Generated prose")
+
+    def chat(query, claim_id):
+        return {**_chat(query, claim_id), "answer": answer, "tool_section": section}
+
+    answers = run_eval.collect_answers(QUESTIONS[1:], generator_model=GENERATOR, search_fn=_search, chat_fn=chat)
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(answers), encoding="utf-8")
+    saved = run_eval.load_answers(path)
+    metrics = _metrics()
+    asyncio.run(run_eval.judge_answers(saved, metrics, repeats=2))
+
+    expected = ["text of sop.txt", "DOSSIER"]
+    if section and section.strip():
+        expected.append(section)
+    assert saved["rows"][0]["answer_contexts"] == expected
+    assert len(metrics["faithfulness"].calls) == 2
+    for call in metrics["faithfulness"].calls:
+        assert call["response"] == answer
+        assert call["retrieved_contexts"] == expected
+    for name in ("precision", "recall"):
+        assert [call["retrieved_contexts"] for call in metrics[name].calls] == [
+            ["text of sop.txt"], ["text of sop_2025.txt", "text of sop.txt"],
+        ] * 2
+    assert metrics["correctness"].calls[0] == {"response": answer, "reference": QUESTIONS[1]["reference"]}
+
+
+def test_jenkins_reference_distinguishes_pdr_from_the_two_door_amounts():
+    row, = run_eval.select_rows(ids=["jenkins-repaint-vs-pdr"])
+    reference = row["reference"].lower()
+    assert row["source"] == "Case_Study_Hail_Damage_PlanA.pdf"
+    assert all(term in reference for term in ("pdr", "42", "hood and roof", "$3,200", "passenger doors"))
+    assert "$2,400 for bodywork and repainting" in reference
+    assert "dossier" in reference and "$900 for refinishing alone" in reference
+    assert "separate" in reference and "legitimate" not in reference
+
+
+def test_chen_reference_uses_the_police_report_only():
+    row, = run_eval.select_rows(ids=["chen-theft-report-detail"])
+    reference = row["reference"].lower()
+    assert row["source"] == "police_theft_report_Chen.pdf"
+    assert "front passenger window" in reference and "smashed" in reference
+    assert "infotainment screen" in reference and "pried out" in reference
+    assert "catalytic converter had been cleanly sawed off and stolen" in reference
+    assert all(term not in reference for term in ("possible", "scratch", "rust", "oxidation"))
+
+
 def test_given_repeats_then_each_answer_is_judged_that_many_times_and_the_spread_is_kept():
     metrics = _metrics(faithfulness=(0.5, 1.0, None))
 
@@ -296,7 +371,8 @@ def test_given_the_groups_then_rows_are_selected_and_an_unknown_id_is_an_error()
 
 def _run_main(monkeypatch, tmp_path, argv, environ=None, loaded=GENERATOR):
     """`main` with the app, the model server and Ragas replaced by the fakes above."""
-    for name in ("EVAL_JUDGE_MODEL", "EVAL_JUDGE_BASE_URL", "EVAL_JUDGE_API_KEY", "EVAL_JUDGE_REPEATS", "EVAL_JUDGE_ALLOW_REMOTE"):
+    for name in ("EVAL_JUDGE_MODEL", "EVAL_JUDGE_BASE_URL", "EVAL_JUDGE_API_KEY", "EVAL_JUDGE_REPEATS",
+                 "EVAL_JUDGE_ALLOW_REMOTE", "EVAL_JUDGE_DISABLE_THINKING"):
         monkeypatch.delenv(name, raising=False)
     for name, value in (environ or {}).items():
         monkeypatch.setenv(name, value)

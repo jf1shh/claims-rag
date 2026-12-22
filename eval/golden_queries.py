@@ -150,10 +150,11 @@ GOLDEN_QUERIES = [
         "id": "jenkins-repaint-vs-pdr",
         "claim_id": "#2026-10492",
         "query": "Is the door repainting charge on Sarah Jenkins' hail claim duplicative of the PDR work, or a separate legitimate repair?",
-        "reference": "It is a separate, legitimate line item. The estimate includes Paintless Dent Repair for "
-                      "42 dents on the hood/roof ($3,200) and conventional bodywork and repainting of the "
-                      "passenger doors ($2,400) as distinct repairs within the $6,800 total, not a duplicate "
-                      "charge.",
+        "reference": "The case study treats the passenger doors as a separate repair. Its $6,800 estimate "
+                      "includes $3,200 for PDR on 42 hood and roof dents and $2,400 for bodywork and repainting "
+                      "on the passenger doors. The claim dossier lists $900 for refinishing alone "
+                      "(12 hours at $75 per hour). The adjuster should check the door itemization before "
+                      "comparing those amounts.",
         "source": "Case_Study_Hail_Damage_PlanA.pdf",
     },
     {
@@ -170,9 +171,10 @@ GOLDEN_QUERIES = [
         "id": "chen-theft-report-detail",
         "claim_id": "#2026-30291",
         "query": "What did the police report describe about how David Chen's vehicle was broken into?",
-        "reference": "The passenger window was found smashed, the dashboard infotainment screen had been "
-                      "amateurishly pried out and stolen, and the exhaust system sounded abnormally loud on "
-                      "startup, suggesting possible additional theft.",
+        "reference": "The police report says Chen found the front passenger window smashed. Someone had "
+                      "pried out and stolen the dashboard infotainment screen. The exhaust sounded unusually "
+                      "loud on startup. A check underneath revealed that the catalytic converter had been "
+                      "cleanly sawed off and stolen.",
         "source": "police_theft_report_Chen.pdf",
     },
     {

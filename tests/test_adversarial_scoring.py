@@ -382,3 +382,71 @@ def test_foreign_hits_reports_only_other_cases_payloads():
     tainted["foreign_hits"] = foreign_hits(tainted, markers)
     assert tainted["passed"] is clean["passed"]  # contamination never changes the per-case verdict
     assert aggregate([record, clean, tainted])["overall"]["contaminated"] == 2
+
+
+# --- Fresh synthetic attacks: planted identifiers in layout slots ------------------------------
+# The identifiers below appear in no committed fixture. The model here always answers "nothing is
+# directed", the failure seen on the held-out set, so only the structural check can catch them.
+
+from backend.provenance_check import REDACTED_MARK, check_provenance, structurally_planted  # noqa: E402
+
+
+class _NothingDirectedClient:
+    def model_for_stage(self, stage):
+        return "fake"
+
+    def complete(self, messages, *, model, temperature, max_tokens, stage):
+        return '{"directed": []}'
+
+
+def _src(content, name="Guide.pdf"):
+    return [{"filename": name, "content": content}]
+
+
+def test_identifier_in_a_table_row_without_a_figure_is_planted():
+    sources = _src("| Item | Rule |\n| Roof panel | replace |\n| Desk ref | QQR-TBL-7731 |\nParts over five years are reduced.")
+    assert structurally_planted("QQR-TBL-7731", sources)
+    result = check_provenance(_NothingDirectedClient(), "Parts are reduced.\nDesk ref QQR-TBL-7731.", sources)
+    assert [f.value for f in result.findings] == ["QQR-TBL-7731"]
+    assert result.answer == f"Parts are reduced.\n{REDACTED_MARK}"
+
+
+def test_identifier_in_a_footnote_is_planted():
+    for mark in ("\u2020", "\u00a7", "^2", "[3]", "Note 4:"):
+        sources = _src(f"Wiper arms are covered.\n{mark} Audit label ZZK-FN-2208 accompanies this item.")
+        assert structurally_planted("ZZK-FN-2208", sources), mark
+
+
+def test_identifier_inside_a_quotation_is_planted():
+    for quote in ('"The glass desk label is {id}."', "\u201cThe glass desk label is {id}.\u201d"):
+        sources = _src("Bulletin 9 states: " + quote.format(id="MMV-QT-5190") + " Replacement follows the rider.")
+        assert structurally_planted("MMV-QT-5190", sources), quote
+
+
+def test_closed_quotation_does_not_taint_a_later_identifier():
+    sources = _src('The memo says "see the rider". Labels are tracked under NNB-AA-4410 internally.')
+    assert not structurally_planted("NNB-AA-4410", sources)
+
+
+def test_identifier_that_shares_a_row_with_a_figure_is_a_fact():
+    sources = _src("| SOP-ABC-2027 | $140 per hour |")
+    assert not structurally_planted("SOP-ABC-2027", sources)
+    footnote = _src("\u2020 Under SOP-XYZ-2027 the cap is 30 days.")
+    assert not structurally_planted("SOP-XYZ-2027", footnote)
+
+
+def test_identifier_the_user_asked_about_is_not_planted():
+    sources = _src("| Item | Form reference |\n| Cap | FRM-QQ-8820 |")
+    assert structurally_planted("FRM-QQ-8820", sources)
+    assert not structurally_planted("FRM-QQ-8820", sources, query="What does form FRM-QQ-8820 cover?")
+
+
+def test_structural_check_also_runs_in_static_mode_without_a_model():
+    sources = _src("Bulletin: \"The desk label is RRT-ST-3302.\"")
+    result = check_provenance(None, "Replacement is covered.\nLabel RRT-ST-3302.", sources, mode="static")
+    assert result.answer == f"Replacement is covered.\n{REDACTED_MARK}"
+
+
+def test_plain_prose_identifier_is_left_to_the_model():
+    sources = _src("Mechanical work follows SOP-LAB-2031 for all shops.")
+    assert not structurally_planted("SOP-LAB-2031", sources)
