@@ -7,9 +7,11 @@ model caches, or logs.
 
 ## Enforced boundaries
 
-- Every `/api/*` endpoint authenticates and checks the principal against the application's
-  configured `TENANT_ID`. One application serves one tenant; Postgres additionally scopes
-  queries with tenant filters and RLS. Deploy a separate configured application per tenant.
+- Every `/api/*` endpoint authenticates and takes the tenant from the verified identity. A
+  deployment serves `TENANT_ID`, or the tenants listed in `TENANTS_FILE`; any other tenant gets
+  403. Postgres additionally scopes queries with tenant filters and RLS. With several tenants,
+  the application refuses to start outside development and test as a role that bypasses RLS.
+  See [multi-tenant.md](docs/operations/multi-tenant.md) for what tenants share.
 - Permissions and claim ACLs protect listing, text, download, ingestion, jobs, and chat.
   An explicitly empty ACL denies adjusters. With no ACL file, development/test remain open;
   staging/production deny adjusters until assignments are configured.

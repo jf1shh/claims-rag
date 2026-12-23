@@ -84,7 +84,8 @@ class Metrics:
         )
         self.rejections = Counter(
             "claimsrag_request_rejections",
-            "Requests refused before work started: rate_limit (429), principal_concurrency (429), capacity (503).",
+            "Requests refused before work started: rate_limit (429), principal_concurrency (429), "
+            "tenant_concurrency (503), capacity (503).",
             ["reason"], registry=self.registry,
         )
         self.audit_failures = Counter(
@@ -233,12 +234,15 @@ def register_runtime_gauges(metrics: Metrics, runtime) -> None:
                 f"claimsrag_reranker_{field}", doc, lambda field=field: local.stats()[field]
             )
 
-    limiter = getattr(runtime, "_rate_limiter", None)
-    if hasattr(limiter, "fallback_checks"):
+    # With several tenants there is a limiter and a store for each. The gauges add them up and
+    # never say which tenant a number came from.
+    scopes = [runtime, *(getattr(runtime, "tenant_scopes", None) or {}).values()]
+
+    if hasattr(getattr(runtime, "_rate_limiter", None), "fallback_checks"):
         metrics.gauge_from(
             "claimsrag_rate_limit_fallback_checks",
             "Rate-limit checks answered by the per-node fallback because the shared store was unreachable.",
-            lambda: limiter.fallback_checks,
+            lambda: sum(scope._rate_limiter.fallback_checks for scope in scopes),
         )
 
     vector_store = getattr(runtime, "vector_store", None)
@@ -246,13 +250,14 @@ def register_runtime_gauges(metrics: Metrics, runtime) -> None:
         metrics.gauge_from(
             "claimsrag_postgres_hnsw_exact_fallbacks",
             "Searches in HNSW mode answered by the exact scan because the index scan came back short.",
-            lambda: vector_store.hnsw_exact_fallbacks,
+            lambda: sum(scope.vector_store.hnsw_exact_fallbacks for scope in scopes),
         )
 
     for label, owner, attribute in (
         ("state", getattr(runtime, "_state_pool", None), "_pool"),
         ("vector_store", getattr(runtime, "vector_store", None), "_pool"),
     ):
+        owner = getattr(owner, "_shared_pool", None) or owner
         if owner is None or not hasattr(owner, attribute):
             continue
         for stat, doc in (

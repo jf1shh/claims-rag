@@ -36,6 +36,13 @@ _request_log = logging.getLogger("claimsrag.request")
 _QUIET_ROUTES = frozenset({"/health/live", "/health/ready", "/metrics"})
 _NO_LEGAL_HOLDS = LegalHolds()
 
+# What belongs to one tenant. Route code reads these through `scope_of(principal)`, never from
+# the runtime, which would be TENANT_ID's whoever is asking (tests/test_multi_tenant.py checks).
+TENANT_ATTRIBUTES = frozenset({
+    "vector_store", "agentic_router", "claims_source", "legal_holds", "ingestion_job_store", "ingestion_service",
+    "_claim_access_policy", "_audit_sink", "_rate_limiter", "_async_blob_store",
+})
+
 
 class _TimeBoxedStream(StreamingResponse):
     """SSE response with a hard wall-clock cap, so a client that keeps the
@@ -217,20 +224,31 @@ def register_routes(app, runtime):
     _chat_gate = _ConcurrencyGate()
     _upload_gate = _ConcurrencyGate()
     _principal_gate = _ConcurrencyGate()
+    _tenant_gate = _ConcurrencyGate()
 
     def _acquire_slot(principal, global_gate: "_ConcurrencyGate", global_key: str, global_limit: int):
         principal_key = f"{principal.tenant_id}:{principal.subject}"
         if not _principal_gate.acquire(principal_key, runtime.settings.max_concurrent_per_principal):
             runtime._metrics.count_rejection("principal_concurrency")
             raise HTTPException(status_code=429, detail="Too many requests in progress.")
+        tenant_key = f"{global_key}:{principal.tenant_id}"
+        # Rounded down, but never to nothing: one tenant leaves room for the others.
+        tenant_limit = max(1, int(global_limit * runtime.settings.tenant_concurrency_share))
+        if not _tenant_gate.acquire(tenant_key, tenant_limit):
+            _principal_gate.release(principal_key)
+            runtime._metrics.count_rejection("tenant_concurrency" if tenant_limit < global_limit else "capacity")
+            raise HTTPException(status_code=503, detail="Service is at capacity.", headers={"Retry-After": "5"})
         if not global_gate.acquire(global_key, global_limit):
+            _tenant_gate.release(tenant_key)
             _principal_gate.release(principal_key)
             runtime._metrics.count_rejection("capacity")
             raise HTTPException(status_code=503, detail="Service is at capacity.", headers={"Retry-After": "5"})
-        return principal_key
+        return principal_key, tenant_key
 
-    def _release_slot(principal_key: str, global_gate: "_ConcurrencyGate", global_key: str):
+    def _release_slot(slot: tuple[str, str], global_gate: "_ConcurrencyGate", global_key: str):
+        principal_key, tenant_key = slot
         _principal_gate.release(principal_key)
+        _tenant_gate.release(tenant_key)
         global_gate.release(global_key)
 
 
@@ -241,6 +259,20 @@ def register_routes(app, runtime):
                     model_name=runtime.settings.embedding_model,
                     revision=getattr(runtime.settings, "embedding_model_revision", None))
             return runtime.embedding_engine
+
+
+    def scope_of(principal):
+        """The stores, sinks and limits of the tenant in the caller's verified identity.
+
+        The only way a handler reaches anything in `TENANT_ATTRIBUTES`. The tenant comes from the
+        authenticated principal and nowhere else: no header, path, query or body value selects
+        it. A tenant this deployment does not serve is refused."""
+        if principal.tenant_id == runtime.settings.tenant_id:
+            return runtime
+        scope = (getattr(runtime, "tenant_scopes", None) or {}).get(principal.tenant_id)
+        if scope is None:
+            raise HTTPException(status_code=403, detail="Tenant access denied.")
+        return scope
 
 
     def get_current_tenant(request: Request):
@@ -254,8 +286,7 @@ def register_routes(app, runtime):
             principal = runtime._authenticator.authenticate(request)
             if principal.is_development_identity and runtime.settings.app_env in {"development", "test"}:
                 principal = replace(principal, tenant_id=runtime.settings.tenant_id)
-            if principal.tenant_id != runtime.settings.tenant_id:
-                raise HTTPException(status_code=403, detail="Tenant access denied.")
+            scope_of(principal)
             return principal
         except AuthenticationError as exc:
             raise HTTPException(
@@ -273,15 +304,15 @@ def register_routes(app, runtime):
             raise HTTPException(status_code=403, detail=str(exc)) from None
 
 
-    def legal_holds():
-        """The holds in force. A runtime built without any (older tests, embedders) holds nothing."""
-        holds = getattr(runtime, "legal_holds", None)
+    def legal_holds(principal):
+        """The holds in force for the caller's tenant. A runtime built without any (older tests, embedders) holds nothing."""
+        holds = getattr(scope_of(principal), "legal_holds", None)
         return holds if holds is not None else _NO_LEGAL_HOLDS
 
-    def claims_source():
-        """Where claim records come from (CLAIMS_SOURCE); the demo claims for a runtime built
+    def claims_source(principal):
+        """Where the caller's tenant's claim records come from (CLAIMS_SOURCE); the demo claims for a runtime built
         without one."""
-        return getattr(runtime, "claims_source", None) or DEMO_CLAIMS
+        return getattr(scope_of(principal), "claims_source", None) or DEMO_CLAIMS
 
     @app.exception_handler(ClaimsSourceUnavailable)
     async def claims_system_unavailable(request: Request, exc: ClaimsSourceUnavailable):
@@ -298,7 +329,7 @@ def register_routes(app, runtime):
     def require_claim_access_403(principal, claim_id: str) -> None:
         """Maps the claim-level ACL PermissionError to a 403 for the request path."""
         try:
-            runtime._claim_access_policy.require_claim_access(principal, claim_id)
+            scope_of(principal)._claim_access_policy.require_claim_access(principal, claim_id)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from None
 
@@ -311,7 +342,7 @@ def register_routes(app, runtime):
         if claim_id is not None:
             require_permission_403(principal, "claims:read")
             require_claim_access_403(principal, claim_id)
-        metadata = runtime.vector_store.get_document_metadata(filename, claim_id)
+        metadata = scope_of(principal).vector_store.get_document_metadata(filename, claim_id)
         if metadata is None:
             raise HTTPException(status_code=404, detail="Document not found.")
         return metadata
@@ -326,7 +357,7 @@ def register_routes(app, runtime):
                    for source, evidence in zip(result.get("sources") or [], structured["evidence"], strict=True)]
         return {**result, "sources": sources, "structured": structured}
 
-    def guard_result(result, claim_id):
+    def guard_result(principal, result, claim_id):
         """Post-generation answer guard (backend/answer_guard.py), applied before audit and
         projection so neither the caller nor the structured contract sees an unsupported
         claim outcome or off-allowlist contact as the assistant's answer."""
@@ -335,8 +366,8 @@ def register_routes(app, runtime):
         return apply_guard(
             result,
             mode=runtime.settings.answer_guard_mode,
-            record_status=claim_record_status(claim_id, claims_source()),
-            allowed_domains=runtime.settings.answer_guard_allowed_domains,
+            record_status=claim_record_status(claim_id, claims_source(principal)),
+            allowed_domains=scope_of(principal).settings.answer_guard_allowed_domains,
         )
 
     def conflict_result(result, query):
@@ -459,13 +490,13 @@ def register_routes(app, runtime):
         Keyed by tenant + subject so one adjuster exhausting the allowance cannot
         starve another in the same tenant. Maps RateLimitExceeded to a 429."""
         try:
-            runtime._rate_limiter.check(f"{principal.tenant_id}:{principal.subject}")
+            scope_of(principal)._rate_limiter.check(f"{principal.tenant_id}:{principal.subject}")
         except RateLimitExceeded:
             runtime._metrics.count_rejection("rate_limit")
             raise HTTPException(
                 status_code=429,
                 detail="Too many requests -- please slow down.",
-                headers={"Retry-After": str(int(runtime._rate_limiter.window_seconds))},
+                headers={"Retry-After": str(int(scope_of(principal)._rate_limiter.window_seconds))},
             ) from None
 
 
@@ -477,7 +508,7 @@ def register_routes(app, runtime):
         fields.pop("query", None)
         fields.pop("answer", None)
         try:
-            runtime._audit_sink.record(
+            scope_of(principal)._audit_sink.record(
                 {
                     "event": event,
                     "request_id": request.state.request_id,
@@ -539,12 +570,12 @@ def register_routes(app, runtime):
         }
 
 
-    def _embedding_status():
+    def _embedding_status(principal):
         """The configured embedding model and how many documents were embedded by it, by another
         model, or before the model was recorded. Configuration and counts only."""
         from backend.embedding_model_check import configured_model_id, corpus_report
         try:
-            return corpus_report(runtime.vector_store, configured_model_id(runtime.settings))
+            return corpus_report(scope_of(principal).vector_store, configured_model_id(runtime.settings))
         except Exception:  # noqa: BLE001 - a store that cannot be asked must not fail the status call
             return {"configured_model": configured_model_id(runtime.settings), "documents": None,
                     "other_models": [], "consistent": None}
@@ -570,9 +601,9 @@ def register_routes(app, runtime):
             },
             "database": {
                 "backend": runtime.settings.vector_store,
-                "document_count": len(runtime.vector_store.get_all_documents())
+                "document_count": len(scope_of(principal).vector_store.get_all_documents())
             },
-            "embedding": _embedding_status(),
+            "embedding": _embedding_status(principal),
             "simulation": {"enabled": runtime.settings.simulation_mode},
             "ingestion": {
                 "mode": runtime.settings.ingestion_mode
@@ -584,7 +615,7 @@ def register_routes(app, runtime):
     def list_documents(principal=Depends(get_current_tenant)):  # noqa: B008 - idiomatic FastAPI dependency injection
         """Lists all processed documents."""
         require_permission_403(principal, "documents:read")
-        return runtime.vector_store.get_all_documents()
+        return scope_of(principal).vector_store.get_all_documents()
 
 
     @app.post("/api/documents/currency", dependencies=[Depends(get_current_tenant)])
@@ -617,10 +648,10 @@ def register_routes(app, runtime):
             _audit(request, principal, "document_currency", outcome="not_found" if exc.status_code == 404 else "denied",
                    filename=filename, claim_id=req.claim_id)
             raise
-        if superseded_by and runtime.vector_store.get_document_metadata(superseded_by, req.claim_id) is None:
+        if superseded_by and scope_of(principal).vector_store.get_document_metadata(superseded_by, req.claim_id) is None:
             _audit(request, principal, "document_currency", outcome="invalid", filename=filename, claim_id=req.claim_id)
             raise HTTPException(status_code=400, detail="superseded_by names a document that is not in the same scope.")
-        document = runtime.vector_store.set_document_currency(
+        document = scope_of(principal).vector_store.set_document_currency(
             filename, req.claim_id, effective_from=effective_from, effective_to=effective_to, superseded_by=superseded_by)
         if document is None:  # deleted between the lookup and the update
             _audit(request, principal, "document_currency", outcome="not_found", filename=filename, claim_id=req.claim_id)
@@ -639,7 +670,7 @@ def register_routes(app, runtime):
         Phase 4.2: filtered by the claim-level ACL -- adjusters see only claims
         assigned to them; admin/supervisor/siu see all."""
         require_permission_403(principal, "claims:read")
-        claims = runtime._claim_access_policy.filter_claims(principal, claims_source().list_claims())
+        claims = scope_of(principal)._claim_access_policy.filter_claims(principal, claims_source(principal).list_claims())
         return [public_claim(claim) for claim in claims]
 
 
@@ -662,11 +693,11 @@ def register_routes(app, runtime):
         _rate_limit_429(principal)
         try:
             result = purge_claim(
-                vector_store=runtime.vector_store,
-                job_store=runtime.ingestion_job_store,
+                vector_store=scope_of(principal).vector_store,
+                job_store=scope_of(principal).ingestion_job_store,
                 tenant_id=principal.tenant_id,
                 claim_id=claim_id,
-                legal_holds=legal_holds(),
+                legal_holds=legal_holds(principal),
             )
         except LegalHoldError:
             _audit(request, principal, "claim_purge", outcome="held", claim_id=claim_id)
@@ -691,9 +722,9 @@ def register_routes(app, runtime):
         """Returns the durable ingestion job record for an upload (Phase 3.2).
         The frontend polls this while an async upload runs, so the UI reflects
         real pipeline state instead of a fake progress bar. Tenant-guarded: a job
-        whose tenant does not match the configured tenant is not readable."""
+        of another tenant is not readable."""
         try:
-            job = runtime.ingestion_service.get(job_id, principal.tenant_id)
+            job = scope_of(principal).ingestion_service.get(job_id, principal.tenant_id)
             require_permission_403(principal, "documents:read")
             if job.claim_id:
                 require_claim_access_403(principal, job.claim_id)
@@ -707,21 +738,21 @@ def register_routes(app, runtime):
     @app.post("/api/upload")
     def upload_document(request: Request, file: UploadFile = File(...), principal=Depends(get_current_tenant)):  # noqa: B008
         require_permission_403(principal, "documents:upload")
-        principal_key = _acquire_slot(principal, _upload_gate, "upload", runtime.settings.max_concurrent_uploads)
+        slot = _acquire_slot(principal, _upload_gate, "upload", runtime.settings.max_concurrent_uploads)
         try:
             return process_upload(request, file, principal)
         finally:
-            _release_slot(principal_key, _upload_gate, "upload")
+            _release_slot(slot, _upload_gate, "upload")
 
     @app.post("/api/upload-claim-file")
     def upload_claim_document(request: Request, claim_id: str = Form(...), file: UploadFile = File(...), principal=Depends(get_current_tenant)):  # noqa: B008
         require_permission_403(principal, "claims:write")
         require_claim_access_403(principal, claim_id)
-        principal_key = _acquire_slot(principal, _upload_gate, "upload", runtime.settings.max_concurrent_uploads)
+        slot = _acquire_slot(principal, _upload_gate, "upload", runtime.settings.max_concurrent_uploads)
         try:
             return process_upload(request, file, principal, claim_id)
         finally:
-            _release_slot(principal_key, _upload_gate, "upload")
+            _release_slot(slot, _upload_gate, "upload")
 
     def process_upload(request, file, principal, claim_id=None):
 
@@ -753,7 +784,7 @@ def register_routes(app, runtime):
             )
 
         # A new document may be added to a held claim. Replacing one would destroy the held version.
-        if legal_holds().is_held(claim_id) and runtime.vector_store.get_document_metadata(filename, claim_id):
+        if legal_holds(principal).is_held(claim_id) and scope_of(principal).vector_store.get_document_metadata(filename, claim_id):
             _audit(request, principal, "upload", outcome="held", filename=filename, claim_id=claim_id)
             raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL)
 
@@ -769,7 +800,7 @@ def register_routes(app, runtime):
             if not content:
                 _audit(request, principal, "upload", outcome="failed", filename=filename, reason="empty document")
                 raise HTTPException(status_code=400, detail="Document appears to be empty or unreadable.")
-            response = _enqueue_upload(content, filename, file_ext, claim_id=claim_id)
+            response = _enqueue_upload(principal, content, filename, file_ext, claim_id=claim_id)
             _audit(request, principal, "upload", outcome="queued", filename=filename, claim_id=claim_id,
                    job_id=json.loads(response.body)["job_id"])
             return response
@@ -807,7 +838,7 @@ def register_routes(app, runtime):
             # Step 2: Save to vector database (which chunks & embeds hierarchically)
             db_start = time.time()
             file_size = os.path.getsize(tmp_path)
-            doc_id, parent_count = runtime.vector_store.add_document(
+            doc_id, parent_count = scope_of(principal).vector_store.add_document(
                 filename=filename,
                 file_type=file_ext,
                 file_size=file_size,
@@ -827,8 +858,8 @@ def register_routes(app, runtime):
             # committed upload into a 500.
             job = None
             try:
-                job = runtime.ingestion_service.record_result(
-                    tenant_id=runtime.settings.tenant_id,
+                job = scope_of(principal).ingestion_service.record_result(
+                    tenant_id=principal.tenant_id,
                     filename=filename,
                     content=content,
                     document_id=str(doc_id),
@@ -883,7 +914,7 @@ def register_routes(app, runtime):
         except HTTPException:
             _audit(request, principal, "claim_documents", outcome="denied", claim_id=claim_id)
             raise
-        documents = runtime.vector_store.get_claim_documents(claim_id)
+        documents = scope_of(principal).vector_store.get_claim_documents(claim_id)
         _audit(request, principal, "claim_documents", outcome="listed", claim_id=claim_id,
                document_count=len(documents))
         return documents
@@ -909,7 +940,7 @@ def register_routes(app, runtime):
             raise
         if version is not None and version != metadata["document_version"]:
             raise HTTPException(status_code=409, detail="This source has changed. Run the query again.")
-        full_text = runtime.vector_store.get_document_content(filename, claim_id)
+        full_text = scope_of(principal).vector_store.get_document_content(filename, claim_id)
         if not full_text:
             _audit(request, principal, "content", outcome="not_found", filename=filename, claim_id=claim_id)
             raise HTTPException(status_code=404, detail="Document content not found.")
@@ -935,7 +966,7 @@ def register_routes(app, runtime):
             raise
         if version is not None and version != metadata["document_version"]:
             raise HTTPException(status_code=409, detail="This source has changed. Run the query again to view current evidence.")
-        blob_store = getattr(runtime.vector_store, "blob_store", None)
+        blob_store = getattr(scope_of(principal).vector_store, "blob_store", None)
         if blob_store is not None:
             # The scope (claim vs global) is encoded in the blob key; the store
             # resolves it by looking the document up in the DB.
@@ -948,7 +979,7 @@ def register_routes(app, runtime):
             _audit(request, principal, "download", outcome="redirected", filename=filename, claim_id=claim_id)
             return RedirectResponse(url)
         from backend.blob_store import LocalDocumentBlobStore
-        file_path = LocalDocumentBlobStore(runtime.vector_store.storage_dir)._path(metadata.get("storage_key") or filename)
+        file_path = LocalDocumentBlobStore(scope_of(principal).vector_store.storage_dir)._path(metadata.get("storage_key") or filename)
         if not os.path.exists(file_path):
             _audit(request, principal, "download", outcome="not_found", filename=filename, claim_id=claim_id)
             raise HTTPException(status_code=404, detail="File not found.")
@@ -978,12 +1009,12 @@ def register_routes(app, runtime):
             _audit(request, principal, "delete", outcome="not_found" if exc.status_code == 404 else "denied", filename=filename, claim_id=req.claim_id)
             raise
 
-        if legal_holds().is_held(req.claim_id):
+        if legal_holds(principal).is_held(req.claim_id):
             _audit(request, principal, "delete", outcome="held", filename=filename, claim_id=req.claim_id)
             raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL)
 
         if runtime.settings.ingestion_mode == "async":
-            job = runtime.ingestion_service.submit_delete(tenant_id=runtime.settings.tenant_id, filename=filename, claim_id=req.claim_id)
+            job = scope_of(principal).ingestion_service.submit_delete(tenant_id=principal.tenant_id, filename=filename, claim_id=req.claim_id)
             _audit(request, principal, "delete", outcome="queued", filename=filename, claim_id=req.claim_id, job_id=job.job_id)
             return JSONResponse(
                 status_code=202,
@@ -994,7 +1025,7 @@ def register_routes(app, runtime):
                 },
             )
 
-        deleted = runtime.vector_store.delete_document(filename, req.claim_id)
+        deleted = scope_of(principal).vector_store.delete_document(filename, req.claim_id)
         if not deleted:
             _audit(request, principal, "delete", outcome="not_found", filename=filename, claim_id=req.claim_id)
             raise HTTPException(status_code=404, detail="Document not found.")
@@ -1002,8 +1033,8 @@ def register_routes(app, runtime):
         # failure here must not turn the committed delete into a 500.
         job = None
         try:
-            job = runtime.ingestion_service.record_result(
-                tenant_id=runtime.settings.tenant_id,
+            job = scope_of(principal).ingestion_service.record_result(
+                tenant_id=principal.tenant_id,
                 filename=filename,
                 content=b"",
                 claim_id=req.claim_id,
@@ -1018,8 +1049,8 @@ def register_routes(app, runtime):
         # Scrub even when record_result failed: the upload's own job row still
         # names the file.
         try:
-            runtime.ingestion_service.scrub_document(
-                tenant_id=runtime.settings.tenant_id, filename=filename, claim_id=req.claim_id
+            scope_of(principal).ingestion_service.scrub_document(
+                tenant_id=principal.tenant_id, filename=filename, claim_id=req.claim_id
             )
         except Exception as exc:  # noqa: BLE001 -- the delete is already committed
             import logging
@@ -1048,26 +1079,26 @@ def register_routes(app, runtime):
                 raise
             # Fetch the claim record now, so an unreachable claims system is a 503 before any
             # work starts; the router's own lookups then read the cached copy.
-            claims_source().get(req.claim_id)
+            claims_source(principal).get(req.claim_id)
         refusal = decision_refusal(req)
         if refusal is not None:
             _audit(request, principal, "chat", query=req.query, claim_id=req.claim_id, engine=req.engine,
                    sources=[], outcome="completed", **guard_audit_fields(refusal))
             return project_result(request, refusal)
-        principal_key = _acquire_slot(principal, _chat_gate, "chat", runtime.settings.max_concurrent_chat)
+        slot = _acquire_slot(principal, _chat_gate, "chat", runtime.settings.max_concurrent_chat)
         try:
             with llm_deadline_scope(runtime.settings.chat_deadline_seconds):
-                result = runtime.agentic_router.run_query(
+                result = scope_of(principal).agentic_router.run_query(
                     query_text=req.query,
                     claim_id=req.claim_id,
                     engine=req.engine,
                     embedding_engine=runtime._get_embedding_engine(),
-                    vector_store=runtime.vector_store,
+                    vector_store=scope_of(principal).vector_store,
                     reranking_engine=runtime._reranker,
                     llm_client=runtime._llm_client,
                     caps=runtime.settings,
                 )
-                result = provenance_result(guard_result(result, req.claim_id), req.query)
+                result = provenance_result(guard_result(principal, result, req.claim_id), req.query)
                 result = tools_result(conflict_result(result, req.query))
             _audit(
                 request,
@@ -1086,7 +1117,7 @@ def register_routes(app, runtime):
             _audit(request, principal, "chat", outcome="timeout", query=req.query, claim_id=req.claim_id, engine=req.engine)
             raise HTTPException(status_code=504, detail="The answer took too long; try again.") from None
         finally:
-            _release_slot(principal_key, _chat_gate, "chat")
+            _release_slot(slot, _chat_gate, "chat")
 
 
     @app.post("/api/chat/stream", dependencies=[Depends(get_current_tenant)])
@@ -1109,7 +1140,7 @@ def register_routes(app, runtime):
                 raise
             # Fetch the claim record now, so an unreachable claims system is a 503 before any
             # work starts; the router's own lookups then read the cached copy.
-            claims_source().get(req.claim_id)
+            claims_source(principal).get(req.claim_id)
         refusal = decision_refusal(req)
         if refusal is not None:
             _audit(request, principal, "chat", query=req.query, claim_id=req.claim_id, engine=req.engine,
@@ -1118,7 +1149,7 @@ def register_routes(app, runtime):
             payload = f"data: {json.dumps(final)}\n\ndata: [DONE]\n\n"
             return StreamingResponse(iter([payload]), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        principal_key = _acquire_slot(principal, _chat_gate, "chat", runtime.settings.max_concurrent_chat)
+        slot = _acquire_slot(principal, _chat_gate, "chat", runtime.settings.max_concurrent_chat)
         finished = threading.Event()
 
         def _finish(final_event):
@@ -1139,14 +1170,14 @@ def register_routes(app, runtime):
                        outcome="completed" if final_event is not None else "aborted",
                        **guard_audit_fields(final_event or {}))
             finally:
-                _release_slot(principal_key, _chat_gate, "chat")
+                _release_slot(slot, _chat_gate, "chat")
 
         def gen():
             final_event = None
             try:
-                for event in runtime.agentic_router.run_query_stream(
+                for event in scope_of(principal).agentic_router.run_query_stream(
                         query_text=req.query, claim_id=req.claim_id, engine=req.engine,
-                        embedding_engine=runtime._get_embedding_engine(), vector_store=runtime.vector_store,
+                        embedding_engine=runtime._get_embedding_engine(), vector_store=scope_of(principal).vector_store,
                         reranking_engine=runtime._reranker, llm_client=runtime._llm_client, caps=runtime.settings):
                     if event["type"] == "chunk":
                         yield f"data: {json.dumps({'text': event['text']})}\n\n"
@@ -1154,7 +1185,7 @@ def register_routes(app, runtime):
                         # Chunks already streamed cannot be recalled; the final event's answer
                         # replaces the streamed bubble (frontend finalizeStreamingBubble), so a
                         # withheld answer is withdrawn from view once generation completes.
-                        checked = provenance_result(guard_result(event, req.claim_id), req.query)
+                        checked = provenance_result(guard_result(principal, event, req.claim_id), req.query)
                         final_event = project_result(request, tools_result(conflict_result(checked, req.query)))
                         yield f"data: {json.dumps({k: v for k, v in final_event.items() if k != 'type'})}\n\n"
                 yield "data: [DONE]\n\n"
@@ -1181,14 +1212,14 @@ def register_routes(app, runtime):
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-    def _enqueue_upload(content: bytes, filename: str, file_ext: str, claim_id: str | None) -> JSONResponse:
+    def _enqueue_upload(principal, content: bytes, filename: str, file_ext: str, claim_id: str | None) -> JSONResponse:
         """Async-mode upload: stage the source bytes in the blob store, enqueue an
         ingestion job, and return the 202 response the frontend polls against."""
         filename = safe_filename(filename)
         staging_key = f"staging/{uuid.uuid4().hex}/{filename}"
-        runtime._async_blob_store.put(staging_key, content, _content_type(file_ext))
-        job = runtime.ingestion_service.submit(
-            tenant_id=runtime.settings.tenant_id,
+        scope_of(principal)._async_blob_store.put(staging_key, content, _content_type(file_ext))
+        job = scope_of(principal).ingestion_service.submit(
+            tenant_id=principal.tenant_id,
             filename=filename,
             content=content,
             claim_id=claim_id,
@@ -1232,7 +1263,7 @@ def register_routes(app, runtime):
                 _audit(request, principal, "eval_search", outcome="denied", claim_id=req.claim_id, mode=req.mode)
                 raise
         query_emb = runtime._get_embedding_engine().embed_query(req.query)
-        matches = runtime.vector_store.search_similarity(
+        matches = scope_of(principal).vector_store.search_similarity(
             query_emb,
             req.query,
             claim_id=req.claim_id,

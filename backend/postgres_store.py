@@ -145,6 +145,7 @@ class PostgresVectorStore:
         pool_timeout_seconds: float = 10.0,
         vector_search_mode: str = "exact",
         hnsw_candidates: int = 100,
+        shared_pool=None,
     ):
         from backend.rag_engine import STORED_DOCUMENTS_DIR
 
@@ -172,6 +173,9 @@ class PostgresVectorStore:
         self.pool_timeout_seconds = pool_timeout_seconds
         self.vector_search_mode = vector_search_mode
         self.hnsw_candidates = hnsw_candidates
+        # A deployment that serves several tenants passes one SharedTenantPool to all their
+        # stores (backend/tenant_pool.py); it then binds each checkout to this store's tenant.
+        self._shared_pool = shared_pool
         # Created lazily on first use (see _get_pool) so constructing a store
         # that never touches the DB (scripts, offline tests) opens nothing.
         self._pool = None
@@ -262,12 +266,14 @@ class PostgresVectorStore:
         of closing the socket. A starved pool raises `psycopg_pool.PoolTimeout`
         instead of hanging.
         """
-        cm = self._get_pool().connection()
+        cm = (self._shared_pool.connection(self.tenant_id) if self._shared_pool is not None
+              else self._get_pool().connection())
         conn = cm.__enter__()
         return _PooledConnection(cm, conn)
 
     def close(self) -> None:
-        """Closes the pool, if one was ever created. Idempotent."""
+        """Closes this store's own pool, if one was ever created. Idempotent. A shared pool is
+        closed by whoever made it."""
         if self._pool is not None:
             self._pool.close()
             self._pool = None

@@ -3,7 +3,9 @@
 ## What this project does and where untrusted input enters
 ClaimsRAG is a FastAPI service (`backend/api.py`, served by `backend/app.py`) plus a static
 frontend (`frontend/`) for retrieval-augmented question answering over auto-insurance documents.
-All data in the repository is synthetic. One application instance serves one tenant.
+All data in the repository is synthetic. One application instance serves one tenant,
+or the tenants listed in `TENANTS_FILE` (`docs/operations/multi-tenant.md`); the tenant always comes
+from the verified identity.
 
 Untrusted input enters through:
 - HTTP requests to `/api/*`: document upload (`/api/upload`, `/api/upload-claim-file`), document

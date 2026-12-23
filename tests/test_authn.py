@@ -190,6 +190,13 @@ def test_given_token_missing_tenant_claim_when_authenticating_then_denied():
         _oidc(jwks).authenticate(_FakeRequest({"Authorization": f"Bearer {token}"}))
 
 
+def test_given_a_token_naming_several_tenants_when_authenticating_then_denied():
+    private_key, jwks = _make_keypair()
+    token = _mint(private_key, sub="user-1", tenant_id=["tenant-a", "tenant-b"], roles=["adjuster"])
+    with pytest.raises(AuthenticationError, match="single string"):
+        _oidc(jwks).authenticate(_FakeRequest({"Authorization": f"Bearer {token}"}))
+
+
 def test_given_jwks_fetch_failure_when_authenticating_then_denied():
     private_key, _ = _make_keypair()
     token = _mint(private_key)

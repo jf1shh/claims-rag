@@ -128,8 +128,8 @@ jobs:
           compose="docker compose -f deploy/stack/docker-compose.yml"
           $compose up -d || { $compose ps -a; $compose logs --no-color --tail 200; exit 1; }
           $compose run --rm e2e || { $compose ps -a; $compose logs --no-color --tail 200 init app app2 keycloak moto; exit 1; }
-          # Both replicas wrote to one audit log; its hash chain must be intact.
-          $compose exec -T app python scripts/verify_audit_chain.py
+          # Both replicas wrote to one audit log per tenant; every hash chain must be intact.
+          $compose exec -T app python scripts/for_each_tenant.py verify_audit_chain.py
 
       # docs/operations/backup-restore.md, on the database the two replicas just
       # wrote to: dump it, restore it into a second database, and have
@@ -152,7 +152,7 @@ jobs:
           admin=postgresql://postgres:stack-test-superuser-password@postgres:5432
           $compose run --rm --no-deps -T app python scripts/restore_drill.py \
             --source-dsn "$admin/claimsrag" --restored-dsn "$admin/claimsrag_restored"
-          $compose run --rm --no-deps -T app python scripts/reconcile_storage.py
+          $compose run --rm --no-deps -T app python scripts/for_each_tenant.py reconcile_storage.py
 
       - name: Stop the stack
         if: always()

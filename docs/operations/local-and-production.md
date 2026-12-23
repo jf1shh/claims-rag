@@ -1,5 +1,5 @@
 > September 6 hardening: see [current security/data-lifecycle requirements](../../SECURITY.md)
-> and [verification record](../portfolio-hardening.md). One application now enforces one tenant;
+> and [verification record](../portfolio-hardening.md). One application serves one tenant, or several with [`TENANTS_FILE`](multi-tenant.md);
 > Postgres migrations must be upgraded to `head`. Runtime sources use immutable version keys.
 > The older session notes below describe historical setup and measurements.
 
@@ -118,11 +118,11 @@ This image is a development/portfolio-demo profile, same as local SQLite mode (s
 ```bash
 docker compose -f deploy/stack/docker-compose.yml up -d --build
 docker compose -f deploy/stack/docker-compose.yml run --rm e2e
-docker compose -f deploy/stack/docker-compose.yml exec app python scripts/verify_audit_chain.py
+docker compose -f deploy/stack/docker-compose.yml exec app python scripts/for_each_tenant.py verify_audit_chain.py
 docker compose -f deploy/stack/docker-compose.yml down -v
 ```
 
-`e2e.py` goes through the public API and then looks behind it: a missing, malformed or forged token is refused; a correctly signed token for another tenant gets 403; an adjuster cannot upload a guideline or delete; an upload is staged in S3, queued in SQS, indexed by a worker and read back from the other replica; chat (buffered and streamed) answers from the uploaded document through the model endpoint; a download redirects to a presigned URL whose bytes match; the stored object is encrypted with the configured KMS key; both queues end empty; `/metrics` needs its token and carries no tenant, subject or filename; a delete removes the index rows and the object. The audit chain written by both replicas is then verified.
+`e2e.py` goes through the public API and then looks behind it: a missing, malformed or forged token is refused; a correctly signed token for another tenant gets 403; an adjuster cannot upload a guideline or delete; an upload is staged in S3, queued in SQS, indexed by a worker and read back from the other replica; chat (buffered and streamed) answers from the uploaded document through the model endpoint; a download redirects to a presigned URL whose bytes match; the stored object is encrypted with the configured KMS key; both queues end empty; `/metrics` needs its token and carries no tenant, subject or filename; a delete removes the index rows and the object. The stack serves two tenants from the same replicas, and the test checks that neither can list, read, search, change or delete the other's data. The audit chains written by both replicas are then verified.
 
 What it does not prove: emulators accept things AWS would refuse (IAM and KMS key policies, bucket policies, VPC routing, TLS), Keycloak runs in development mode over HTTP, and the model stub says nothing about answer quality (it quotes the retrieved source that best matches the question). Every credential in the Compose file is a fixed test value. Do not deploy from this file.
 
@@ -139,7 +139,7 @@ The API accepts an RS256 access token that carries:
 | `iss` | equals `OIDC_ISSUER` exactly |
 | `aud` | contains `OIDC_CLIENT_ID` |
 | `sub`, `exp` | present |
-| tenant claim (`OIDC_TENANT_CLAIM`, default `tenant_id`) | equals this deployment's `TENANT_ID`; anything else is 403 |
+| tenant claim (`OIDC_TENANT_CLAIM`, default `tenant_id`) | equals this deployment's `TENANT_ID`, or one of the tenants in `TENANTS_FILE`; anything else is 403 |
 | roles claim (`OIDC_ROLES_CLAIM`, default `roles`) | a list (or one string) containing `adjuster`, `supervisor`, `siu` or `admin`; other values are ignored |
 
 The signing keys are found through the issuer's discovery document (`<issuer>/.well-known/openid-configuration`, `jwks_uri`) since 2026-12-04; the document must name the same issuer. Set `OIDC_JWKS_URL` only for an issuer without discovery. Keys are cached for `OIDC_CACHE_TTL_SECONDS` and refetched on an unknown key id (rotation).
@@ -148,7 +148,7 @@ Keycloak does not issue those claims by default. The realm file shows the three 
 
 - an **Audience** mapper adding the client id to `aud` (Keycloak access tokens otherwise name `account` or nothing);
 - a **User Realm Role** mapper writing realm roles to a top-level, multivalued `roles` claim (the default is nested under `realm_access.roles`);
-- a mapper for `tenant_id`. The realm uses a hardcoded claim per client, which fits one deployment per tenant; a user-attribute mapper works too.
+- a mapper for `tenant_id`. The realm uses a hardcoded claim per client, so each tenant has its own client. A user-attribute mapper works too, if users cannot edit the attribute.
 
 `sub` in a Keycloak token is the user's id (a UUID), not the username. Claim assignments in `CLAIM_ACLS_FILE` are matched against `sub`, so list those ids there. The same three requirements apply to Entra ID (app roles emit `roles`; `tid` can serve as the tenant claim) and Okta (a custom claim for roles and tenant on the authorization server).
 
@@ -248,7 +248,7 @@ Defaults are in `.env.example`; values are read once at startup.
 - **Embedding model record**: each document records the model that embedded it, and outside development the application refuses to start while documents recorded with another model than the configured one remain. `scripts/reembed_documents.py` reports them, and with `--apply` re-embeds them in place. `GET /api/status` shows the counts. Run `alembic upgrade head` (revision `0007`) before starting a version that has it. See [model-register.md](../governance/model-register.md).
 - **Existing local state is not migrated.** Job rows expire after `JOB_RETENTION_DAYS` anyway; keep the old `audit.log.jsonl` as its own archived record.
 - **Still per node, by design**: the chat and upload concurrency caps (`MAX_CONCURRENT_*`) protect one node's CPU and LLM slots; the reranker batch queue; the JWKS and model-list caches. The in-process ingestion queue is per node too, which is why production async ingestion requires SQS.
-- **Still one tenant per process**: `TENANT_ID` is fixed at startup. Serving several tenants means one deployment (or one set of replicas) per tenant against the same database; row-level security keeps them apart.
+- **Tenants**: a deployment serves `TENANT_ID`, or every tenant listed in `TENANTS_FILE`. See [multi-tenant.md](multi-tenant.md).
 
 ## Purging a claim
 

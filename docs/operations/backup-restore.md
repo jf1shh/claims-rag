@@ -79,7 +79,7 @@ With `--allow-older` the row-for-row comparison is replaced by the check that ma
 
 ### After a restore: reconcile the index with storage
 
-The database and the bucket are restored separately, so they can disagree. Run this per tenant (it uses `TENANT_ID`), with the same configuration as the application:
+The database and the bucket are restored separately, so they can disagree. Run this per tenant (it uses `TENANT_ID`), with the same configuration as the application. With `TENANTS_FILE`, `python scripts/for_each_tenant.py reconcile_storage.py` checks every tenant:
 
 ```bash
 python scripts/reconcile_storage.py                    # exit 1 if a source document is missing

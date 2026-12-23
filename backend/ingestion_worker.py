@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from backend import metrics as metrics_module
 from backend import tracing as tracing_module
@@ -104,7 +104,89 @@ class _VisibilityHeartbeat:
                 logger.warning("claim renewal failed for job %s", self._job_id, exc_info=True)
 
 
-class IngestionWorker:
+class _PollingWorker:
+    """The queue-polling loop shared by the one-tenant worker and the dispatcher for several."""
+
+    def __init__(self, queue: Queue, poll_interval_seconds: float):
+        self.queue = queue
+        self.poll_interval_seconds = poll_interval_seconds
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._stats = {field: 0 for field in STATS_FIELDS}
+
+    def process_message(self, message: QueueMessage) -> str:
+        raise NotImplementedError
+
+    def _maybe_sweep_jobs(self) -> None:
+        raise NotImplementedError
+
+    def stats(self) -> dict[str, int]:
+        """Snapshot of the worker's job-metrics counters (thread-safe)."""
+        with self._lock:
+            return dict(self._stats)
+
+    # ------------------------------------------------------------------ #
+    # Run loops
+    # ------------------------------------------------------------------ #
+
+    def run_once(self) -> int:
+        """Processes every currently-visible message; returns how many were handled."""
+        self._maybe_sweep_jobs()
+        handled = 0
+        while True:
+            message = self.queue.dequeue()
+            if message is None:
+                return handled
+            self.process_message(message)
+            handled += 1
+
+    def run_forever(self, stop_event: threading.Event | None = None) -> None:
+        """Polls the queue until the stop event is set (blocking).
+
+        A poll that raises never ends the loop. The queue or the database can be unreachable
+        for a while (a network blip, throttling, a queue that is created after this process
+        starts), and this thread is the only thing that ingests on this replica: if it died,
+        uploads would sit in `queued` while the replica still reported ready. A message that
+        was being handled when the error happened reappears after its visibility timeout.
+        """
+        stop = stop_event or self._stop_event
+        failures = 0
+        while not stop.is_set():
+            delay = self.poll_interval_seconds
+            try:
+                self.run_once()
+                if failures:
+                    logger.info("ingestion worker recovered after %d failed poll(s)", failures)
+                failures = 0
+            except Exception as exc:  # noqa: BLE001 -- see the docstring: nothing may end this loop
+                failures += 1
+                with self._lock:
+                    self._stats["poll_failures"] += 1
+                delay = max(delay, min(_MAX_POLL_BACKOFF_SECONDS, self.poll_interval_seconds * 2 ** min(failures, 10)))
+                logger.error("ingestion worker poll failed (%s), attempt %d; retrying in %.0f s",
+                             type(exc).__name__, failures, delay, exc_info=failures == 1)
+            stop.wait(delay)
+
+    def start(self) -> None:
+        """Starts a background polling thread (useful for local dev)."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self.run_forever, kwargs={"stop_event": self._stop_event}, daemon=True, name="ingestion-worker"
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Stops the background thread and waits for it to exit."""
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+            self._thread = None
+
+
+class IngestionWorker(_PollingWorker):
     """Consumes ingestion messages and indexes their documents.
 
     Pipeline per message: fetch source bytes from the blob store -> parse to
@@ -168,14 +250,13 @@ class IngestionWorker:
         self.ocr_fallback_mode = ocr_fallback_mode
         self.ocr_fallback_python = ocr_fallback_python
         self.ocr_fallback_timeout_seconds = ocr_fallback_timeout_seconds
-        self.queue = queue
+        super().__init__(queue, poll_interval_seconds)
         self.vector_store = vector_store
         self.blob_store = blob_store
         self._embedding_engine_factory = embedding_engine_factory
         self.job_store = job_store
         self.max_retries = max_retries
         self.backoff_base_seconds = backoff_base_seconds
-        self.poll_interval_seconds = poll_interval_seconds
         self._heartbeat_interval_seconds = heartbeat_interval_seconds
         self._tenant_id = tenant_id
         self._job_retention_days = job_retention_days
@@ -185,10 +266,6 @@ class IngestionWorker:
         # its own claim, while a different worker's claim is a different
         # token and must wait out the lease.
         self._worker_id = uuid.uuid4().hex
-        self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
-        self._stats = {field: 0 for field in STATS_FIELDS}
         self._metrics: Any | None = None
         self._tracing: Any | None = None
 
@@ -247,11 +324,6 @@ class IngestionWorker:
             self._stats[field] += 1
         return outcome
 
-    def stats(self) -> dict[str, int]:
-        """Snapshot of the worker's job-metrics counters (thread-safe)."""
-        with self._lock:
-            return dict(self._stats)
-
     def _start_heartbeat(self, message: QueueMessage) -> _VisibilityHeartbeat | None:
         """No heartbeat when the queue has no visibility timeout (in-process
         loopback, or a third-party queue that doesn't expose one)."""
@@ -298,6 +370,12 @@ class IngestionWorker:
 
     def _handle(self, message: QueueMessage) -> str:
         payload = message.payload
+        if self._tenant_id is not None and payload.get("tenant_id") not in (None, self._tenant_id):
+            # Two deployments pointed at one queue. This worker's store is another tenant's:
+            # carrying the message out would delete or index a document in the wrong corpus.
+            logger.error("queued message belongs to another tenant; dead-lettered")
+            self.queue.dead_letter(message)
+            return MALFORMED
         action = payload.get("action", "ingest")
         if action == "delete":
             return self._process_delete(message)
@@ -643,64 +721,51 @@ class IngestionWorker:
         except Exception:
             logger.warning("job retention sweep failed; continuing", exc_info=True)
 
-    # ------------------------------------------------------------------ #
-    # Run loops
-    # ------------------------------------------------------------------ #
 
-    def run_once(self) -> int:
-        """Processes every currently-visible message; returns how many were handled."""
-        self._maybe_sweep_jobs()
-        handled = 0
-        while True:
-            message = self.queue.dequeue()
-            if message is None:
-                return handled
-            self.process_message(message)
-            handled += 1
+class TenantIngestionWorker(_PollingWorker):
+    """One polling loop for a deployment that serves several tenants (`TENANTS_FILE`).
 
-    def run_forever(self, stop_event: threading.Event | None = None) -> None:
-        """Polls the queue until the stop event is set (blocking).
+    Every tenant has its own `IngestionWorker`, built on that tenant's document store, object
+    prefix and job records. This class only reads the queue and hands each message to the worker
+    of the tenant it names, so no processing code ever holds two tenants' stores.
 
-        A poll that raises never ends the loop. The queue or the database can be unreachable
-        for a while (a network blip, throttling, a queue that is created after this process
-        starts), and this thread is the only thing that ingests on this replica: if it died,
-        uploads would sit in `queued` while the replica still reported ready. A message that
-        was being handled when the error happened reappears after its visibility timeout.
-        """
-        stop = stop_event or self._stop_event
-        failures = 0
-        while not stop.is_set():
-            delay = self.poll_interval_seconds
-            try:
-                self.run_once()
-                if failures:
-                    logger.info("ingestion worker recovered after %d failed poll(s)", failures)
-                failures = 0
-            except Exception as exc:  # noqa: BLE001 -- see the docstring: nothing may end this loop
-                failures += 1
-                with self._lock:
-                    self._stats["poll_failures"] += 1
-                delay = max(delay, min(_MAX_POLL_BACKOFF_SECONDS, self.poll_interval_seconds * 2 ** min(failures, 10)))
-                logger.error("ingestion worker poll failed (%s), attempt %d; retrying in %.0f s",
-                             type(exc).__name__, failures, delay, exc_info=failures == 1)
-            stop.wait(delay)
+    A message that names no tenant, or one this deployment does not serve, is dead-lettered.
+    There is no default tenant to fall back to: guessing would file one tenant's document, or
+    carry out its delete, in another's corpus.
+    """
 
-    def start(self) -> None:
-        """Starts a background polling thread (useful for local dev)."""
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self.run_forever, kwargs={"stop_event": self._stop_event}, daemon=True, name="ingestion-worker"
-        )
-        self._thread.start()
+    def __init__(self, queue: Queue, workers: Mapping[str, IngestionWorker], poll_interval_seconds: float = 1.0):
+        super().__init__(queue, poll_interval_seconds)
+        self._workers = dict(workers)
 
-    def stop(self, timeout: float = 5.0) -> None:
-        """Stops the background thread and waits for it to exit."""
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
-            self._thread = None
+    def instrument(self, *, metrics: Any | None = None, tracing: Any | None = None) -> None:
+        for worker in self._workers.values():
+            worker.instrument(metrics=metrics, tracing=tracing)
+
+    def process_message(self, message: QueueMessage) -> str:
+        payload = message.payload if isinstance(message.payload, dict) else {}
+        tenant_id = payload.get("tenant_id")
+        worker = self._workers.get(tenant_id) if isinstance(tenant_id, str) else None
+        if worker is not None:
+            return worker.process_message(message)
+        logger.error("queued message names no tenant of this deployment; dead-lettered")
+        self.queue.dead_letter(message)
+        with self._lock:
+            self._stats["processed"] += 1
+            self._stats["malformed"] += 1
+        return MALFORMED
+
+    def stats(self) -> dict[str, int]:
+        """The counters of every tenant's worker added up. Never per tenant: they become metrics."""
+        total = super().stats()
+        for worker in self._workers.values():
+            for name, value in worker.stats().items():
+                total[name] += value
+        return total
+
+    def _maybe_sweep_jobs(self) -> None:
+        for worker in self._workers.values():
+            worker._maybe_sweep_jobs()
 
 
 def build_ingestion_worker(

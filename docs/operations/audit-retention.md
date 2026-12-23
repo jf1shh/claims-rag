@@ -18,7 +18,7 @@ Events deleted any other way leave the first remaining event linked to nothing, 
 
 ## The steps
 
-Run them with the application's configuration (`TENANT_ID`, `POSTGRES_DSN`, `STATE_STORE=postgres`), once per tenant.
+Run them with the application's configuration (`TENANT_ID`, `POSTGRES_DSN`, `STATE_STORE=postgres`), once per tenant. With `TENANTS_FILE`, set `TENANT_ID` for each run, or use `scripts/for_each_tenant.py` where the same arguments fit every tenant ([multi-tenant.md](multi-tenant.md)).
 
 ```bash
 # 1. Archive events older than seven years. Deletes nothing.

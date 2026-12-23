@@ -17,6 +17,7 @@ data:
   APP_ENV: production
   SIMULATION_MODE: "false"
   LOG_FORMAT: json
+  # For several tenants, also mount a tenants file and set TENANTS_FILE: docs/operations/multi-tenant.md
   TENANT_ID: CHANGE-ME
   CORS_ORIGINS: https://CHANGE-ME.example.com
   # State shared by every replica

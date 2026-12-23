@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 from urllib.parse import urlparse
 
+
+if TYPE_CHECKING:
+    from backend.tenant_registry import TenantConfig
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -83,6 +86,10 @@ class Settings:
     state_store: str = "local"
     state_pool_max_size: int = 5
     tenant_id: str = "local-development"
+    # TENANTS_FILE: every tenant this deployment serves (backend/tenant_registry.py). Empty means
+    # only `tenant_id`. Otherwise these settings are the ones of `tenant_id`, which is one of
+    # them, and `for_tenant` gives another's.
+    tenants: tuple[TenantConfig, ...] = ()
     object_storage_provider: str = "filesystem"
     object_storage_bucket: str | None = None
     s3_region: str = "us-east-1"
@@ -178,6 +185,9 @@ class Settings:
     max_concurrent_chat: int = 8
     max_concurrent_uploads: int = 4
     max_concurrent_per_principal: int = 2
+    # TENANTS_FILE only: the part of the chat slots, and of the upload slots, one tenant may hold,
+    # so a busy tenant cannot take every slot from the others.
+    max_tenant_concurrency_share: float = 0.75
     max_query_chars: int = 10_000
     max_top_k: int = 50
     request_timeout_seconds: int = 120
@@ -279,7 +289,7 @@ class Settings:
             for host in env.get("ALLOWED_HOSTS", default_allowed_hosts).split(",")
             if host.strip()
         )
-        return cls(
+        settings = cls(
             app_env=app_env,
             log_level=env.get("LOG_LEVEL", "INFO").strip().upper(),
             cors_origins=origins,
@@ -362,6 +372,9 @@ class Settings:
             max_concurrent_chat=_int(env.get("MAX_CONCURRENT_CHAT"), 8, "MAX_CONCURRENT_CHAT"),
             max_concurrent_uploads=_int(env.get("MAX_CONCURRENT_UPLOADS"), 4, "MAX_CONCURRENT_UPLOADS"),
             max_concurrent_per_principal=_int(env.get("MAX_CONCURRENT_PER_PRINCIPAL"), 2, "MAX_CONCURRENT_PER_PRINCIPAL"),
+            max_tenant_concurrency_share=_float(
+                env.get("MAX_TENANT_CONCURRENCY_SHARE"), 0.75, "MAX_TENANT_CONCURRENCY_SHARE"
+            ),
             max_query_chars=_int(env.get("MAX_QUERY_CHARS"), 10_000, "MAX_QUERY_CHARS"),
             max_top_k=_int(env.get("MAX_TOP_K"), 50, "MAX_TOP_K"),
             request_timeout_seconds=_int(env.get("REQUEST_TIMEOUT_SECONDS"), 120, "REQUEST_TIMEOUT_SECONDS"),
@@ -414,6 +427,13 @@ class Settings:
                 if domain.strip()
             ),
         )
+        if not (env.get("TENANTS_FILE") or "").strip():
+            return settings
+        from backend.tenant_registry import load_tenants
+
+        settings = replace(settings, tenants=load_tenants(Path(env["TENANTS_FILE"].strip()).expanduser(), settings, env))
+        # An unlisted TENANT_ID is refused by validate_for_environment.
+        return settings.for_tenant(settings.tenant_id) if settings.tenant_id in settings.tenant_ids else settings
 
     @property
     def resolved_claims_source(self) -> str:
@@ -423,7 +443,54 @@ class Settings:
             return self.claims_source
         return "demo" if self.app_env in {"development", "test"} else "none"
 
+    @property
+    def multi_tenant(self) -> bool:
+        return bool(self.tenants)
+
+    @property
+    def tenant_ids(self) -> tuple[str, ...]:
+        """Every tenant this deployment serves."""
+        return tuple(tenant.tenant_id for tenant in self.tenants) or (self.tenant_id,)
+
+    def for_tenant(self, tenant_id: str) -> Settings:
+        """These settings as they apply to one of the deployment's tenants."""
+        if tenant_id == self.tenant_id and not self.tenants:
+            return self
+        for tenant in self.tenants:
+            if tenant.tenant_id == tenant_id:
+                return replace(self, **{item.name: getattr(tenant, item.name) for item in fields(tenant)})
+        raise ValueError(f"{tenant_id!r} is not a tenant of this deployment")
+
+    @property
+    def tenant_concurrency_share(self) -> float:
+        """The part of the chat and upload slots one tenant may hold at once: all of them for a
+        single tenant, `MAX_TENANT_CONCURRENCY_SHARE` when the slots are shared."""
+        return self.max_tenant_concurrency_share if self.multi_tenant else 1.0
+
     def validate_for_environment(self) -> None:
+        """Raises ValueError for a configuration that cannot work or is not safe to run."""
+        if not self.multi_tenant:
+            self._validate()
+            return
+        if self.tenant_id not in self.tenant_ids:
+            raise ValueError(
+                f"TENANT_ID ({self.tenant_id!r}) must be one of the tenants in TENANTS_FILE: it is the one that "
+                "the command-line scripts and the MCP server work on")
+        if self.vector_store != "postgres" or self.state_store != "postgres":
+            raise ValueError(
+                "TENANTS_FILE needs VECTOR_STORE=postgres and STATE_STORE=postgres: the SQLite and local stores "
+                "have no tenant separation")
+        if self.object_storage_provider != "s3" and self.app_env not in {"development", "test"}:
+            raise ValueError("TENANTS_FILE needs OBJECT_STORAGE_PROVIDER=s3 outside development and test")
+        if self.max_tenant_concurrency_share > 1:
+            raise ValueError("MAX_TENANT_CONCURRENCY_SHARE must be at most 1")
+        for tenant_id in self.tenant_ids:
+            try:
+                self.for_tenant(tenant_id)._validate()
+            except ValueError as exc:
+                raise ValueError(f"tenant {tenant_id!r}: {exc}") from exc
+
+    def _validate(self) -> None:
         if self.app_env not in {"development", "test", "staging", "production"}:
             raise ValueError("APP_ENV must be development, test, staging, or production")
         if not self.cors_origins:

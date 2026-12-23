@@ -31,7 +31,7 @@ python scripts/expire_documents.py --older-than-days 2555
 python scripts/expire_documents.py --older-than-days 2555 --require-status closed --apply
 ```
 
-`2555` (seven years) is an example, not a recommendation. Run it once per tenant with the application's configuration, from a scheduler you control. The output is JSON: keep it with your records of disposal.
+`2555` (seven years) is an example, not a recommendation. Run it once per tenant with the application's configuration, from a scheduler you control; with `TENANTS_FILE`, `scripts/for_each_tenant.py` runs it for each. The output is JSON: keep it with your records of disposal.
 
 - The age of a claim is the upload date of its **newest** document. One recent upload keeps the whole claim.
 - `--require-status` asks the claims system (`CLAIMS_SOURCE`) for each candidate's status. A claim it does not know is skipped. If it cannot be reached, the run stops before deleting anything.
@@ -88,7 +88,7 @@ When a hold is placed, also suspend the lifecycle rules and backup expiry that c
 
 ## Limits
 
-- The holds file is per deployment, which means per tenant. There is no API to place a hold; that is deliberate, since a hold placed through the application could be released through it.
+- The holds file is per tenant: `LEGAL_HOLDS_FILE` for a deployment with one tenant, `legal_holds_file` in [`TENANTS_FILE`](../operations/multi-tenant.md) for several. There is no API to place a hold; that is deliberate, since a hold placed through the application could be released through it.
 - The retention run has been exercised in CI against SQLite and Postgres with an S3 emulator, not against a production corpus. Run it without `--apply` first and read the report.
 - Nothing here is legal advice. The schedule is a template for the insurer's records policy to fill in.
 

@@ -212,6 +212,9 @@ class OIDCAuthenticator(Authenticator):
         tenant_id = payload.get(self.tenant_claim)
         if not subject or not tenant_id:
             raise AuthenticationError("token missing subject or tenant claim")
+        if not isinstance(tenant_id, str):
+            # An identity belongs to one tenant. A list (a multivalued mapper) does not name one.
+            raise AuthenticationError("tenant claim must be a single string")
         raw_roles = payload.get(self.roles_claim) or []
         if isinstance(raw_roles, str):
             raw_roles = [raw_roles]

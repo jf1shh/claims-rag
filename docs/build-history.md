@@ -1786,3 +1786,26 @@ or before a footnote hide a planted label. The revised check uses the local text
 Conflict detection now compares known quantity families, preserves unknown labels for comparison,
 and converts units before comparing thresholds. Offline tests cover the original held-out excerpts,
 query handling and withheld answers across chat, streaming and MCP.
+
+## 2026-12-23 — Several tenants in one deployment
+
+Added `TENANTS_FILE`, per-tenant components, a shared Postgres pool that binds the tenant at each
+checkout, tenant dispatch in the ingestion worker, and `scripts/for_each_tenant.py`. The two-tenant
+tests use a Postgres role that row-level security applies to. A superuser would pass them even with
+the policies missing.
+
+| Check (Linux, fake embedder, no model downloads) | Result |
+|---|---|
+| `pytest tests/` with Postgres, in two halves on two databases | 2363 passed, 1 skipped, 1 xfailed |
+| Emulated stack as local processes, two tenants | 90 checks passed |
+| Emulated stack as local processes, one tenant | 68 checks passed |
+| Foundation gates, parity runner | Passed |
+
+Five deliberate breaks were each caught by `tests/test_multi_tenant.py`: chat reading the deployment's
+store, no reset on connection return, a fallback worker for messages with no tenant, tenants sharing
+one configuration, and a transaction-local tenant setting.
+
+### Debugging History
+
+- **The first two-tenant tests expected claim files in the document list.** `GET /api/documents` and the status count cover global documents only. The expectations were wrong; the application was unchanged.
+- **The image workflow test looked for `python scripts/reconcile_storage.py`.** The Compose step now runs it through `for_each_tenant.py`. The test accepts both forms.
