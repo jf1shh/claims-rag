@@ -43,7 +43,7 @@ The default title comes from `docs/release.json`. Run the command with an accoun
 
 ## The container image
 
-Publishing the release starts `.github/workflows/release-image.yml`. There is no extra command. About half an hour later the release has a signed image with an SBOM at `ghcr.io/jf1shh/claims-rag:<version>`. Follow it with `gh run list --workflow release-image.yml --limit 3`, then run the commands in [verify-release-image.md](operations/verify-release-image.md) once.
+Publishing the release starts `.github/workflows/release-image.yml`. There is no extra command. About 15 minutes later the release has a signed image with an SBOM at `ghcr.io/jf1shh/claims-rag:<version>`. Follow it with `gh run list --workflow release-image.yml --limit 3`, then run the commands in [verify-release-image.md](operations/verify-release-image.md) once.
 
 If the run fails, no version tag was published. Re-run it from the Actions page, or use `gh workflow run release-image.yml --ref vX.Y.Z`. A fix to the workflow itself needs a new version, because a release runs the workflow file from its own tag. A published version is never overwritten.
 

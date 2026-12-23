@@ -555,7 +555,7 @@ def cmd_release(args) -> int:
     if ok:
         print(f"\nPublished: {data.get('html_url')}")
         if not args.draft:
-            print("The signed container image follows in about half an hour: "
+            print("The signed container image follows in about 15 minutes: "
                   f"https://github.com/{repo}/actions/workflows/release-image.yml")
     return 0
 
