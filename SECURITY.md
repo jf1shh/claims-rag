@@ -127,6 +127,13 @@ admin can purge a whole claim (`DELETE /api/claims/{claim_id}` or `scripts/purge
 deletes its documents and job rows and records one audit event with counts. Terminal job rows
 expire after `JOB_RETENTION_DAYS` (default 30). Audit events are kept.
 
+## Release images
+
+Releases after v2.2.0 publish a container image that is signed by the release workflow and carries a
+signed SBOM. [Verify both](docs/operations/verify-release-image.md) before deploying, and deploy by
+digest. The signing identity is short-lived and tied to the workflow and tag, so there is no signing
+key to store or leak. Only the job that publishes can request it, and that job builds nothing.
+
 ## Reporting
 
 Use a private repository security advisory or contact the maintainer privately. Include impact,

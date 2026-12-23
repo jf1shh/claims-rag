@@ -15,6 +15,19 @@ on:
   schedule:
     - cron: "23 6 * * 1"
   workflow_dispatch:
+  # release-image.yml runs these same jobs on a release tag, then publishes the
+  # exact image they tested. Nothing in this file can push outside the runner.
+  workflow_call:
+    inputs:
+      export-image:
+        description: Keep the tested image and its SBOM as the artifact `release-image`
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -75,6 +88,7 @@ jobs:
       - name: Pull the production stack's emulator images
         run: |
           docker compose -f deploy/stack/docker-compose.yml pull postgres moto keycloak llm
+          docker pull registry:2 # the publishing rehearsal's throwaway registry
           # Used by the Kubernetes step below; both ship with the hosted runner.
           kind version
           kubectl version --client
@@ -245,3 +259,73 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+
+      # The software bill of materials: every Debian and Python package in the image.
+      - name: Write the SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: spdx-json
+          output: sbom.spdx.json
+          skip-setup-trivy: true
+
+      - name: SBOM lists the operating system and Python packages
+        run: |
+          jq -r '"\(.spdxVersion), \(.packages | length) packages"' sbom.spdx.json
+          for package in torch fastapi sentence-transformers dpkg; do
+            jq -e --arg name "$package" 'any(.packages[]; .name == $name and (.versionInfo // "") != "")' \
+              sbom.spdx.json > /dev/null || { echo "The SBOM does not list $package."; exit 1; }
+          done
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      # scripts/publish_image.sh is what publishes a release. Here it runs against a
+      # registry on this runner with a throwaway key, so a broken publish shows up in
+      # a pull request instead of on release day. Not covered: signing in to
+      # ghcr.io and keyless signing, which only release-image.yml may do.
+      - name: Rehearse publishing, signing and verification
+        env:
+          SOURCE_IMAGE: ${{ env.IMAGE }}
+          IMAGE_REPO: localhost:5000/claims-rag
+          VERSION: v0.0.0-rehearsal
+          BUILD_TAG: build-rehearsal
+          SBOM: sbom.spdx.json
+          COSIGN_PASSWORD: ""
+        run: |
+          docker run -d --name rehearsal-registry -p 127.0.0.1:5000:5000 registry:2
+          for _ in $(seq 30); do curl -fsS http://localhost:5000/v2/ > /dev/null && break; sleep 1; done
+          keys="$(mktemp -d)"
+          cosign generate-key-pair --output-key-prefix "$keys/rehearsal"
+          export REHEARSAL_KEY="$keys/rehearsal.key" REHEARSAL_PUB="$keys/rehearsal.pub"
+          scripts/publish_image.sh
+          # What a customer reads back is the SBOM that was written above.
+          cosign verify-attestation --key "$REHEARSAL_PUB" --rekor-threshold=0 --type spdxjson "$IMAGE_REPO:$VERSION" \
+            | jq -r '.payload | @base64d | fromjson | .predicate' > attested.json
+          diff <(jq -S . attested.json) <(jq -S . "$SBOM") > /dev/null || { echo "The attested SBOM differs."; exit 1; }
+          if scripts/publish_image.sh; then echo "A published version was overwritten."; exit 1; fi
+          docker tag registry:2 "$IMAGE_REPO:unsigned"
+          docker push --quiet "$IMAGE_REPO:unsigned"
+          if cosign verify --key "$REHEARSAL_PUB" --rekor-threshold=0 "$IMAGE_REPO:unsigned"; then
+            echo "An unsigned image passed verification."; exit 1
+          fi
+          docker rm -f rehearsal-registry
+          rm -rf "$keys"
+
+      - name: Save the tested image
+        if: inputs.export-image
+        run: docker save --platform linux/amd64 "$IMAGE" -o image.tar
+
+      - name: Hand the tested image to the publish job
+        if: inputs.export-image
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-image
+          path: |
+            image.tar
+            sbom.spdx.json
+          compression-level: 1
+          retention-days: 3
+          if-no-files-found: error

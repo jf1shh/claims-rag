@@ -6,6 +6,15 @@
 
 The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
 
+### December 23, 2026: signed release images
+
+Publishing a GitHub release now also publishes its container image to `ghcr.io/jf1shh/claims-rag`, signed, with a signed SBOM ([workflow](../.github/workflows/release-image.yml), [customer guide](operations/verify-release-image.md)). The published image is the one the full image workflow tested on that tag. Signing is keyless through Sigstore, so no key is stored.
+
+- **Checked**: every pull request rehearses the push, signature, SBOM attestation and verification against a registry on the runner, plus `tests/test_release_image.py`.
+- **Not proven yet**: signing in to ghcr.io and keyless signing. Only a real release can run them. If either fails, no version tag is published.
+- **Owner's decision**: public or private package. Until it is made the workflow stops before building, because the first push from this public repository would make the package public for good ([steps](release-checklist.md#the-container-image)).
+- **Not included**: arm64 images, an admission policy for clusters.
+
 ### December 21, 2026
 
 The answer checks now compare equivalent units and threshold wording and flag planted reference

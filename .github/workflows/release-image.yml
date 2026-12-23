@@ -1,0 +1,116 @@
+name: release-image
+
+# Publishing a GitHub release publishes its container image. Nothing else to run:
+#
+#   gate     the tag is a version, and the registry package has the visibility
+#            the owner chose (scripts/release_image_gate.py)
+#   test     image.yml, unchanged: build, start, end-to-end stack, Kubernetes, scan, SBOM
+#   publish  push that exact image to ghcr.io, sign it, attach the SBOM, verify
+#
+# Only `publish` can write packages or obtain a signing identity, and it builds
+# nothing. The version tag is added last, so a tag that exists is a signed release.
+#
+# A failed run published no version: use "Re-run jobs", or
+#   gh workflow run release-image.yml --ref vX.Y.Z
+# Customers verify the result with docs/operations/verify-release-image.md, which
+# names this file: renaming it changes the signing identity they check.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag and the package's visibility
+        env:
+          # Repository variable: `private` (also when unset) or `public`.
+          RELEASE_IMAGE_VISIBILITY: ${{ vars.RELEASE_IMAGE_VISIBILITY }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_image_gate.py
+
+  test:
+    needs: gate
+    uses: ./.github/workflows/image.yml
+    with:
+      export-image: true
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless signing
+    steps:
+      # This job holds the publishing rights, so every action is pinned to a commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-image
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Load the tested image
+        run: docker load -i image.tar
+
+      - name: Sign in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Publish, sign and verify
+        id: publish
+        env:
+          SOURCE_IMAGE: claimsrag:ci
+          VERSION: ${{ github.ref_name }}
+          BUILD_TAG: build-${{ github.run_id }}-${{ github.run_attempt }}
+          SBOM: sbom.spdx.json
+          CERT_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: scripts/publish_image.sh
+
+      - name: Sign out
+        if: always()
+        run: docker logout ghcr.io || true
+
+      - name: Summary
+        env:
+          VERSION: ${{ github.ref_name }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          {
+            echo "### Published $VERSION"
+            echo
+            echo "\`$IMAGE_REPO:$VERSION\`"
+            echo
+            echo "\`$IMAGE_REPO@$DIGEST\`"
+            echo
+            echo "[How to verify it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$VERSION/docs/operations/verify-release-image.md)"
+          } >> "$GITHUB_STEP_SUMMARY"

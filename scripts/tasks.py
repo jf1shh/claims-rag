@@ -554,6 +554,9 @@ def cmd_release(args) -> int:
     ok, data = gh_json(f"repos/{repo}/releases/tags/{version}")
     if ok:
         print(f"\nPublished: {data.get('html_url')}")
+        if not args.draft:
+            print("The signed container image follows in about half an hour: "
+                  f"https://github.com/{repo}/actions/workflows/release-image.yml")
     return 0
 
 
