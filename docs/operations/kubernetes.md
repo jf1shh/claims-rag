@@ -19,9 +19,9 @@ Status (2026-12-04): proven on a single-node kind cluster against emulators. Not
 
 ## Installing it
 
-1. Push the image to your registry (`docker build -t <registry>/claimsrag:<version> .`).
+1. Pick the image: a published release, checked and pinned by digest as in [verify-release-image.md](verify-release-image.md), or your own build pushed to your registry (`docker build -t <registry>/claimsrag:<version> .`).
 2. Create an overlay next to `overlays/kind` with:
-   - `images:` naming your registry and tag;
+   - `images:` naming the image and its digest (or your registry and tag);
    - a patch for `claimsrag-config` replacing every `CHANGE-ME`;
    - `CLAIMS_SOURCE: http` and `CLAIMS_API_URL` in the same patch when you have a claims-system adapter (the base ships `none`: document-only claims; see [claims-source.md](claims-source.md));
    - nothing for the emulators (`emulators.yaml`, `aws-init-job.yaml` and the two `*_ENDPOINT_URL` keys are test-only).

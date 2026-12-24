@@ -388,8 +388,9 @@ def cmd_eval_entry(args) -> int:
 # ---------------------------------------------------------------- release
 
 def normalise_version(raw: str) -> str | None:
-    match = re.fullmatch(r"v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)", raw.strip())
-    return f"v{match.group(1)}" if match else None
+    match = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)", raw.strip())
+    version = f"v{match.group(1)}" if match else None
+    return version if version and len(version) <= 128 else None  # the version is also an image tag
 
 
 def unfinished_checks(check_runs: list[dict]) -> list[str]:
@@ -554,6 +555,9 @@ def cmd_release(args) -> int:
     ok, data = gh_json(f"repos/{repo}/releases/tags/{version}")
     if ok:
         print(f"\nPublished: {data.get('html_url')}")
+        if not args.draft:
+            print("The signed container image follows in about 15 minutes: "
+                  f"https://github.com/{repo}/actions/workflows/release-image.yml")
     return 0
 
 
