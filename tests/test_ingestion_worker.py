@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend.blob_store import LocalDocumentBlobStore
-from backend.ingestion import IngestionStatus
+from backend.ingestion import IngestionJob, IngestionStatus
 from backend.ingestion_worker import (
     DEAD_LETTERED,
     DELETED,
@@ -277,12 +277,105 @@ def _delete_message(filename, job_id="job_del1"):
     return {"job_id": job_id, "action": "delete", "tenant_id": "tenant-a", "filename": filename, "claim_id": None}
 
 
+def _create_delete_job(job_store, filename, job_id="job_del1", claim_id=None):
+    """What the API does before it queues a delete."""
+    now = datetime.now(timezone.utc)
+    job_store.create(IngestionJob(
+        job_id=job_id, tenant_id="tenant-a", document_id="", claim_id=claim_id, filename=filename,
+        checksum="", idempotency_key=f"delete:{filename}:{claim_id or ''}",
+        status=IngestionStatus.queued, created_at=now, updated_at=now,
+    ))
+
+
+@pytest.mark.parametrize("changes", [
+    {"job_id": "job_forged"},
+    {"job_id": None},
+    {"job_id": 7},
+    {"tenant_id": None},
+    {"tenant_id": ""},
+    {"tenant_id": "tenant-b"},  # the job is another tenant's
+    {"filename": "other.txt"},
+    {"claim_id": "claim-9"},
+])
+def test_given_a_delete_message_that_matches_no_job_then_dead_lettered_and_nothing_deleted(harness, tmp_path, changes):
+    queue, _, store = harness
+    job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    worker = _worker(harness, job_store=job_store)
+    for filename, claim_id in (("labor.txt", None), ("other.txt", None), ("labor.txt", "claim-9")):
+        store.add_document(filename, "txt", 100, LABOR_TEXT, _FakeEmbedder(), claim_id=claim_id)
+    _create_delete_job(job_store, "labor.txt")
+    deleted = []
+    store.delete_document = lambda *a, **k: deleted.append(a) or True
+
+    queue.enqueue({**_delete_message("labor.txt"), **changes})
+    assert worker.process_message(queue.dequeue()) == MALFORMED
+
+    assert deleted == []
+    assert queue.dead_letter_count == 1
+    assert job_store.get("job_del1", "tenant-a").status is IngestionStatus.queued
+    with pytest.raises(KeyError):
+        job_store.get("job_forged", "tenant-a")  # a queue payload never creates a job
+
+
+@pytest.mark.parametrize("job_overrides", [
+    {"status": IngestionStatus.failed},
+    {"status": IngestionStatus.indexed},
+    {"document_id": "pending_abc", "checksum": "sha256:deadbeef", "idempotency_key": "checksum:deadbeef:labor.txt:"},
+    {"document_id": "pending_abc", "checksum": "sha256:deadbeef", "idempotency_key": "delete:labor.txt:"},
+])
+def test_given_non_delete_or_terminal_job_when_delete_queued_then_dead_lettered(harness, tmp_path, job_overrides):
+    queue, _, store = harness
+    job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    worker = _worker(harness, job_store=job_store)
+    store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
+    now = datetime.now(timezone.utc)
+    fields = {
+        "job_id": "job_non_del",
+        "tenant_id": "tenant-a",
+        "document_id": "",
+        "claim_id": None,
+        "filename": "labor.txt",
+        "checksum": "",
+        "idempotency_key": "delete:labor.txt:",
+        "status": IngestionStatus.queued,
+        "created_at": now,
+        "updated_at": now,
+        **job_overrides,
+    }
+    job_store.create(IngestionJob(**fields))
+    deleted = []
+    store.delete_document = lambda *a, **k: deleted.append(a) or True
+
+    queue.enqueue(_delete_message("labor.txt", job_id="job_non_del"))
+    assert worker.process_message(queue.dequeue()) == MALFORMED
+    assert deleted == []
+    assert queue.dead_letter_count == 1
+
+
+def test_given_job_claim_error_during_delete_then_fails_closed(harness, tmp_path):
+    queue, _, store = harness
+    job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    worker = _worker(harness, job_store=job_store, max_retries=1)
+    store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
+    _create_delete_job(job_store, "labor.txt", job_id="job_del_err")
+    deleted = []
+    store.delete_document = lambda *a, **k: deleted.append(a) or True
+    job_store.claim = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down"))
+
+    queue.enqueue(_delete_message("labor.txt", job_id="job_del_err"))
+    outcome = worker.process_message(queue.dequeue())
+    assert outcome in (REJECTED, DEAD_LETTERED)
+    assert deleted == []
+    assert job_store.get("job_del_err", "tenant-a").status is IngestionStatus.queued
+
+
 def test_given_delete_message_when_processed_then_document_removed_and_job_deleted(harness, tmp_path):
     queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store)
     store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
 
+    _create_delete_job(job_store, "labor.txt")
     queue.enqueue(_delete_message("labor.txt"))
     assert worker.process_message(queue.dequeue()) == DELETED
 
@@ -303,6 +396,7 @@ def test_given_delete_message_when_processed_then_job_rows_are_scrubbed(harness,
     worker = _worker(harness, job_store=job_store)
     store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
 
+    _create_delete_job(job_store, "labor.txt")
     queue.enqueue(_delete_message("labor.txt"))
     assert worker.process_message(queue.dequeue()) == DELETED
 
@@ -318,6 +412,7 @@ def test_given_delete_message_for_missing_document_then_dead_lettered(harness, t
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store)
 
+    _create_delete_job(job_store, "ghost.txt")
     queue.enqueue(_delete_message("ghost.txt"))
     assert worker.process_message(queue.dequeue()) == DEAD_LETTERED
 
@@ -332,6 +427,7 @@ def test_given_delete_message_with_unsafe_filename_then_dead_lettered(harness, t
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store)
 
+    _create_delete_job(job_store, ".")
     queue.enqueue(_delete_message("."))
     assert worker.process_message(queue.dequeue()) == DEAD_LETTERED
     job = job_store.get("job_del1", "tenant-a")
@@ -399,6 +495,7 @@ def test_given_mixed_outcomes_then_stats_reflect_each(harness, tmp_path):
     blob.put("global/bad.pdf", b"%PDF-1.4 garbage", "application/pdf")
     queue.enqueue(_job_message("good.txt", "global/good.txt", job_id="job_g"))
     queue.enqueue(_job_message("bad.pdf", "global/bad.pdf", job_id="job_b"))
+    _create_delete_job(job_store, "ghost.txt", job_id="job_d")
     queue.enqueue(_delete_message("ghost.txt", job_id="job_d"))
 
     worker.run_once()
@@ -688,6 +785,7 @@ def test_given_delete_message_delivered_twice_then_second_acked_duplicate(harnes
     worker = _worker(harness, job_store=job_store)
     store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
 
+    _create_delete_job(job_store, "labor.txt", job_id="job_del_dup")
     queue.enqueue(_delete_message("labor.txt", job_id="job_del_dup"))
     assert worker.process_message(queue.dequeue()) == DELETED
 
@@ -705,8 +803,6 @@ def test_given_old_terminal_job_when_run_once_then_swept(harness, tmp_path):
     queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store, tenant_id="tenant-a", job_retention_days=30)
-    from backend.ingestion import IngestionJob
-
     old = datetime.now(timezone.utc) - timedelta(days=31)
     job_store.create(
         IngestionJob(

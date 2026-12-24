@@ -37,7 +37,7 @@ A configuration that breaks one of the first three stops the application at star
 | `legal_holds_file` | `LEGAL_HOLDS_FILE` |
 | `answer_guard_allowed_domains` | `ANSWER_GUARD_ALLOWED_DOMAINS` |
 
-A key left out takes the deployment's setting. The exceptions are claims files, assignment files and legal holds, which have no shared default: the application refuses `CLAIMS_FILE`, `CLAIM_ACLS_FILE` and `LEGAL_HOLDS_FILE` beside `TENANTS_FILE`, and refuses the same claims or assignment file for two tenants. A tenant with its own `claims_api_url` does not inherit `CLAIMS_API_TOKEN`. Relative paths start at the folder of the tenants file.
+A key left out takes the deployment's setting. The exceptions are claims files, assignment files and legal holds, which have no shared default: the application refuses `CLAIMS_FILE`, `CLAIM_ACLS_FILE` and `LEGAL_HOLDS_FILE` beside `TENANTS_FILE`, and refuses the same claims, assignment or legal holds file for two tenants. A tenant with its own `claims_api_url` does not inherit `CLAIMS_API_TOKEN`. Relative paths start at the folder of the tenants file.
 
 A tenant id has at most 64 characters: letters, digits, `.`, `_` and `-`, starting with a letter or digit. Unknown keys, duplicate ids and ids that differ only in case are refused.
 
@@ -73,6 +73,8 @@ To work on one tenant, set `TENANT_ID`: `TENANT_ID=harbor-mutual python scripts/
 To add or remove a tenant, or to change a tenant's settings, edit the file and restart the replicas. Removing a tenant stops access and keeps its data. A message still queued for it goes to the dead-letter queue, so let the queue drain first.
 
 To move from one deployment per tenant, use the same database and bucket, list the existing tenant ids and set the variables above per tenant. The data is already keyed by tenant, so nothing is migrated.
+
+> **Warning: never share a queue with workers from before multi-tenancy.** Those workers ignore `tenant_id`. One that reads another tenant's message can delete or index that tenant's document in its own corpus. Before you enable `TENANTS_FILE` with more than one tenant, either drain the queue and stop every older single-tenant worker that reads it, or move the new deployment to its own dedicated queue.
 
 ## Limits
 

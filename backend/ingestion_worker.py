@@ -304,7 +304,7 @@ class IngestionWorker(_PollingWorker):
                 heartbeat.stop()
             if span is not None:
                 action = payload.get("action", "ingest")
-                attributes = {"claimsrag.job.action": action if action in _JOB_ACTIONS else "other"}
+                attributes = {"claimsrag.job.action": action if isinstance(action, str) and action in _JOB_ACTIONS else "other"}
                 job_id = payload.get("job_id")
                 if isinstance(job_id, str) and _MINTED_JOB_ID.match(job_id):
                     attributes["claimsrag.job.id"] = job_id
@@ -355,7 +355,7 @@ class IngestionWorker(_PollingWorker):
             return float(visibility_timeout) * 2
         return _DEFAULT_CLAIM_LEASE_SECONDS
 
-    def _claim_job(self, job: IngestionJob | None) -> str | None:
+    def _claim_job(self, job: IngestionJob | None, *, fail_closed: bool = False) -> str | None:
         """Atomically claims ``job`` before doing its work; returns the claim
         outcome ("claimed" / "duplicate" / "held"), or None when there is no
         job to claim against (no job_store attached, or a legacy payload with
@@ -365,6 +365,8 @@ class IngestionWorker(_PollingWorker):
         try:
             return self.job_store.claim(job.job_id, job.tenant_id, self._worker_id, self._claim_lease_seconds())
         except Exception:
+            if fail_closed:
+                raise
             logger.warning("job claim failed for %s; continuing without a claim", job.job_id, exc_info=True)
             return None
 
@@ -465,15 +467,53 @@ class IngestionWorker(_PollingWorker):
         """Executes a delete message: removes the document and marks its job
         'deleted'. A missing document is permanent (dead-letter + failed job,
         mirroring the sync endpoint's 404); store ValueError rejections
-        (unsafe filenames) are permanent too; anything else retries."""
+        (unsafe filenames) are permanent too; anything else retries.
+
+        With a job store, the message must match a job that already exists. The
+        API creates one before it queues a delete, and nothing else queues
+        deletes, so a payload is never enough to create one here."""
         payload = message.payload
         filename = payload.get("filename")
         claim_id = payload.get("claim_id")
         if not filename:
             self.queue.dead_letter(message)
             return MALFORMED
-        job = self._ensure_job(message)
-        claim_outcome = self._claim_job(job)
+        job = None
+        if self.job_store is not None:
+            job_id = payload.get("job_id")
+            tenant_id = payload.get("tenant_id")
+            if not all(isinstance(value, str) and value for value in (job_id, tenant_id)):
+                logger.error("delete message without a job id and tenant id; dead-lettered")
+                self.queue.dead_letter(message)
+                return MALFORMED
+            try:
+                job = self.job_store.get(job_id, tenant_id)
+            except (KeyError, PermissionError):  # PermissionError: the job is another tenant's
+                logger.error("delete message names no job of its tenant; dead-lettered")
+                self.queue.dead_letter(message)
+                return MALFORMED
+            # A finished delete has its row scrubbed, so its filename no longer matches.
+            if job.status is IngestionStatus.deleted:
+                logger.info("delete job %s already succeeded; acking as duplicate", job.job_id)
+                self.queue.ack(message)
+                return DUPLICATE
+            expected_key = f"delete:{filename}:{claim_id or ''}"
+            if (
+                job.status is not IngestionStatus.queued
+                or job.filename != filename
+                or job.claim_id != claim_id
+                or job.document_id != ""
+                or job.checksum != ""
+                or job.idempotency_key != expected_key
+            ):
+                logger.error("delete message does not match an authorized queued delete job %s; dead-lettered", job.job_id)
+                self.queue.dead_letter(message)
+                return MALFORMED
+        try:
+            claim_outcome = self._claim_job(job, fail_closed=True)
+        except Exception as exc:
+            # Never mutate an unclaimed job row; another worker may hold it.
+            return self._retry_or_dead_letter(message, filename, exc, None)
         if claim_outcome == "duplicate":
             logger.info("delete job %s already succeeded; acking as duplicate", job.job_id)
             self.queue.ack(message)
@@ -737,8 +777,12 @@ class TenantIngestionWorker(_PollingWorker):
     def __init__(self, queue: Queue, workers: Mapping[str, IngestionWorker], poll_interval_seconds: float = 1.0):
         super().__init__(queue, poll_interval_seconds)
         self._workers = dict(workers)
+        self._metrics: Any | None = None
+        self._tracing: Any | None = None
 
     def instrument(self, *, metrics: Any | None = None, tracing: Any | None = None) -> None:
+        self._metrics = metrics
+        self._tracing = tracing
         for worker in self._workers.values():
             worker.instrument(metrics=metrics, tracing=tracing)
 
@@ -749,7 +793,23 @@ class TenantIngestionWorker(_PollingWorker):
         if worker is not None:
             return worker.process_message(message)
         logger.error("queued message names no tenant of this deployment; dead-lettered")
-        self.queue.dead_letter(message)
+        tracing = self._tracing
+        span = tracing.start_job(_JOB_SPAN_NAME, payload.get("traceparent")) if tracing is not None else None
+        outcome, error_type = "error", None
+        try:
+            self.queue.dead_letter(message)
+            outcome = MALFORMED
+        except BaseException as exc:
+            error_type = type(exc).__name__
+            raise
+        finally:
+            if span is not None:
+                action = payload.get("action", "ingest")
+                attributes = {"claimsrag.job.action": action if isinstance(action, str) and action in _JOB_ACTIONS else "other"}
+                job_id = payload.get("job_id")
+                if isinstance(job_id, str) and _MINTED_JOB_ID.match(job_id):
+                    attributes["claimsrag.job.id"] = job_id
+                tracing.end_job(span, outcome=outcome, attributes=attributes, error_type=error_type)
         with self._lock:
             self._stats["processed"] += 1
             self._stats["malformed"] += 1

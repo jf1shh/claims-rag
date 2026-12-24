@@ -497,38 +497,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
+        from contextlib import ExitStack
         from datetime import datetime, timedelta, timezone
-        if pools is not None:
-            pools.check_role()
-        for tenant in (dependencies, *others.values()):
-            try:
-                cutoff = datetime.now(timezone.utc) - timedelta(days=resolved.job_retention_days)
-                tenant.job_store.sweep_terminal(tenant.settings.tenant_id, cutoff)
-            except Exception as exc:
-                logging.getLogger(__name__).warning("startup job retention sweep failed: %s", type(exc).__name__)
-            # Before the worker starts: a replica configured with another embedding model than the
-            # one the corpus was embedded by must not ingest or answer (backend/embedding_model_check.py).
-            check_embedding_model_at_startup(tenant.settings, tenant.vector_store)
-        if runtime._ingestion_worker is not None:
-            runtime._ingestion_worker.start()
-        try:
-            yield
-        finally:
-            if runtime._ingestion_worker is not None:
-                runtime._ingestion_worker.stop()
-            close_reranker = getattr(dependencies.reranker, "close", None)
-            if callable(close_reranker):
-                close_reranker()
-            close_vector_store = getattr(dependencies.vector_store, "close", None)
-            if callable(close_vector_store):
-                close_vector_store()
-            dependencies.queue.close()
-            if dependencies.state_pool is not None:
-                dependencies.state_pool.close()
-            if pools is not None:
-                pools.close()
+
+        with ExitStack() as stack:
+            def _register_close(obj) -> None:
+                close = getattr(obj, "close", None)
+                if callable(close):
+                    stack.callback(close)
+
             if runtime._tracing is not None:
-                runtime._tracing.shutdown()  # flushes spans still in the batch
+                stack.callback(runtime._tracing.shutdown)  # flushes spans still in the batch
+            if pools is not None:
+                stack.callback(pools.close)
+            if dependencies.state_pool is not None:
+                stack.callback(dependencies.state_pool.close)
+            stack.callback(dependencies.queue.close)
+            for tenant in (dependencies, *others.values()):
+                _register_close(tenant.claims_source)
+            _register_close(dependencies.vector_store)
+            _register_close(dependencies.reranker)
+
+            if pools is not None:
+                pools.check_role()
+            for tenant in (dependencies, *others.values()):
+                try:
+                    cutoff = datetime.now(timezone.utc) - timedelta(days=resolved.job_retention_days)
+                    tenant.job_store.sweep_terminal(tenant.settings.tenant_id, cutoff)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("startup job retention sweep failed: %s", type(exc).__name__)
+                # Before the worker starts: a replica configured with another embedding model than the
+                # one the corpus was embedded by must not ingest or answer (backend/embedding_model_check.py).
+                check_embedding_model_at_startup(tenant.settings, tenant.vector_store)
+            if runtime._ingestion_worker is not None:
+                runtime._ingestion_worker.start()
+                stack.callback(runtime._ingestion_worker.stop)
+            yield
 
     # Outside development/test, the interactive docs/schema are not served:
     # they map the whole API surface for an unauthenticated caller.

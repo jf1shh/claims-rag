@@ -15,6 +15,7 @@ import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
@@ -112,6 +113,7 @@ def test_given_a_tenant_with_its_own_claims_system_then_it_is_not_sent_the_share
     ({ACME: {}, HARBOR: []}, "must be an object"),
     ({ACME: {}, HARBOR: {"claims_api_token_env": "NOT_SET"}}, "which is not set"),
     ({ACME: {"claim_acls_file": "a.json"}, HARBOR: {"claim_acls_file": "./a.json"}}, "same file"),
+    ({ACME: {"legal_holds_file": "h.json"}, HARBOR: {"legal_holds_file": "./h.json"}}, "same file"),
 ])
 def test_given_a_tenants_file_that_is_not_right_then_it_is_refused(tmp_path, tenants, message):
     with pytest.raises(ValueError, match=message):
@@ -130,6 +132,7 @@ def test_given_a_deployment_wide_file_of_one_tenants_data_then_it_is_refused(tmp
     ({"STATE_STORE": "local"}, "STATE_STORE=postgres"),
     ({"APP_ENV": "staging"}, "OBJECT_STORAGE_PROVIDER=s3"),
     ({"MAX_TENANT_CONCURRENCY_SHARE": "1.5"}, "at most 1"),
+    ({"MAX_TENANT_CONCURRENCY_SHARE": "nan"}, "positive and finite"),
     # Local state stays impossible even with the single-node override.
     ({"VECTOR_STORE": "sqlite", "PRODUCTION_ALLOW_LOCAL_STATE": "true"}, "VECTOR_STORE=postgres"),
 ])
@@ -137,6 +140,101 @@ def test_given_a_configuration_that_cannot_keep_tenants_apart_then_it_is_refused
     settings_for(tmp_path, {ACME: {}, HARBOR: {}}).validate_for_environment()
     with pytest.raises(ValueError, match=message):
         settings_for(tmp_path, {ACME: {}, HARBOR: {}}, **env).validate_for_environment()
+
+
+@pytest.mark.parametrize("share", ["nan", "inf", "-inf", "0", "-0.5", "1.5"])
+def test_given_a_concurrency_share_that_is_not_a_part_then_it_is_refused(tmp_path, share):
+    with pytest.raises(ValueError, match="MAX_TENANT_CONCURRENCY_SHARE"):
+        settings_for(tmp_path, {ACME: {}, HARBOR: {}}, MAX_TENANT_CONCURRENCY_SHARE=share).validate_for_environment()
+    # Settings built in code do not pass through the environment parser.
+    with pytest.raises(ValueError, match="MAX_TENANT_CONCURRENCY_SHARE"):
+        replace(Settings(), max_tenant_concurrency_share=float(share)).validate_for_environment()
+
+
+def test_given_a_tenants_file_with_one_tenant_then_it_may_use_every_slot(tmp_path):
+    assert settings_for(tmp_path, {ACME: {}}).tenant_concurrency_share == 1.0
+    assert settings_for(tmp_path, {ACME: {}, HARBOR: {}}).tenant_concurrency_share == 0.75
+
+
+class _RoleConnection:
+    """Answers the role check, then the table check."""
+
+    def __init__(self, unprotected):
+        self.rows = [(False,), unprotected]
+        self.statements = []
+
+    def execute(self, statement, params=None):
+        self.statements.append(statement)
+        row = self.rows.pop(0)
+        return SimpleNamespace(fetchone=lambda row=row: row)
+
+    def commit(self):
+        pass
+
+
+def test_given_a_tenant_table_that_row_level_security_does_not_cover_then_the_role_is_refused():
+    from backend.tenant_pool import RowLevelSecurityBypassed, SharedTenantPool
+
+    SharedTenantPool._require_rls(_RoleConnection(None))
+    connection = _RoleConnection(("documents",))
+    with pytest.raises(RowLevelSecurityBypassed, match="FORCE ROW LEVEL SECURITY"):
+        SharedTenantPool._require_rls(connection)
+    assert "relforcerowsecurity" in connection.statements[-1]
+    assert "to_regclass" in connection.statements[-1]
+
+
+def test_given_a_message_for_no_tenant_then_it_still_gets_a_job_span():
+    ended = []
+    tracing = SimpleNamespace(start_job=lambda name, parent: (name, parent),
+                              end_job=lambda span, **result: ended.append((span, result)))
+    queue = InProcessQueue()
+    worker = TenantIngestionWorker(queue, {ACME: _worker(queue, ACME, _RecordingStore())})
+    worker.instrument(tracing=tracing)
+    queue.enqueue({"action": "delete", "filename": "a.txt", "tenant_id": "stranger"})
+    queue.enqueue({"action": ["delete"], "filename": "a.txt", "tenant_id": "stranger"})
+
+    assert worker.process_message(queue.dequeue()) == MALFORMED
+    assert worker.process_message(queue.dequeue()) == MALFORMED
+    assert ended == [
+        (("ingestion.job", None), {"outcome": MALFORMED, "attributes": {"claimsrag.job.action": "delete"}, "error_type": None}),
+        (("ingestion.job", None), {"outcome": MALFORMED, "attributes": {"claimsrag.job.action": "other"}, "error_type": None}),
+    ]
+    assert worker.stats()["malformed"] == 2 and worker.stats()["processed"] == 2
+
+
+def test_given_the_app_shuts_down_then_every_tenants_claims_source_is_closed(tmp_path, monkeypatch):
+    from app_factory import create_app
+
+    monkeypatch.setattr("backend.tenant_pool.SharedTenantPool.check_role", lambda self: None)
+    monkeypatch.setattr("backend.embedding_model_check.check_at_startup", lambda *_: None)
+    closed = []
+    monkeypatch.setattr("backend.claims_source.build_claims_source", lambda settings: SimpleNamespace(
+        close=lambda: closed.append(settings.tenant_id)))
+    monkeypatch.setattr("backend.pg_state.PostgresJobStore.sweep_terminal", lambda *_: 0)
+    app = create_app(settings_for(tmp_path, {ACME: {}, HARBOR: {}}))
+
+    with TestClient(app):
+        assert closed == []
+    assert sorted(closed) == [ACME, HARBOR]
+
+
+@needs_postgres
+def test_given_a_table_owner_without_forced_row_level_security_then_the_role_is_refused(app_dsn):
+    import psycopg
+
+    from backend.tenant_pool import RowLevelSecurityBypassed, SharedTenantPool
+
+    def alter(clause):
+        with psycopg.connect(app_dsn, autocommit=True) as conn:
+            conn.execute(f"ALTER TABLE documents {clause} ROW LEVEL SECURITY")
+
+    alter("NO FORCE")
+    try:
+        with pytest.raises(RowLevelSecurityBypassed):
+            SharedTenantPool(app_dsn).check_role()
+    finally:
+        alter("FORCE")
+    SharedTenantPool(app_dsn).check_role()
 
 
 def test_given_one_tenant_misconfigured_then_the_error_names_it(tmp_path):

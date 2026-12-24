@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -53,8 +54,8 @@ def _float(value: str | None, default: float, name: str) -> float:
         result = float(value)
     except ValueError as exc:
         raise ValueError(f"{name} must be a number") from exc
-    if result <= 0:
-        raise ValueError(f"{name} must be positive")
+    if not math.isfinite(result) or result <= 0:
+        raise ValueError(f"{name} must be positive and finite")
     return result
 
 
@@ -465,10 +466,13 @@ class Settings:
     def tenant_concurrency_share(self) -> float:
         """The part of the chat and upload slots one tenant may hold at once: all of them for a
         single tenant, `MAX_TENANT_CONCURRENCY_SHARE` when the slots are shared."""
-        return self.max_tenant_concurrency_share if self.multi_tenant else 1.0
+        return self.max_tenant_concurrency_share if len(self.tenants) > 1 else 1.0
 
     def validate_for_environment(self) -> None:
         """Raises ValueError for a configuration that cannot work or is not safe to run."""
+        share = self.max_tenant_concurrency_share
+        if not math.isfinite(share) or not 0 < share <= 1:
+            raise ValueError("MAX_TENANT_CONCURRENCY_SHARE must be more than 0 and at most 1")
         if not self.multi_tenant:
             self._validate()
             return
@@ -482,8 +486,6 @@ class Settings:
                 "have no tenant separation")
         if self.object_storage_provider != "s3" and self.app_env not in {"development", "test"}:
             raise ValueError("TENANTS_FILE needs OBJECT_STORAGE_PROVIDER=s3 outside development and test")
-        if self.max_tenant_concurrency_share > 1:
-            raise ValueError("MAX_TENANT_CONCURRENCY_SHARE must be at most 1")
         for tenant_id in self.tenant_ids:
             try:
                 self.for_tenant(tenant_id)._validate()

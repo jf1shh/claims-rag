@@ -106,7 +106,7 @@ def load_tenants(path: Path, shared: Any, env: Mapping[str, str]) -> tuple[Tenan
             tenant = _tenant(tenant_id, entry, path.parent, shared, env)
         except ValueError as exc:
             raise ValueError(f"tenant {tenant_id!r}: {exc}") from None
-        for owned in (tenant.claims_file, tenant.claim_acls_file):
+        for owned in (tenant.claims_file, tenant.claim_acls_file, tenant.legal_holds_file):
             if owned is not None and owners.setdefault(owned.resolve(), tenant_id) != tenant_id:
                 raise ValueError(f"tenant {tenant_id!r} uses the same file as {owners[owned.resolve()]!r}: {owned.name}")
         tenants.append(tenant)

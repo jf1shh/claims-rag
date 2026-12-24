@@ -25,14 +25,29 @@ logger = logging.getLogger(__name__)
 
 _BYPASS_SQL = "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
 
+# The tables that hold tenants' rows (alembic/versions). Ones not yet migrated are not found.
+_TENANT_TABLES = ("documents", "parent_chunks", "child_chunks", "ingestion_jobs", "rate_limit_hits",
+                  "audit_events", "audit_checkpoints")
+
+# A table without row-level security protects nothing. Without FORCE, neither does one the role
+# owns, directly or through membership in the owning role. Resolving via to_regclass() follows
+# PostgreSQL's full search_path rather than only current_schema().
+_UNPROTECTED_TABLE_SQL = (
+    "SELECT c.relname FROM unnest(%s::text[]) AS t(name) "
+    "JOIN pg_class c ON c.oid = to_regclass(t.name) "
+    "WHERE c.relkind IN ('r', 'p') "
+    "AND (NOT c.relrowsecurity OR (NOT c.relforcerowsecurity AND pg_has_role(current_user, c.relowner, 'USAGE'))) "
+    "LIMIT 1")
+
 
 class RowLevelSecurityBypassed(RuntimeError):
     """The database role skips row-level security, so it must not serve several tenants."""
 
     def __init__(self) -> None:
         super().__init__(
-            "The Postgres role bypasses row-level security (superuser or BYPASSRLS). A deployment that serves "
-            "several tenants needs a role without either: see 'Database role' in docs/operations/local-and-production.md")
+            "The Postgres role bypasses row-level security (superuser, BYPASSRLS, or owner of a table without "
+            "FORCE ROW LEVEL SECURITY), or a tenant table has row-level security disabled. A deployment that "
+            "serves several tenants needs it to apply: see 'Database role' in docs/operations/local-and-production.md")
 
 
 class SharedTenantPool:
@@ -77,6 +92,10 @@ class SharedTenantPool:
         row = conn.execute(_BYPASS_SQL).fetchone()
         conn.commit()
         if row is None or row[0]:
+            raise RowLevelSecurityBypassed()
+        unprotected = conn.execute(_UNPROTECTED_TABLE_SQL, (list(_TENANT_TABLES),)).fetchone()
+        conn.commit()
+        if unprotected is not None:
             raise RowLevelSecurityBypassed()
 
     def check_role(self) -> None:
