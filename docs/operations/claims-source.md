@@ -50,7 +50,7 @@ The claims queue in the UI (`GET /api/claims`) and the router read the same sour
 ```
 
 - Required: `id`, `status`, `insured`, `vehicle`, `facility`, `totalEst`, `plan`, `deductible`, `estimate`. Each estimate line needs `cat`, `op`, `rate`, `qty`, `total`.
-- Optional: `endorsements`, `supplements`, `assignees`, `tenant_id`. A record whose `tenant_id` is not this deployment's `TENANT_ID` is rejected.
+- Optional: `endorsements`, `supplements`, `assignees`, `tenant_id`. A record for another tenant is rejected. With `TENANTS_FILE`, `tenant_id` is required on every record from an HTTP source.
 - Amounts (`totalEst`, a line's `total`) may be numbers or strings such as `"$4,850"`. Numbers are formatted for display.
 - The claims tools read meaning out of some text: the two-letter state in `facility` (`"... (Phoenix, AZ)"`), the plan letter in `plan` (`"Plan B ..."`), the coverage part in `deductible`, hourly rates such as `"$75/hr"` and hours such as `"6.0 hrs"`. Keep those shapes. A check that cannot read what it needs computes nothing: the answer is then drawn from the documents alone and the pipeline trace says the figures were unavailable.
 - Any other top-level field is dropped. Extra fields on an estimate line (`part`, `wear`, ...) are kept.
@@ -89,7 +89,7 @@ GET {CLAIMS_API_URL}/claims/{id}          (id is URL-encoded)
   -> 404 when the claims system has no such claim
 ```
 
-- Every request carries `Authorization: Bearer <CLAIMS_API_TOKEN>`, `X-Tenant-ID: <TENANT_ID>` and `Accept: application/json`. The adapter must return only that tenant's claims.
+- Every request carries `Authorization: Bearer <CLAIMS_API_TOKEN>`, `X-Tenant-ID: <tenant>` and `Accept: application/json`. The tenant is `TENANT_ID`, or with [`TENANTS_FILE`](multi-tenant.md) the tenant of the caller. The adapter must return only that tenant's claims.
 - `related_claims` is what the duplicate-invoice check compares a claim's photos against. Send the claims worth comparing (same insured, same shop, same period); leave it out and that one check has nothing to compare.
 - Redirects are not followed. An answer over 8 MB is refused.
 - Use HTTPS. Plain HTTP is accepted so that a sidecar or an in-cluster service can be used, and the token then travels in clear text on that hop.

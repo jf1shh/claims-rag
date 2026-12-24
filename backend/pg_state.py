@@ -49,7 +49,8 @@ def _utcnow() -> datetime:
 
 
 class PgStatePool:
-    """Lazily opened psycopg pool bound to one tenant's RLS GUC.
+    """Lazily opened psycopg pool bound to one tenant's RLS GUC, or one tenant's view of a
+    pool shared by several (`shared_pool`).
 
     `transaction()` yields a connection, commits when the block exits cleanly
     and rolls back when it raises. A starved pool raises
@@ -65,6 +66,7 @@ class PgStatePool:
         statement_timeout_ms: int = 30000,
         max_size: int = 5,
         timeout_seconds: float = 10.0,
+        shared_pool=None,
     ):
         if not dsn:
             raise ValueError("dsn must not be empty")
@@ -76,6 +78,9 @@ class PgStatePool:
         self._statement_timeout_ms = statement_timeout_ms
         self._max_size = max_size
         self._timeout_seconds = timeout_seconds
+        # Several tenants in one deployment: one SharedTenantPool for all of them, which binds
+        # each checkout to this object's tenant (backend/tenant_pool.py).
+        self._shared_pool = shared_pool
         self._pool = None
         self._lock = threading.Lock()
 
@@ -111,7 +116,8 @@ class PgStatePool:
     def transaction(self) -> Iterator[Any]:
         from psycopg.rows import dict_row
 
-        with self._get_pool().connection() as conn:
+        pool = self._shared_pool
+        with (pool.connection(self.tenant_id) if pool is not None else self._get_pool().connection()) as conn:
             conn.row_factory = dict_row
             yield conn
 
@@ -121,7 +127,8 @@ class PgStatePool:
             conn.execute("SELECT 1")
 
     def close(self) -> None:
-        """Closes the pool, if one was ever created. Idempotent."""
+        """Closes this object's own pool, if one was ever created. Idempotent. A shared pool is
+        closed by whoever made it."""
         with self._lock:
             if self._pool is not None:
                 self._pool.close()

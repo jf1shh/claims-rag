@@ -8,6 +8,7 @@ import importlib
 import json
 import logging
 import os
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,7 +18,7 @@ from backend.app import runtime as app_module
 from backend.audit import JsonlAuditSink
 from backend.blob_store import LocalDocumentBlobStore
 from backend.claim_purge import purge_claim
-from backend.ingestion import IngestionService, IngestionStatus
+from backend.ingestion import IngestionJob, IngestionService, IngestionStatus
 from backend.ingestion_worker import DEAD_LETTERED, INDEXED, IngestionWorker
 from backend.job_store import SqliteJobStore
 from backend.legal_hold import LegalHoldError, LegalHoldFileError, LegalHolds, guard_store
@@ -311,6 +312,10 @@ def worker_harness(tmp_path, holds_file):
 
 def test_given_a_delete_queued_before_the_hold_then_the_worker_does_not_execute_it(worker_harness):
     queue, _, store, job_store, worker = worker_harness
+    now = datetime.now(timezone.utc)
+    job_store.create(IngestionJob(job_id="job_del", tenant_id="tenant-a", document_id="", claim_id="CLM-HELD",
+                                  filename="photos.txt", checksum="", idempotency_key="delete:photos.txt:CLM-HELD",
+                                  status=IngestionStatus.queued, created_at=now, updated_at=now))
     queue.enqueue({"job_id": "job_del", "action": "delete", "tenant_id": "tenant-a",
                    "filename": "photos.txt", "claim_id": "CLM-HELD"})
 

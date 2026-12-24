@@ -1,0 +1,6 @@
+{
+  "tenants": {
+    "acme-insurance": {"legal_holds_file": "legal_holds.json"},
+    "harbor-mutual": {}
+  }
+}

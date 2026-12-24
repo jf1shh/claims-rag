@@ -15,6 +15,9 @@ way a client would, and then looks behind it at the emulated AWS services:
 * /metrics refuses a request without its token and serves one with it;
 * document currency: a retired document stays listed and downloadable and is
   never a source, on either replica, until its dates are cleared;
+* two tenants in one deployment (when OIDC_SECOND_TENANT_CLIENT_ID is set): the
+  same user, claim ids and filename in each, and neither sees, changes or is
+  bound by anything of the other's;
 * deletion removes the document from the index and the object from S3.
 
 Everything is configured by environment variables so the same script runs
@@ -43,6 +46,9 @@ CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "claimsrag-api")
 # A second client of the same issuer whose tokens carry another tenant but name
 # this API as their audience: correctly signed, and still not allowed in.
 OTHER_TENANT_CLIENT_ID = os.environ.get("OIDC_OTHER_TENANT_CLIENT_ID", "other-tenant-portal")
+# A client whose tokens carry the second tenant the deployment serves. Unset: it serves one.
+SECOND_TENANT_CLIENT_ID = os.environ.get("OIDC_SECOND_TENANT_CLIENT_ID", "")
+SECOND_TENANT = os.environ.get("SECOND_TENANT_ID", "")
 PASSWORD = os.environ.get("STACK_USER_PASSWORD", "stack-test-password")
 TENANT = os.environ.get("TENANT_ID", "acme-insurance")
 AWS_ENDPOINT = os.environ["S3_ENDPOINT_URL"]
@@ -234,6 +240,89 @@ def document_currency(supervisor: dict[str, str], adjuster: dict[str, str], file
     check("and it is a source again", filename in found, found)
 
 
+def tenant_isolation(first: dict[str, str], s3, filename: str, marker: str, run: str) -> None:
+    """The same person signs in for another tenant the deployment serves. Everything that could
+    be confused is the same on purpose: subject, claim ids and the document's filename."""
+    print("a second tenant in the same deployment")
+    second = bearer(token_for("supervisor-sam", client_id=SECOND_TENANT_CLIENT_ID))
+    me = {}
+    for base in sorted({APP_URL, APP_URL_2}):
+        # The header and the query name the first tenant. Neither may count.
+        response = requests.get(f"{base}/api/auth/me", headers={**second, "X-Tenant-ID": TENANT},
+                                params={"tenant_id": TENANT}, timeout=TIMEOUT)
+        me = response.json() if response.status_code == 200 else {}
+        check(f"{base} serves the tenant in the token", me.get("tenant_id") == SECOND_TENANT,
+              f"{response.status_code} {response.text[:300]} token claims: {describe_token(second)}")
+        response = requests.get(f"{base}/api/documents", headers=second, timeout=TIMEOUT)
+        check("it does not list the first tenant's document", response.status_code == 200 and response.json() == [],
+              f"{response.status_code} {response.text[:300]}")
+    mine = requests.get(f"{APP_URL}/api/auth/me", headers=first, timeout=TIMEOUT).json()
+    check("the subject is the same in both tenants", bool(mine.get("subject")) and mine["subject"] == me.get("subject"), (mine, me))
+    for name, response in (
+        ("read", requests.get(f"{APP_URL}/api/documents/content/{filename}", headers=second, timeout=TIMEOUT)),
+        ("download", requests.get(f"{APP_URL_2}/api/documents/download/{filename}", headers=second, timeout=TIMEOUT,
+                                  allow_redirects=False)),
+        ("delete", requests.post(f"{APP_URL}/api/delete", headers=second, json={"filename": filename}, timeout=TIMEOUT)),
+    ):
+        check(f"it cannot {name} it", response.status_code == 404, f"{response.status_code} {response.text[:200]}")
+
+    other_marker = f"HR-{run}"
+    body = (f"Glass rider {other_marker}: the windshield deductible is 900 dollars for glass repair "
+            "and replacement in the harbor test region.\n").encode()
+    response = requests.post(f"{APP_URL}/api/upload", headers=second, files={"file": (filename, body)}, timeout=TIMEOUT)
+    if not check("it uploads its own document under the same filename", response.status_code == 202,
+                 f"{response.status_code} {response.text[:300]}"):
+        return
+    job_id = response.json()["job_id"]
+    job = wait_for_job(APP_URL_2, job_id, second, "indexed")
+    check("which is indexed", job.get("status") == "indexed", job)
+    response = requests.get(f"{APP_URL}/api/jobs/{job_id}", headers=first, timeout=TIMEOUT)
+    check("the first tenant cannot see that job", response.status_code == 404, response.status_code)
+
+    question = {"query": "What does the glass document say about the windshield deductible?", "engine": "lm-studio"}
+    for who, headers, own, foreign in (("first", first, marker, other_marker), ("second", second, other_marker, marker)):
+        for base, path in ((APP_URL, "/api/chat"), (APP_URL_2, "/api/chat/stream")):
+            response = requests.post(f"{base}{path}", headers=headers, json=question, timeout=120)
+            check(f"{path} answers the {who} tenant from its own document only",
+                  response.status_code == 200 and own in response.text and foreign not in response.text,
+                  f"{response.status_code} {response.text[:500]}")
+
+    owners = sorted(item["Key"].split("/")[0] for item in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])
+                    if item["Key"].endswith(f"/{filename}"))
+    check("each tenant's object is under its own prefix", owners == sorted([TENANT, SECOND_TENANT]), owners)
+
+    if CLAIMS_URL:
+        insured = {}
+        for who, headers in (("first", first), ("second", second)):
+            response = requests.get(f"{APP_URL}/api/claims", headers=headers, timeout=TIMEOUT)
+            insured[who] = {c.get("id"): c.get("insured") for c in response.json()} if response.status_code == 200 else {}
+        check("the same claim ids are different claims in each tenant",
+              set(insured["first"]) == set(insured["second"]) and bool(insured["first"])
+              and not set(insured["first"].values()) & set(insured["second"].values()), insured)
+
+    if HELD_CLAIM_ID:
+        note = f"stack_second_tenant_note_{run}.txt"
+        response = requests.post(f"{APP_URL}/api/upload-claim-file", headers=second, timeout=TIMEOUT,
+                                 data={"claim_id": HELD_CLAIM_ID}, files={"file": (note, b"A note.\n", "text/plain")})
+        if check("it adds a document to its claim of the held id", response.status_code == 202,
+                 f"{response.status_code} {response.text[:300]}"):
+            wait_for_job(APP_URL, response.json()["job_id"], second, "indexed")
+            response = requests.post(f"{APP_URL_2}/api/delete", headers=second, timeout=TIMEOUT,
+                                     json={"filename": note, "claim_id": HELD_CLAIM_ID})
+            check("and may delete it: the hold is the first tenant's", response.status_code == 202,
+                  f"{response.status_code} {response.text[:300]}")
+            if response.status_code == 202:
+                job = wait_for_job(APP_URL, response.json()["job_id"], second, "deleted")
+                check("which the worker carries out", job.get("status") == "deleted", job)
+
+    response = requests.post(f"{APP_URL_2}/api/delete", headers=second, json={"filename": filename}, timeout=TIMEOUT)
+    job = wait_for_job(APP_URL, response.json()["job_id"], second, "deleted") if response.status_code == 202 else {}
+    check("it deletes its document", job.get("status") == "deleted", f"{response.status_code} {job}")
+    response = requests.get(f"{APP_URL}/api/documents/content/{filename}", headers=first, timeout=TIMEOUT)
+    check("and the first tenant still has the one of the same name", response.status_code == 200 and marker in response.text,
+          f"{response.status_code} {response.text[:300]}")
+
+
 def queue_depth(sqs, url: str) -> int:
     attributes = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=[
         "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
@@ -364,6 +453,9 @@ def main() -> int:
               TENANT not in response.text and "supervisor-sam" not in response.text and filename not in response.text)
 
     document_currency(supervisor, adjuster, filename, question)
+
+    if SECOND_TENANT_CLIENT_ID:
+        tenant_isolation(supervisor, s3, filename, marker, run)
 
     print("deletion")
     response = requests.post(f"{APP_URL_2}/api/delete", headers=supervisor, json={"filename": filename}, timeout=TIMEOUT)

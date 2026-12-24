@@ -150,7 +150,41 @@ def _build_tracing(settings: Settings):
     return Tracing(trust_incoming=settings.tracing_trust_incoming)
 
 
-def _build_state_pool(settings: Settings):
+@dataclass
+class SharedPools:
+    """The Postgres pools every tenant of one deployment shares (backend/tenant_pool.py)."""
+
+    vectors: Any
+    state: Any
+
+    def check_role(self) -> None:
+        self.state.check_role()  # both pools connect with the same DSN
+
+    def close(self) -> None:
+        self.vectors.close()
+        self.state.close()
+
+
+def _build_shared_pools(settings: Settings) -> SharedPools | None:
+    """Pools for a deployment that serves several tenants, or None: with one tenant the store and
+    the state pool each open their own, bound to it for good."""
+    if not settings.multi_tenant:
+        return None
+    from backend.tenant_pool import SharedTenantPool
+
+    common = {
+        "allow_rls_bypass": settings.app_env in {"development", "test"},
+        "connect_timeout_seconds": settings.postgres_connect_timeout_seconds,
+        "statement_timeout_ms": settings.postgres_statement_timeout_ms,
+        "timeout_seconds": settings.postgres_pool_timeout_seconds,
+    }
+    return SharedPools(
+        vectors=SharedTenantPool(settings.postgres_dsn, vectors=True, max_size=settings.postgres_pool_max_size, **common),
+        state=SharedTenantPool(settings.postgres_dsn, max_size=settings.state_pool_max_size, **common),
+    )
+
+
+def _build_state_pool(settings: Settings, shared_pool=None):
     """Connection pool for shared operational state (STATE_STORE=postgres):
     job records, rate-limit windows and the audit log on the migration-0004
     tables. None for the local profile. Separate from the vector store's pool
@@ -168,6 +202,7 @@ def _build_state_pool(settings: Settings):
         statement_timeout_ms=settings.postgres_statement_timeout_ms,
         max_size=settings.state_pool_max_size,
         timeout_seconds=settings.postgres_pool_timeout_seconds,
+        shared_pool=shared_pool,
     )
 
 
@@ -302,12 +337,19 @@ def _build_reranker(settings: Settings):
     return FallbackReranker(primary=remote, fallback=local)
 
 
-def build_dependencies(settings: Settings) -> AppDependencies:
+def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
+                       shared: AppDependencies | None = None) -> AppDependencies:
+    """Everything one tenant (`settings.tenant_id`) is served with.
+
+    A deployment with several tenants calls this once per tenant. `shared` is another tenant's
+    result, from which the parts that hold no tenant's data are reused: the queue, the
+    authenticator, the model client and the reranker. Everything else is built anew, so the
+    objects of two tenants have no state in common."""
     from backend.rag_engine import SQLiteVectorStore
 
     blob_store = _build_blob_store(settings)
-    queue = _build_queue(settings)
-    state_pool = _build_state_pool(settings)
+    queue = shared.queue if shared is not None else _build_queue(settings)
+    state_pool = _build_state_pool(settings, pools.state if pools is not None else None)
     job_store = _build_job_store(settings, state_pool)
 
     if settings.vector_store == "postgres":
@@ -327,6 +369,7 @@ def build_dependencies(settings: Settings) -> AppDependencies:
             pool_timeout_seconds=settings.postgres_pool_timeout_seconds,
             vector_search_mode=settings.postgres_vector_search_mode,
             hnsw_candidates=settings.postgres_hnsw_candidates,
+            shared_pool=pools.vectors if pools is not None else None,
         )
     else:
         vector_store = SQLiteVectorStore(
@@ -335,7 +378,7 @@ def build_dependencies(settings: Settings) -> AppDependencies:
             blob_store=blob_store,
         )
 
-    authenticator = _build_authenticator(settings)
+    authenticator = shared.authenticator if shared is not None else _build_authenticator(settings)
     from backend.claims_source import build_claims_source
 
     claims_source = build_claims_source(settings)
@@ -359,8 +402,8 @@ def build_dependencies(settings: Settings) -> AppDependencies:
 
     legal_holds.on_change = _record_hold_change
     rate_limiter = _build_rate_limiter(settings, state_pool)
-    llm_client = _build_llm_client(settings)
-    reranker = _build_reranker(settings)
+    llm_client = shared.llm_client if shared is not None else _build_llm_client(settings)
+    reranker = shared.reranker if shared is not None else _build_reranker(settings)
 
     return AppDependencies(
         settings=settings,
@@ -379,16 +422,43 @@ def build_dependencies(settings: Settings) -> AppDependencies:
     )
 
 
+def _tenant_scope(dependencies: AppDependencies):
+    """What a request or a queued job of one tenant works with: the attributes of the runtime
+    that belong to a tenant (`backend.api.TENANT_ATTRIBUTES`), and nothing else. A single-tenant
+    app keeps them on the runtime itself."""
+    from types import SimpleNamespace
+
+    from backend.agentic_router import AgenticRAGRouter
+    from backend.blob_store import LocalDocumentBlobStore
+    from backend.ingestion import IngestionService
+
+    settings = dependencies.settings
+    return SimpleNamespace(
+        settings=settings,
+        vector_store=dependencies.vector_store,
+        agentic_router=AgenticRAGRouter(claims_source=dependencies.claims_source),
+        claims_source=dependencies.claims_source,
+        legal_holds=dependencies.legal_holds,
+        _claim_access_policy=dependencies.claim_access_policy,
+        _audit_sink=dependencies.audit_sink,
+        _rate_limiter=dependencies.rate_limiter,
+        ingestion_job_store=dependencies.job_store,
+        ingestion_service=IngestionService(
+            queue=dependencies.queue if settings.ingestion_mode == "async" else None,
+            job_store=dependencies.job_store,
+        ),
+        _async_blob_store=dependencies.vector_store.blob_store or LocalDocumentBlobStore(
+            settings.stored_documents_dir / "ingest_queue"),
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
     from threading import Lock
     from fastapi.middleware.cors import CORSMiddleware
-    from backend.agentic_router import AgenticRAGRouter
-    from backend.blob_store import LocalDocumentBlobStore
     from backend.embedding_model_check import check_at_startup as check_embedding_model_at_startup
-    from backend.ingestion import IngestionService
-    from backend.ingestion_worker import build_ingestion_worker
+    from backend.ingestion_worker import TenantIngestionWorker, build_ingestion_worker
     from backend.api import register_routes
     from backend.logging_setup import configure_logging
     from backend.metrics import Metrics, register_runtime_gauges
@@ -404,57 +474,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     for path in (resolved.rag_db_path, resolved.jobs_db_path, resolved.audit_log_path):
         path.parent.mkdir(parents=True, exist_ok=True)
-    dependencies = build_dependencies(resolved)
+    pools = _build_shared_pools(resolved)
+    dependencies = build_dependencies(resolved, pools=pools)
+    # The other tenants of the deployment. `resolved` and `dependencies` are TENANT_ID's.
+    others = {
+        tenant_id: build_dependencies(resolved.for_tenant(tenant_id), pools=pools, shared=dependencies)
+        for tenant_id in resolved.tenant_ids if tenant_id != resolved.tenant_id
+    }
     runtime = SimpleNamespace(
-        settings=resolved, vector_store=dependencies.vector_store,
+        **vars(_tenant_scope(dependencies)),
+        # Every other tenant's scope by tenant id. A request is only ever given the one its
+        # verified identity names (`scope_of` in backend/api.py).
+        tenant_scopes={tenant_id: _tenant_scope(tenant) for tenant_id, tenant in others.items()},
         embedding_engine=None, embedding_lock=Lock(),
-        agentic_router=AgenticRAGRouter(claims_source=dependencies.claims_source),
-        claims_source=dependencies.claims_source,
-        legal_holds=dependencies.legal_holds,
-        _authenticator=dependencies.authenticator, _claim_access_policy=dependencies.claim_access_policy,
-        _audit_sink=dependencies.audit_sink, _rate_limiter=dependencies.rate_limiter,
+        _authenticator=dependencies.authenticator,
         _llm_client=dependencies.llm_client, _reranker=dependencies.reranker,
-        ingestion_job_store=dependencies.job_store, _ingestion_worker=None,
+        _ingestion_worker=None,
         _state_pool=dependencies.state_pool,
         _metrics=Metrics(),
         _tracing=_build_tracing(resolved),
-        _async_blob_store=dependencies.vector_store.blob_store or LocalDocumentBlobStore(
-            resolved.stored_documents_dir / "ingest_queue"),
-    )
-    runtime.ingestion_service = IngestionService(
-        queue=dependencies.queue if resolved.ingestion_mode == "async" else None,
-        job_store=dependencies.job_store,
     )
 
     @asynccontextmanager
     async def lifespan(app):
+        from contextlib import ExitStack
         from datetime import datetime, timedelta, timezone
-        try:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=resolved.job_retention_days)
-            dependencies.job_store.sweep_terminal(resolved.tenant_id, cutoff)
-        except Exception as exc:
-            logging.getLogger(__name__).warning("startup job retention sweep failed: %s", type(exc).__name__)
-        # Before the worker starts: a replica configured with another embedding model than the
-        # one the corpus was embedded by must not ingest or answer (backend/embedding_model_check.py).
-        check_embedding_model_at_startup(resolved, dependencies.vector_store)
-        if runtime._ingestion_worker is not None:
-            runtime._ingestion_worker.start()
-        try:
-            yield
-        finally:
-            if runtime._ingestion_worker is not None:
-                runtime._ingestion_worker.stop()
-            close_reranker = getattr(dependencies.reranker, "close", None)
-            if callable(close_reranker):
-                close_reranker()
-            close_vector_store = getattr(dependencies.vector_store, "close", None)
-            if callable(close_vector_store):
-                close_vector_store()
-            dependencies.queue.close()
-            if dependencies.state_pool is not None:
-                dependencies.state_pool.close()
+
+        with ExitStack() as stack:
+            def _register_close(obj) -> None:
+                close = getattr(obj, "close", None)
+                if callable(close):
+                    stack.callback(close)
+
             if runtime._tracing is not None:
-                runtime._tracing.shutdown()  # flushes spans still in the batch
+                stack.callback(runtime._tracing.shutdown)  # flushes spans still in the batch
+            if pools is not None:
+                stack.callback(pools.close)
+            if dependencies.state_pool is not None:
+                stack.callback(dependencies.state_pool.close)
+            stack.callback(dependencies.queue.close)
+            for tenant in (dependencies, *others.values()):
+                _register_close(tenant.claims_source)
+            _register_close(dependencies.vector_store)
+            _register_close(dependencies.reranker)
+
+            if pools is not None:
+                pools.check_role()
+            for tenant in (dependencies, *others.values()):
+                try:
+                    cutoff = datetime.now(timezone.utc) - timedelta(days=resolved.job_retention_days)
+                    tenant.job_store.sweep_terminal(tenant.settings.tenant_id, cutoff)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("startup job retention sweep failed: %s", type(exc).__name__)
+                # Before the worker starts: a replica configured with another embedding model than the
+                # one the corpus was embedded by must not ingest or answer (backend/embedding_model_check.py).
+                check_embedding_model_at_startup(tenant.settings, tenant.vector_store)
+            if runtime._ingestion_worker is not None:
+                runtime._ingestion_worker.start()
+                stack.callback(runtime._ingestion_worker.stop)
+            yield
 
     # Outside development/test, the interactive docs/schema are not served:
     # they map the whole API surface for an unauthenticated caller.
@@ -490,10 +568,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(resolved.allowed_hosts))
     register_routes(app, runtime)
     if resolved.ingestion_mode == "async":
-        runtime._ingestion_worker = build_ingestion_worker(
-            resolved, dependencies.vector_store, runtime._async_blob_store,
-            lambda: runtime._get_embedding_engine(), job_store=dependencies.job_store,
-            queue=dependencies.queue,
+        def worker_for(scope):
+            return build_ingestion_worker(
+                scope.settings, scope.vector_store, scope._async_blob_store,
+                lambda: runtime._get_embedding_engine(), job_store=scope.ingestion_job_store,
+                queue=dependencies.queue,
+            )
+
+        runtime._ingestion_worker = worker_for(runtime) if not resolved.multi_tenant else TenantIngestionWorker(
+            dependencies.queue,
+            {resolved.tenant_id: worker_for(runtime),
+             **{tenant_id: worker_for(scope) for tenant_id, scope in runtime.tenant_scopes.items()}},
+            poll_interval_seconds=resolved.worker_poll_interval_seconds,
         )
         # The worker's thread is not a request: nothing else binds these for it.
         runtime._ingestion_worker.instrument(metrics=runtime._metrics, tracing=runtime._tracing)

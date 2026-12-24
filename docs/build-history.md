@@ -1795,3 +1795,26 @@ package created with `GITHUB_TOKEN` inherits the repository's visibility. For th
 cannot be undone, so the gate runs before anything else. A release also runs the workflow file from its own tag, so a
 workflow bug cannot be fixed for a version already tagged. That is why `image.yml` rehearses the same script on every pull request.
 Cosign 3 signs without the public log only when given a signing config that names no services.
+
+## 2026-12-23 — Several tenants in one deployment
+
+Added `TENANTS_FILE`, per-tenant components, a shared Postgres pool that binds the tenant at each
+checkout, tenant dispatch in the ingestion worker, and `scripts/for_each_tenant.py`. The two-tenant
+tests use a Postgres role that row-level security applies to. A superuser would pass them even with
+the policies missing.
+
+| Check (Linux, fake embedder, no model downloads) | Result |
+|---|---|
+| `pytest tests/` with Postgres, in two halves on two databases | 2363 passed, 1 skipped, 1 xfailed |
+| Emulated stack as local processes, two tenants | 90 checks passed |
+| Emulated stack as local processes, one tenant | 68 checks passed |
+| Foundation gates, parity runner | Passed |
+
+Five deliberate breaks were each caught by `tests/test_multi_tenant.py`: chat reading the deployment's
+store, no reset on connection return, a fallback worker for messages with no tenant, tenants sharing
+one configuration, and a transaction-local tenant setting.
+
+### Debugging History
+
+- **The first two-tenant tests expected claim files in the document list.** `GET /api/documents` and the status count cover global documents only. The expectations were wrong; the application was unchanged.
+- **The image workflow test looked for `python scripts/reconcile_storage.py`.** The Compose step now runs it through `for_each_tenant.py`. The test accepts both forms.

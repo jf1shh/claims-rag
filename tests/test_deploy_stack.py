@@ -57,9 +57,10 @@ def test_given_the_stack_then_both_replicas_and_the_test_share_that_environment(
     services = compose["services"]
     assert services["init"]["environment"] == compose["x-app-environment"]
     for name in ("app", "app2"):
-        # The replicas add only the legal holds file, which they also mount.
+        # The replicas add only the tenants file, which they also mount.
         assert services[name]["environment"] == {**compose["x-app-environment"],
-                                                 "LEGAL_HOLDS_FILE": "/stack/legal_holds.json"}, name
+                                                 "TENANTS_FILE": "/stack/tenants.json"}, name
+        assert "./tenants.json:/stack/tenants.json:ro" in services[name]["volumes"], name
     e2e = services["e2e"]["environment"]
     for key in ("OBJECT_STORAGE_BUCKET", "S3_SSE_KMS_KEY_ID", "SQS_QUEUE_URL", "SQS_DLQ_URL", "S3_ENDPOINT_URL",
                 "TENANT_ID", "METRICS_TOKEN", "LLM_BASE_URL", "OIDC_CLIENT_ID", "CLAIMS_API_URL",
@@ -68,6 +69,23 @@ def test_given_the_stack_then_both_replicas_and_the_test_share_that_environment(
     assert e2e["OIDC_TOKEN_URL"].startswith(app_environment["OIDC_ISSUER"])
     assert services["e2e"]["profiles"] == ["test"]  # `up` must not start the test
     assert not any("ports" in service for service in services.values())  # nothing is published
+
+
+def test_given_the_stack_then_the_replicas_serve_two_tenants_the_test_can_sign_in_to(compose, app_environment, realm):
+    settings = Settings.from_env({**app_environment, "TENANTS_FILE": str(STACK / "tenants.json")})
+    settings.validate_for_environment()
+    e2e = compose["services"]["e2e"]["environment"]
+    second = e2e["SECOND_TENANT_ID"]
+    assert settings.tenant_ids == (app_environment["TENANT_ID"], second)
+    assert compose["services"]["claims"]["environment"]["CLAIMS_STUB_SECOND_TENANT"] == second
+    # The hold the test checks is the first tenant's alone.
+    assert settings.legal_holds_file == STACK / "legal_holds.json"
+    assert settings.for_tenant(second).legal_holds_file is None
+
+    issued = {client["clientId"]: config["claim.value"] for client in realm["clients"]
+              for config in (mapper["config"] for mapper in client["protocolMappers"]) if "claim.value" in config}
+    assert issued[e2e["OIDC_SECOND_TENANT_CLIENT_ID"]] == second
+    assert issued[e2e["OIDC_OTHER_TENANT_CLIENT_ID"]] not in settings.tenant_ids  # still refused
 
 
 def test_given_the_database_init_then_the_app_role_cannot_bypass_row_level_security(app_environment):
@@ -214,10 +232,13 @@ def test_given_the_image_then_it_contains_the_backup_tools_the_ci_drill_runs():
     dockerfile = (STACK.parents[1] / "Dockerfile").read_text(encoding="utf-8")
     workflow = (STACK.parents[1] / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py",
-                   "scripts/archive_audit_log.py", "scripts/purge_claim.py", "scripts/expire_documents.py"):
+                   "scripts/archive_audit_log.py", "scripts/purge_claim.py", "scripts/expire_documents.py",
+                   "scripts/for_each_tenant.py"):
         assert script in dockerfile, f"{script} is not copied into the image"
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py"):
-        assert f"python {script}" in workflow, f"the image workflow no longer runs {script}"
+        # Directly, or once per tenant.
+        assert any(f"python {command}" in workflow for command in (script, f"scripts/for_each_tenant.py {Path(script).name}")), \
+            f"the image workflow no longer runs {script}"
     # The image has no pg_dump, so the workflow must hand the drill a copy that is already restored.
     assert "--restored-dsn" in workflow and "pg_restore" in workflow
 

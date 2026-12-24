@@ -190,6 +190,13 @@ def test_given_token_missing_tenant_claim_when_authenticating_then_denied():
         _oidc(jwks).authenticate(_FakeRequest({"Authorization": f"Bearer {token}"}))
 
 
+def test_given_a_token_naming_several_tenants_when_authenticating_then_denied():
+    private_key, jwks = _make_keypair()
+    token = _mint(private_key, sub="user-1", tenant_id=["tenant-a", "tenant-b"], roles=["adjuster"])
+    with pytest.raises(AuthenticationError, match="single string"):
+        _oidc(jwks).authenticate(_FakeRequest({"Authorization": f"Bearer {token}"}))
+
+
 def test_given_jwks_fetch_failure_when_authenticating_then_denied():
     private_key, _ = _make_keypair()
     token = _mint(private_key)
@@ -279,6 +286,13 @@ def test_given_service_accounts_file_when_loading_then_accounts_are_parsed(tmp_p
     principal = authenticator.authenticate(_FakeRequest({"X-API-Key": "key_1"}))
     assert principal.subject == "bot"
     assert principal.tenant_id == "tenant-a"
+
+
+@pytest.mark.parametrize("tenant_id", [["tenant-a"], 7, "", "   ", None, {"id": "tenant-a"}])
+def test_given_a_tenant_id_that_is_not_text_then_the_service_account_is_refused(tenant_id):
+    with pytest.raises(ValueError, match="tenant_id") as refused:
+        ServiceAccountAuthenticator({"sa_secret_key": {"subject": "bot", "tenant_id": tenant_id}})
+    assert "sa_secret_key" not in str(refused.value)
 
 
 # --- ChainAuthenticator -------------------------------------------------------

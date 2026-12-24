@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from backend.queue import Queue
@@ -29,14 +30,18 @@ class S3EventIngestBridge:
     rather than raised -- a misconfigured notification must not poison the queue.
     """
 
-    def __init__(self, queue: Queue, expected_bucket: str, tenant_id: str):
+    def __init__(self, queue: Queue, expected_bucket: str, tenant_id: str | Iterable[str]):
+        """``tenant_id`` is the tenant the deployment serves, or all of them
+        (``Settings.tenant_ids``). The object's key prefix says which one a file is for, so
+        write access to ``{tenant}/inbound/`` must be granted per tenant."""
         if not expected_bucket.strip():
             raise ValueError("expected_bucket must not be empty")
-        if not tenant_id.strip():
+        tenant_ids = frozenset((tenant_id,) if isinstance(tenant_id, str) else tenant_id)
+        if not tenant_ids or not all(tenant.strip() for tenant in tenant_ids):
             raise ValueError("tenant_id must not be empty")
         self.queue = queue
         self.expected_bucket = expected_bucket
-        self.tenant_id = tenant_id
+        self.tenant_ids = tenant_ids
 
     def handle_event(self, records: list[dict[str, Any]]) -> int:
         """Processes an S3 event's records; returns how many messages were enqueued."""
@@ -54,13 +59,13 @@ class S3EventIngestBridge:
                 # Foreign tenant, reserved/empty scope, or malformed
                 # `{tenant}/inbound/{scope}/{filename}` shape.
                 continue
-            scope, filename = parsed
+            tenant, scope, filename = parsed
             logical_key = f"{INBOUND_PREFIX}/{scope}/{filename}"
             claim_id = None if scope == GLOBAL_SCOPE else scope
             self.queue.enqueue(
                 {
                     "job_id": f"job_{uuid.uuid4().hex}",
-                    "tenant_id": self.tenant_id,
+                    "tenant_id": tenant,
                     "filename": filename,
                     "claim_id": claim_id,
                     "blob_key": logical_key,
@@ -88,7 +93,7 @@ class S3EventIngestBridge:
 
         return unquote(key)
 
-    def _tenant_scope_key(self, physical_key: str) -> tuple[str, str] | None:
+    def _tenant_scope_key(self, physical_key: str) -> tuple[str, str, str] | None:
         """Parses `{tenant}/inbound/{scope}/{filename}`; filename must be a
         single path segment (no `/`), and scope must be non-empty and not one
         of the app's own reserved namespaces."""
@@ -96,13 +101,13 @@ class S3EventIngestBridge:
         if len(parts) != 4:
             return None
         tenant, inbound, scope, filename = parts
-        if tenant != self.tenant_id or inbound != INBOUND_PREFIX:
+        if tenant not in self.tenant_ids or inbound != INBOUND_PREFIX:
             return None
         if not scope or scope in _RESERVED_SCOPES:
             return None
         if not filename or filename.startswith("/"):
             return None
-        return scope, filename
+        return tenant, scope, filename
 
     @staticmethod
     def _etag(record: dict[str, Any]) -> str:

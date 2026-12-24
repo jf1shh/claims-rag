@@ -6,6 +6,17 @@
 
 The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
 
+### December 23, 2026: several tenants in one deployment
+
+One deployment can now serve several tenants. `TENANTS_FILE` lists them, and the tenant of a
+request comes from the verified identity. Each tenant has its own stores, claims source, holds,
+assignments, audit chain, job records and limits. Deployments without the file behave as before.
+The Compose stack in CI runs with two tenants; the kind cluster keeps the default mode. See
+[multi-tenant.md](operations/multi-tenant.md) for the format and limits.
+
+Not done: fair scheduling between tenants on the shared ingestion queue, a separate KMS key per
+tenant, and a run against a real AWS account or identity provider.
+
 ### December 23, 2026: signed release images
 
 Publishing a GitHub release now also publishes its container image to `ghcr.io/jf1shh/claims-rag`, signed, with a signed SBOM ([workflow](../.github/workflows/release-image.yml), [customer guide](operations/verify-release-image.md)). The published image is the one the full image workflow tested on that tag. Signing is keyless through Sigstore, so no key is stored.

@@ -146,11 +146,11 @@ def _clean_lines(raw: Any, field: str) -> list[dict[str, Any]]:
     return [_clean_line(line, f"{field}[{index}]") for index, line in enumerate(raw)]
 
 
-def validate_claim(raw: Any, *, tenant_id: str | None = None) -> dict[str, Any]:
+def validate_claim(raw: Any, *, tenant_id: str | None = None, require_tenant: bool = False) -> dict[str, Any]:
     """The claim record the router and `/api/claims` use, or `ClaimsSourceError`.
 
     Unknown top-level fields are dropped. ``tenant_id``, when the record carries one, must be
-    this deployment's tenant.
+    the tenant this source belongs to. With ``require_tenant`` the record must carry one.
     """
     from backend.claim_purge import validate_claim_id
 
@@ -166,6 +166,8 @@ def validate_claim(raw: Any, *, tenant_id: str | None = None) -> dict[str, Any]:
     record_tenant = raw.get("tenant_id")
     if record_tenant is not None and tenant_id is not None and record_tenant != tenant_id:
         raise ClaimsSourceError("claim record belongs to a different tenant")
+    if record_tenant is None and require_tenant:
+        raise ClaimsSourceError("claim record names no tenant_id, which a deployment serving several tenants needs")
 
     claim: dict[str, Any] = {"id": claim_id}
     for name in _TEXT_FIELDS:
@@ -400,9 +402,13 @@ class HttpClaimsSource(ClaimsSource):
 
     def __init__(self, base_url: str, *, tenant_id: str, token: str | None = None, timeout_seconds: float = 5.0,
                  cache_seconds: float = 30.0, stale_seconds: float = 300.0, max_claims: int = 500,
-                 session: Any | None = None, clock: Callable[[], float] = time.monotonic):
+                 session: Any | None = None, clock: Callable[[], float] = time.monotonic,
+                 require_tenant: bool = False):
         self._base_url = base_url.rstrip("/")
         self._tenant_id = tenant_id
+        # With several tenants behind one claims system, an adapter that ignores X-Tenant-ID
+        # would hand one tenant's claim to another. Records must then say whose they are.
+        self._require_tenant = require_tenant
         self._timeout = timeout_seconds
         self._cache_seconds = cache_seconds
         self._stale_seconds = max(stale_seconds, cache_seconds)
@@ -491,7 +497,8 @@ class HttpClaimsSource(ClaimsSource):
         try:
             if not isinstance(document, dict):
                 raise ClaimsSourceError("the answer must be an object")
-            claim = validate_claim(document.get("claim"), tenant_id=self._tenant_id)
+            claim = validate_claim(document.get("claim"), tenant_id=self._tenant_id,
+                                   require_tenant=self._require_tenant)
             if claim["id"] != claim_id:
                 raise ClaimsSourceError("the answer is for a different claim")
             evidence = {} if document.get("evidence") is None else document["evidence"]
@@ -520,7 +527,7 @@ class HttpClaimsSource(ClaimsSource):
         claims, rejected = [], 0
         for raw in document["claims"][: self._max_claims]:
             try:
-                claims.append(validate_claim(raw, tenant_id=self._tenant_id))
+                claims.append(validate_claim(raw, tenant_id=self._tenant_id, require_tenant=self._require_tenant))
             except ClaimsSourceError as exc:
                 rejected += 1
                 logger.error("claims source: a record in the queue was rejected: %s", exc)
@@ -580,5 +587,6 @@ def build_claims_source(settings: Any) -> ClaimsSource:
             settings.claims_api_url, tenant_id=settings.tenant_id, token=settings.claims_api_token,
             timeout_seconds=settings.claims_api_timeout_seconds, cache_seconds=settings.claims_api_cache_seconds,
             stale_seconds=settings.claims_api_stale_seconds, max_claims=settings.claims_api_max_claims,
+            require_tenant=settings.multi_tenant,
         )
     raise ClaimsSourceError(f"unknown CLAIMS_SOURCE {provider!r}")

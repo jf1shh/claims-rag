@@ -1,6 +1,7 @@
 > September 6 correction: the older phase-completion and latency statements below are historical.
 > The running ASGI entry point previously bypassed the Postgres factory and created two local
 > ingestion queues. The hardening branch repairs those paths and enforces one tenant per app.
+> Since December 23, 2026 one app can serve several: see [multi-tenant.md](operations/multi-tenant.md).
 > Old load measurements do not establish Postgres API performance; rerun the repaired harness.
 > See [current remediation evidence](portfolio-hardening.md) and [security boundaries](../SECURITY.md).
 

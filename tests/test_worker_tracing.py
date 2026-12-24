@@ -111,7 +111,7 @@ def test_given_an_indexed_message_then_one_job_span_has_fetch_parse_and_index_ch
 
 def test_given_a_delete_message_then_the_job_span_names_the_action_and_times_the_delete(rig):
     queue, blob, _store, _tracing, exporter, metrics = rig
-    worker = _worker(rig)
+    worker = _worker(rig)  # no job store, so the delete needs no job record
     queue.enqueue(_message(blob))
     assert worker.process_message(queue.dequeue()) == INDEXED
     exporter.clear()

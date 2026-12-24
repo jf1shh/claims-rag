@@ -107,7 +107,7 @@ To change the model, or its pinned revision:
    ```
 
    It reads each document's stored chunk text, embeds it again and replaces the vectors, one document per transaction. The text, the chunks, the stored file, the dates a document is in force and its id are not touched, so a legal hold does not block it. It can be interrupted and run again. `--include-unrecorded` also re-embeds the documents with no model recorded. Each run that changes something is one `embedding_reembed` audit event (who, from which models, how many).
-4. **Start the application.** It starts only when no document of another model remains. Run it once per tenant: the script and the check work on `TENANT_ID`.
+4. **Start the application.** It starts only when no document of another model remains. The script works on `TENANT_ID`, so run it once per tenant, or through `scripts/for_each_tenant.py` with `TENANTS_FILE`. The startup check covers every tenant the deployment serves.
 5. On Postgres with `POSTGRES_VECTOR_SEARCH_MODE=hnsw`, every vector was rewritten, which leaves dead entries in the index: `REINDEX INDEX CONCURRENTLY ix_child_chunks_embedding_hnsw`, then `VACUUM (ANALYZE) child_chunks`, and run `scripts/measure_hnsw_recall.py` if the corpus is large.
 
 **When the vectors are already the configured model's** (the model was renamed, or a revision was pinned to the one already in use), record that instead of computing them again: [`scripts/reembed_documents.py` `--stamp-from`](../../scripts/reembed_documents.py) for documents recorded under another id, `--stamp-unrecorded` for the ones with none. A stamp is the operator's statement; nothing checks it, and it is audited with the operator's user name.

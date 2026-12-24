@@ -212,6 +212,9 @@ class OIDCAuthenticator(Authenticator):
         tenant_id = payload.get(self.tenant_claim)
         if not subject or not tenant_id:
             raise AuthenticationError("token missing subject or tenant claim")
+        if not isinstance(tenant_id, str):
+            # An identity belongs to one tenant. A list (a multivalued mapper) does not name one.
+            raise AuthenticationError("tenant claim must be a single string")
         raw_roles = payload.get(self.roles_claim) or []
         if isinstance(raw_roles, str):
             raw_roles = [raw_roles]
@@ -237,8 +240,9 @@ class ServiceAccountAuthenticator(Authenticator):
             subject = fields.get("subject") or key
             tenant_id = fields.get("tenant_id")
             roles = fields.get("roles") or []
-            if not tenant_id:
-                raise ValueError(f"service account {key!r} is missing tenant_id")
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                # The key is a credential, so the message names the account by its subject.
+                raise ValueError(f"service account {fields.get('subject')!r} needs tenant_id as non-empty text")
             self._accounts[key] = PrincipalContext(
                 subject=subject, tenant_id=tenant_id, roles=frozenset(roles)
             )

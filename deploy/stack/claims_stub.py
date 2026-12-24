@@ -8,6 +8,8 @@ records and assignments from a claims system instead of the built-in demo claims
 * ``GET /claims/{id}``     -> ``{"claim": {...}, "evidence": {...}, "related_claims": [...]}`` or 404
 
 Both need ``Authorization: Bearer <CLAIMS_STUB_TOKEN>`` and ``X-Tenant-ID: <CLAIMS_STUB_TENANT>``.
+With ``CLAIMS_STUB_SECOND_TENANT`` set, that tenant is served too: the same claim ids, other people's
+claims.
 
 Test-only, same token: ``POST /stub/assign`` with ``{"claim_id": ..., "assignees": [...]}``
 plays the part of a supervisor reassigning a claim in the claims system. ``GET /stub/stats``
@@ -30,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 
 TOKEN = os.environ.get("CLAIMS_STUB_TOKEN", "stack-test-claims-token")
 TENANT = os.environ.get("CLAIMS_STUB_TENANT", "acme-insurance")
+SECOND_TENANT = os.environ.get("CLAIMS_STUB_SECOND_TENANT", "")
 
 CLAIMS: dict[str, dict] = {
     "STK-1001": {
@@ -62,6 +65,12 @@ EVIDENCE: dict[str, dict] = {
     "STK-1002": {"loss_year": 2026, "loss_date": "2026-11-10", "reported": "2026-11-10", "peril": "collision",
                  "driver": "Marcus Lindqvist"},
 }
+CLAIMS_BY_TENANT = {TENANT: CLAIMS}
+if SECOND_TENANT:
+    CLAIMS_BY_TENANT[SECOND_TENANT] = {
+        claim_id: {**claim, "tenant_id": SECOND_TENANT, "insured": insured, "assignees": []}
+        for (claim_id, claim), insured in zip(CLAIMS.items(), ("Ingrid Solheim", "Tomas Reyes"), strict=True)
+    }
 _lock = threading.Lock()
 
 
@@ -94,16 +103,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._authorized():
             return
-        if self.headers.get("X-Tenant-ID") != TENANT:
+        claims = CLAIMS_BY_TENANT.get(self.headers.get("X-Tenant-ID") or "")
+        if claims is None:
             self._json(403, {"error": "unknown tenant"})
             return
         with _lock:
             Handler.requests_seen += 1
             if path == "/claims":
-                self._json(200, {"claims": list(CLAIMS.values())})
-            elif path.startswith("/claims/") and unquote(path[len("/claims/"):]) in CLAIMS:
+                self._json(200, {"claims": list(claims.values())})
+            elif path.startswith("/claims/") and unquote(path[len("/claims/"):]) in claims:
                 claim_id = unquote(path[len("/claims/"):])
-                self._json(200, {"claim": CLAIMS[claim_id], "evidence": EVIDENCE.get(claim_id, {}),
+                self._json(200, {"claim": claims[claim_id], "evidence": {} if claims is not CLAIMS else EVIDENCE.get(claim_id, {}),
                                  "related_claims": []})
             else:
                 self._json(404, {"error": "not found"})

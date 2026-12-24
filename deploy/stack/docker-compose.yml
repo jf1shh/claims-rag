@@ -12,7 +12,7 @@
 #
 #   docker compose -f deploy/stack/docker-compose.yml up -d --build --wait
 #   docker compose -f deploy/stack/docker-compose.yml run --rm e2e
-#   docker compose -f deploy/stack/docker-compose.yml exec app python scripts/verify_audit_chain.py
+#   docker compose -f deploy/stack/docker-compose.yml exec app python scripts/for_each_tenant.py verify_audit_chain.py
 #   docker compose -f deploy/stack/docker-compose.yml down -v
 #
 # Nothing here is a secret: every credential is a fixed test value for an
@@ -68,9 +68,11 @@ x-app: &app
   image: ${CLAIMSRAG_IMAGE:-claimsrag:stack}
   environment:
     <<: *app-environment
-    # Claims whose documents nothing may delete or replace (docs/governance/retention-schedule.md)
-    LEGAL_HOLDS_FILE: /stack/legal_holds.json
+    # Two tenants in one deployment (docs/operations/multi-tenant.md). acme-insurance has a legal
+    # holds file, whose claims nothing may delete or replace; harbor-mutual has none.
+    TENANTS_FILE: /stack/tenants.json
   volumes:
+    - ./tenants.json:/stack/tenants.json:ro
     - ./legal_holds.json:/stack/legal_holds.json:ro
   depends_on:
     init:
@@ -128,6 +130,7 @@ services:
     environment:
       CLAIMS_STUB_TOKEN: stack-test-claims-token
       CLAIMS_STUB_TENANT: acme-insurance
+      CLAIMS_STUB_SECOND_TENANT: harbor-mutual
     volumes:
       - ./claims_stub.py:/stack/claims_stub.py:ro
 
@@ -160,6 +163,8 @@ services:
       APP_URL_2: http://app2:8000
       OIDC_TOKEN_URL: http://keycloak:8080/realms/claimsrag/protocol/openid-connect/token
       OIDC_OTHER_TENANT_CLIENT_ID: other-tenant-portal
+      OIDC_SECOND_TENANT_CLIENT_ID: harbor-portal
+      SECOND_TENANT_ID: harbor-mutual
       STACK_USER_PASSWORD: stack-test-password
       HELD_CLAIM_ID: STK-1002
     command: ["python", "/stack/e2e.py"]
