@@ -41,6 +41,26 @@ exists, refuses when any CI check run on that commit is unfinished or not green 
 overrides), and reads the notes from `docs/releases/<version>.md` (`--notes FILE` for another file).
 The default title comes from `docs/release.json`. Run the command with an account that can publish releases.
 
+## The container image
+
+Publishing the release starts `.github/workflows/release-image.yml`. There is no extra command. About 15 minutes later the release has a signed image with an SBOM at `ghcr.io/jf1shh/claims-rag:<version>`. Follow it with `gh run list --workflow release-image.yml --limit 3`, then run the commands in [verify-release-image.md](operations/verify-release-image.md) once.
+
+The workflow publishes only for a tag with a published GitHub release. A draft or a bare tag is refused, both before building and again before pushing.
+
+If the run fails, check that the version tag was not published, then re-run it from the Actions page, or use `gh workflow run release-image.yml --ref vX.Y.Z`. Only a failure of the very last digest check can leave a version tag behind; delete it before re-running. A fix to the workflow itself needs a new version, because a release runs the workflow file from its own tag.
+
+The workflow refuses to overwrite a published version, but the registry does not enforce this. Anyone with write access to the package can still move or delete a tag, and a push from outside the workflow between its check and its own push would be overwritten. Customers should deploy by digest.
+
+**Set the visibility once, before the first image.** This repository is public, so the image must be public too:
+
+```bash
+gh variable set RELEASE_IMAGE_VISIBILITY --body public
+```
+
+The workflow stops before building until this is set (unset means private). The built image passes between jobs as a GitHub Actions artifact, and any signed-in GitHub user can download artifacts from a public repository. A private image therefore needs a private repository. GitHub also does not allow a public package to become private again.
+
+Signing writes the repository, tag, commit and image digest to Sigstore's public log.
+
 ## Required review checks
 
 - Apply the [standing claims language rule](../CLAUDE.md#standing-rule-for-claims-language) to every public surface. Check the app, examples, recordings and captions. Confirm that rate differences stay advisory and that any policy terms have a source.

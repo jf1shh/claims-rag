@@ -129,6 +129,19 @@ admin can purge a whole claim (`DELETE /api/claims/{claim_id}` or `scripts/purge
 deletes its documents and job rows and records one audit event with counts. Terminal job rows
 expire after `JOB_RETENTION_DAYS` (default 30). Audit events are kept.
 
+## Release images
+
+Releases after v2.2.0 publish a container image that is signed by the release workflow and carries a
+signed SBOM. [Verify both](docs/operations/verify-release-image.md) before deploying, and deploy by
+digest. The signing identity is short-lived and tied to the workflow and tag, so there is no signing
+key to store or leak. Only the job that publishes can request it, and that job builds nothing.
+
+The workflow publishes only for a tag with a published GitHub release. While this repository is public
+the image must be public (`RELEASE_IMAGE_VISIBILITY=public`), because signed-in GitHub users can
+download the Actions artifact that carries it between jobs. The registry does not lock tags: the
+workflow refuses to overwrite a version, but anyone with write access to the package can move or
+delete one.
+
 ## Reporting
 
 Use a private repository security advisory or contact the maintainer privately. Include impact,

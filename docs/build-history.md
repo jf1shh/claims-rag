@@ -1787,6 +1787,15 @@ Conflict detection now compares known quantity families, preserves unknown label
 and converts units before comparing thresholds. Offline tests cover the original held-out excerpts,
 query handling and withheld answers across chat, streaming and MCP.
 
+## 2026-12-23 — Signed release images
+
+Added `release-image.yml`, `scripts/publish_image.sh` and `scripts/release_image_gate.py`. Two findings shaped the design.
+GitHub's page on package visibility says new packages start private, but its page on publishing from Actions says a
+package created with `GITHUB_TOKEN` inherits the repository's visibility. For this repository that means public, which
+cannot be undone, so the gate runs before anything else. A release also runs the workflow file from its own tag, so a
+workflow bug cannot be fixed for a version already tagged. That is why `image.yml` rehearses the same script on every pull request.
+Cosign 3 signs without the public log only when given a signing config that names no services.
+
 ## 2026-12-23 — Several tenants in one deployment
 
 Added `TENANTS_FILE`, per-tenant components, a shared Postgres pool that binds the tenant at each

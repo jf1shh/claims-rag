@@ -87,7 +87,8 @@ claims-rag/
 ├── tests/                      ← pytest suite (torch-free, fake embedder)
 └── .github/workflows/
     ├── tests.yml                ← pytest CI: pytest-linux + postgres on GitHub-hosted ubuntu-latest (self-hosted only while private; no Windows leg)
-    └── claude-review.yml        ← Advisory Claude Opus PR review (posts a sticky comment, never merges)
+    ├── claude-review.yml        ← Advisory Claude Opus PR review (posts a sticky comment, never merges)
+    └── release-image.yml       ← On a published release: runs image.yml, then pushes and signs that image (scripts/publish_image.sh)
 ```
 
 ---
