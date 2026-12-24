@@ -134,6 +134,12 @@ signed SBOM. [Verify both](docs/operations/verify-release-image.md) before deplo
 digest. The signing identity is short-lived and tied to the workflow and tag, so there is no signing
 key to store or leak. Only the job that publishes can request it, and that job builds nothing.
 
+The workflow publishes only for a tag with a published GitHub release. While this repository is public
+the image must be public (`RELEASE_IMAGE_VISIBILITY=public`), because signed-in GitHub users can
+download the Actions artifact that carries it between jobs. The registry does not lock tags: the
+workflow refuses to overwrite a version, but anyone with write access to the package can move or
+delete one.
+
 ## Reporting
 
 Use a private repository security advisory or contact the maintainer privately. Include impact,

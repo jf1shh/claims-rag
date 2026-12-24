@@ -14,6 +14,8 @@ _spec.loader.exec_module(tasks)
 @pytest.mark.parametrize("raw,expected", [
     ("v2.2.0", "v2.2.0"), ("2.2.0", "v2.2.0"), (" v3.0.0-rc.1 ", "v3.0.0-rc.1"),
     ("v2.2", None), ("latest", None), ("v2.2.0; rm -rf /", None),
+    ("v\u0662.2.0", None),  # a non-ASCII digit
+    ("v2.2.0-" + "a" * 121, "v2.2.0-" + "a" * 121), ("v2.2.0-" + "a" * 122, None),  # 128 is Docker's limit
 ])
 def test_normalise_version(raw, expected):
     assert tasks.normalise_version(raw) == expected

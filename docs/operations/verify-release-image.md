@@ -23,15 +23,22 @@ There is no public key to download. The workflow gets a certificate that lasts a
 ## 2. Read the SBOM
 
 ```bash
-cosign verify-attestation "$REPO@$DIGEST" --type spdxjson \
-  --certificate-identity "https://github.com/jf1shh/claims-rag/.github/workflows/release-image.yml@refs/tags/$VERSION" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  | jq -r '.payload | @base64d | fromjson | .predicate' > claims-rag.spdx.json
+(
+  set -euo pipefail
+  tmp=$(mktemp claims-rag.spdx.json.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
 
-jq -r '.packages[] | "\(.name) \(.versionInfo // "")"' claims-rag.spdx.json | sort
+  cosign verify-attestation "$REPO@$DIGEST" --type spdxjson \
+    --certificate-identity "https://github.com/jf1shh/claims-rag/.github/workflows/release-image.yml@refs/tags/$VERSION" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    | jq -e '.payload | @base64d | fromjson | .predicate' > "$tmp"
+  mv "$tmp" claims-rag.spdx.json
+
+  jq -r '.packages[] | "\(.name) \(.versionInfo // "")"' claims-rag.spdx.json | sort
+)
 ```
 
-The file is SPDX JSON and lists the Debian and Python packages in the image with their versions. Most scanners can read it, so you can check for new vulnerabilities later without pulling the image. The two machine learning models inside the image are not packages. The [model register](../governance/model-register.md) records their versions, sources and licences.
+The block stops with an error if the check fails, and leaves any earlier SBOM file as it was. The file is SPDX JSON and lists the Debian and Python packages in the image with their versions. Most scanners can read it, so you can check for new vulnerabilities later without pulling the image. The two machine learning models inside the image are not packages. The [model register](../governance/model-register.md) records their versions, sources and licences.
 
 ## 3. Deploy the digest you checked
 
@@ -49,5 +56,7 @@ A private package also needs an `imagePullSecrets` entry on the `claimsrag` Serv
 ## What the signature does not tell you
 
 It shows where the image came from and that nobody changed it. It does not say the software is free of vulnerabilities. The workflow refuses to publish an image with a HIGH or CRITICAL finding that has a fix, but new findings appear after a release, so keep scanning what you run.
+
+The registry does not lock tags. The workflow never overwrites a version on purpose, but anyone with write access to the package can move or delete one. Deploy by digest.
 
 Tags that start with `build-` are left from publishing and carry no promise. Use version tags only.

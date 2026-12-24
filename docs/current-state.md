@@ -12,7 +12,9 @@ Publishing a GitHub release now also publishes its container image to `ghcr.io/j
 
 - **Checked**: every pull request rehearses the push, signature, SBOM attestation and verification against a registry on the runner, plus `tests/test_release_image.py`.
 - **Not proven yet**: signing in to ghcr.io and keyless signing. Only a real release can run them. If either fails, no version tag is published.
-- **Owner's decision**: public or private package. Until it is made the workflow stops before building, because the first push from this public repository would make the package public for good ([steps](release-checklist.md#the-container-image)).
+- **Owner's step**: set `RELEASE_IMAGE_VISIBILITY=public`, or the workflow stops before building. A public repository cannot publish a private image, because signed-in GitHub users can download its Actions artifacts ([steps](release-checklist.md#the-container-image)).
+- **Release required**: the workflow publishes only for a tag with a published, non-draft GitHub release.
+- **Limit**: the workflow refuses to overwrite a version, but the registry does not lock tags. Deploy by digest.
 - **Not included**: arm64 images, an admission policy for clusters.
 
 ### December 21, 2026

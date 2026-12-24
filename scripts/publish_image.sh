@@ -20,6 +20,7 @@
 # docs/operations/verify-release-image.md.
 set -euo pipefail
 : "${SOURCE_IMAGE:?}" "${IMAGE_REPO:?}" "${VERSION:?}" "${BUILD_TAG:?}" "${SBOM:?}"
+IMAGE_REPO="${IMAGE_REPO,,}" # registry names are lower case
 
 if [ -n "${REHEARSAL_KEY:-}" ]; then
   : "${REHEARSAL_PUB:?}"
@@ -35,13 +36,16 @@ else
     --certificate-oidc-issuer https://token.actions.githubusercontent.com)
 fi
 
-push() { # push SOURCE_IMAGE as tag $1 and print the digest the registry stored
-  docker tag "$SOURCE_IMAGE" "$IMAGE_REPO:$1"
-  docker push --quiet "$IMAGE_REPO:$1" > /dev/null
-  docker buildx imagetools inspect "$IMAGE_REPO:$1" --format '{{.Manifest.Digest}}'
+# The digest comes from what `docker push` itself reports. Asking the registry what a
+# tag points to afterwards could answer with an image someone else moved there.
+pushed_digest() { # print the digest in the `docker push` output given as $1
+  sed -nE 's/^.*digest: (sha256:[0-9a-f]{64})( .*)?$/\1/p' <<< "$1"
 }
 
-digest="$(push "$BUILD_TAG")"
+docker tag "$SOURCE_IMAGE" "$IMAGE_REPO:$BUILD_TAG"
+output="$(docker push "$IMAGE_REPO:$BUILD_TAG")"
+echo "$output"
+digest="$(pushed_digest "$output")"
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "error: no digest after the push: $digest" >&2; exit 1; }
 image="$IMAGE_REPO@$digest"
 echo "Pushed $image"
@@ -51,7 +55,7 @@ echo "Pushed $image"
 if found="$(docker buildx imagetools inspect "$IMAGE_REPO:$VERSION" 2>&1)"; then
   echo "error: $IMAGE_REPO:$VERSION is already published and is never overwritten." >&2
   exit 1
-elif ! grep -qiE 'not found|manifest unknown|name unknown' <<< "$found"; then
+elif ! grep -qiE 'not found|manifest[_ ]unknown|name[_ ]unknown' <<< "$found"; then
   echo "error: could not tell whether $IMAGE_REPO:$VERSION exists: $found" >&2
   exit 1
 fi
@@ -62,7 +66,10 @@ cosign attest --yes "${sign[@]}" --type spdxjson --predicate "$SBOM" "$image"
 cosign verify "${verify[@]}" "$image" > /dev/null
 cosign verify-attestation "${verify[@]}" --type spdxjson "$image" > /dev/null
 
-tagged="$(push "$VERSION")"
+docker tag "$SOURCE_IMAGE" "$IMAGE_REPO:$VERSION"
+output="$(docker push "$IMAGE_REPO:$VERSION")"
+echo "$output"
+tagged="$(pushed_digest "$output")"
 if [ "$tagged" != "$digest" ]; then
   echo "error: $IMAGE_REPO:$VERSION is $tagged, but $digest was signed." >&2
   exit 1

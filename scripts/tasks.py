@@ -388,8 +388,9 @@ def cmd_eval_entry(args) -> int:
 # ---------------------------------------------------------------- release
 
 def normalise_version(raw: str) -> str | None:
-    match = re.fullmatch(r"v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)", raw.strip())
-    return f"v{match.group(1)}" if match else None
+    match = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)", raw.strip())
+    version = f"v{match.group(1)}" if match else None
+    return version if version and len(version) <= 128 else None  # the version is also an image tag
 
 
 def unfinished_checks(check_runs: list[dict]) -> list[str]:
