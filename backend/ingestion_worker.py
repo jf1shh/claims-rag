@@ -9,15 +9,12 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from backend import metrics as metrics_module
 from backend import tracing as tracing_module
 from backend.ingestion import IngestionJob, IngestionStatus
 from backend.queue import Queue, QueueMessage
-
-if TYPE_CHECKING:
-    from backend.rag_engine import VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +288,7 @@ class IngestionWorker(_PollingWorker):
     def __init__(
         self,
         queue: Queue,
-        vector_store: VectorStore,
+        vector_store: Any,
         blob_store: Any,
         embedding_engine_factory: Callable[[], Any],
         *,
@@ -1060,7 +1057,7 @@ class TenantIngestionWorker(_PollingWorker):
 
 def build_ingestion_worker(
     settings,
-    vector_store: VectorStore,
+    vector_store: Any,
     blob_store: Any,
     embedding_engine_factory: Callable[[], Any],
     job_store: Any | None = None,
