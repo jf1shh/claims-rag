@@ -116,6 +116,7 @@ def _wait_for_health(port: int, timeout: float = 30.0) -> None:
                 if resp.status == 200:
                     return
         except (urllib.error.URLError, ConnectionError):
+            # The server is still starting: wait and poll again until the deadline.
             pass
         time.sleep(0.5)
     raise RuntimeError(f"server on port {port} never became healthy")

@@ -103,6 +103,7 @@ def _labor(q, matches):
             rates = re.findall(re.escape(label) + r": \$(\d{1,5}) per hour\b", text)
             if rates == [str(ct.LABOR_CAPS[key])]:
                 return f"The {year} {label} guideline is ${rates[0]} per hour. Source: {ct.LABOR_SOP}."
+    return None
 
 
 def _rental(q, matches):
@@ -119,6 +120,7 @@ def _rental(q, matches):
         old, new = rates[0]
         return (f"The rider raises the daily rental reimbursement limit from {old} to {new} per day, "
                 f"only for the actual time of active repairs. Source: {RENTAL_RIDER}.")
+    return None
 
 
 def _equipment(q, claim, matches):

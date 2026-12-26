@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -133,7 +134,22 @@ def test_given_the_image_workflow_then_it_holds_no_publishing_rights():
 def test_given_the_customer_guide_then_it_checks_the_identity_the_workflow_signs_with():
     guide = (ROOT / "docs" / "operations" / "verify-release-image.md").read_text(encoding="utf-8")
     assert "https://github.com/jf1shh/claims-rag/.github/workflows/release-image.yml@refs/tags/$VERSION" in guide
-    assert "https://token.actions.githubusercontent.com" in guide
+    cosign_blocks = 0
+    for block in re.findall(r"```bash\n(.*?)```", guide, re.DOTALL):
+        tokens = shlex.split(block, comments=True)
+        if "cosign" not in tokens:
+            continue
+        cosign_blocks += 1
+        block_issuers = []
+        for index, token in enumerate(tokens):
+            if token == "--certificate-oidc-issuer":
+                assert index + 1 < len(tokens), "missing issuer value"
+                block_issuers.append(tokens[index + 1])
+            elif token.startswith("--certificate-oidc-issuer="):
+                block_issuers.append(token.split("=", 1)[1])
+        assert block_issuers, "cosign command is missing --certificate-oidc-issuer"
+        assert set(block_issuers) == {"https://token.actions.githubusercontent.com"}
+    assert cosign_blocks >= 2
     assert "ghcr.io/jf1shh/claims-rag" in guide
     pinned = {step["with"]["cosign-release"] for name in ("image.yml", "release-image.yml")
               for job in _workflow(name)["jobs"].values() for step in job.get("steps", [])

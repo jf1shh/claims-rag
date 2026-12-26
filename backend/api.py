@@ -79,6 +79,7 @@ class _TimeBoxedStream(StreamingResponse):
                 try:
                     await anyio.to_thread.run_sync(self._raw_generator.close)
                 except ValueError:
+                    # close() raises this if the generator is still running in another thread.
                     pass
 
 
@@ -432,7 +433,6 @@ def register_routes(app, runtime):
                 answer += "\n\n" + flagged
             return {**result, "answer": answer + "\n\n---\n\n" + section, "figure_check": check.to_dict()}
         except Exception as exc:  # noqa: BLE001 -- a check failure must not lose the computed section
-            import logging
             logging.getLogger(__name__).warning("figure check failed: %s", type(exc).__name__)
             return {**result, "answer": str(result.get("answer") or "") + "\n\n---\n\n" + section}
 
@@ -866,7 +866,6 @@ def register_routes(app, runtime):
                     claim_id=claim_id,
                 )
             except Exception as exc:  # noqa: BLE001 -- the upload is already committed
-                import logging
                 logging.getLogger(__name__).error("job record_result failed after upload: %s", type(exc).__name__)
 
             _audit(request, principal, "upload", outcome="indexed", filename=filename, claim_id=claim_id,
@@ -895,7 +894,6 @@ def register_routes(app, runtime):
             _audit(request, principal, "upload", outcome="failed", filename=filename, reason=str(e))
             raise HTTPException(status_code=400, detail="Document processing failed.") from None
         except Exception as exc:
-            import logging
             logging.getLogger(__name__).error("upload failed: %s", type(exc).__name__)
             _audit(request, principal, "upload", outcome="failed", filename=filename, reason="internal error")
             raise HTTPException(status_code=500, detail="Document processing failed.") from None
@@ -1041,7 +1039,6 @@ def register_routes(app, runtime):
                 status=IngestionStatus.deleted,
             )
         except Exception as exc:  # noqa: BLE001 -- the delete is already committed
-            import logging
             logging.getLogger(__name__).error("job record_result failed after delete: %s", type(exc).__name__)
 
         # The document is already gone; a scrub failure must not turn the
@@ -1053,7 +1050,6 @@ def register_routes(app, runtime):
                 tenant_id=principal.tenant_id, filename=filename, claim_id=req.claim_id
             )
         except Exception as exc:  # noqa: BLE001 -- the delete is already committed
-            import logging
             logging.getLogger(__name__).warning("job scrub failed after delete: %s", type(exc).__name__)
         _audit(request, principal, "delete", outcome="deleted", filename=filename, claim_id=req.claim_id,
                job_id=job.job_id if job else None, job_record="ok" if job else "failed")

@@ -23,7 +23,8 @@ class UnhandledErrorMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
-            return await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            return
         started = False
 
         async def send_wrapper(message):
@@ -338,17 +339,28 @@ def _build_reranker(settings: Settings):
 
 
 def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
-                       shared: AppDependencies | None = None) -> AppDependencies:
+                       shared: AppDependencies | None = None,
+                       queue_override: Any | None = None) -> AppDependencies:
     """Everything one tenant (`settings.tenant_id`) is served with.
 
     A deployment with several tenants calls this once per tenant. `shared` is another tenant's
     result, from which the parts that hold no tenant's data are reused: the queue, the
     authenticator, the model client and the reranker. Everything else is built anew, so the
-    objects of two tenants have no state in common."""
+    objects of two tenants have no state in common. A tenant with an SQS queue of its own gets
+    that queue instead of the shared one; `queue_override` passes in one already built."""
     from backend.rag_engine import SQLiteVectorStore
 
     blob_store = _build_blob_store(settings)
-    queue = shared.queue if shared is not None else _build_queue(settings)
+    if queue_override is not None:
+        queue = queue_override
+    elif shared is None or (
+        settings.queue_provider == "sqs"
+        and (settings.sqs_queue_url, settings.sqs_dlq_url)
+        != (shared.settings.sqs_queue_url, shared.settings.sqs_dlq_url)
+    ):
+        queue = _build_queue(settings)
+    else:
+        queue = shared.queue
     state_pool = _build_state_pool(settings, pools.state if pools is not None else None)
     job_store = _build_job_store(settings, state_pool)
 
@@ -477,10 +489,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     pools = _build_shared_pools(resolved)
     dependencies = build_dependencies(resolved, pools=pools)
     # The other tenants of the deployment. `resolved` and `dependencies` are TENANT_ID's.
-    others = {
-        tenant_id: build_dependencies(resolved.for_tenant(tenant_id), pools=pools, shared=dependencies)
-        for tenant_id in resolved.tenant_ids if tenant_id != resolved.tenant_id
-    }
+    # One queue object for each distinct queue, however many tenants use it.
+    queues = {(resolved.sqs_queue_url, resolved.sqs_dlq_url): dependencies.queue}
+    others: dict[str, AppDependencies] = {}
+    for tenant_id in resolved.tenant_ids:
+        if tenant_id == resolved.tenant_id:
+            continue
+        tenant_settings = resolved.for_tenant(tenant_id)
+        key = (tenant_settings.sqs_queue_url, tenant_settings.sqs_dlq_url)
+        others[tenant_id] = build_dependencies(tenant_settings, pools=pools, shared=dependencies,
+                                               queue_override=queues.get(key))
+        queues.setdefault(key, others[tenant_id].queue)
     runtime = SimpleNamespace(
         **vars(_tenant_scope(dependencies)),
         # Every other tenant's scope by tenant id. A request is only ever given the one its
@@ -512,7 +531,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 stack.callback(pools.close)
             if dependencies.state_pool is not None:
                 stack.callback(dependencies.state_pool.close)
-            stack.callback(dependencies.queue.close)
+            for queue in {id(tenant.queue): tenant.queue for tenant in (dependencies, *others.values())}.values():
+                stack.callback(queue.close)
             for tenant in (dependencies, *others.values()):
                 _register_close(tenant.claims_source)
             _register_close(dependencies.vector_store)
@@ -568,19 +588,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(resolved.allowed_hosts))
     register_routes(app, runtime)
     if resolved.ingestion_mode == "async":
-        def worker_for(scope):
+        deps_by_tenant = {resolved.tenant_id: dependencies, **others}
+
+        def worker_for(scope, tenant_id):
             return build_ingestion_worker(
                 scope.settings, scope.vector_store, scope._async_blob_store,
                 lambda: runtime._get_embedding_engine(), job_store=scope.ingestion_job_store,
-                queue=dependencies.queue,
+                queue=deps_by_tenant[tenant_id].queue,
             )
 
-        runtime._ingestion_worker = worker_for(runtime) if not resolved.multi_tenant else TenantIngestionWorker(
-            dependencies.queue,
-            {resolved.tenant_id: worker_for(runtime),
-             **{tenant_id: worker_for(scope) for tenant_id, scope in runtime.tenant_scopes.items()}},
-            poll_interval_seconds=resolved.worker_poll_interval_seconds,
-        )
+        if resolved.multi_tenant:
+            runtime._ingestion_worker = TenantIngestionWorker(
+                dependencies.queue,
+                {resolved.tenant_id: worker_for(runtime, resolved.tenant_id),
+                 **{tenant_id: worker_for(scope, tenant_id) for tenant_id, scope in runtime.tenant_scopes.items()}},
+                poll_interval_seconds=resolved.worker_poll_interval_seconds,
+                fair_batch_size=resolved.worker_fair_batch_size,
+            )
+        else:
+            runtime._ingestion_worker = worker_for(runtime, resolved.tenant_id)
         # The worker's thread is not a request: nothing else binds these for it.
         runtime._ingestion_worker.instrument(metrics=runtime._metrics, tracing=runtime._tracing)
     register_runtime_gauges(runtime._metrics, runtime)

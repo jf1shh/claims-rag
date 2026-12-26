@@ -260,8 +260,8 @@ def format_markdown_report(report: dict, rater_names: list) -> str:
         "",
         f"Raters ({len(rater_names)}): {', '.join(rater_names)}",
         "",
-        "This corpus is synthetic: every claim, document and reference answer is "
-        "generated test fixture data, not a real claim file.",
+        ("This corpus is synthetic: every claim, document and reference answer is "
+         "generated test fixture data, not a real claim file."),
         "",
         "## Agreement metrics",
         "",
@@ -288,8 +288,8 @@ def format_markdown_report(report: dict, rater_names: list) -> str:
         lines.append("")
 
     lines += [
-        "This report measures inter-rater agreement on synthetic-corpus answers, not "
-        "real-claim accuracy.",
+        ("This report measures inter-rater agreement on synthetic-corpus answers, not "
+         "real-claim accuracy."),
         "",
     ]
     return "\n".join(lines)

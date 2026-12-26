@@ -139,7 +139,7 @@ def test_given_pdf_when_staged_then_content_type_is_pdf():
     from backend.source_storage import stage_source
 
     blob = _FakeBlobStore()
-    key, version = stage_source(_FakeStore(blob), "report.pdf", "pdf", "hello world")
+    stage_source(_FakeStore(blob), "report.pdf", "pdf", "hello world")
     assert blob.calls[0][2] == "application/pdf"
 
 

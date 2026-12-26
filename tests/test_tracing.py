@@ -57,7 +57,7 @@ def _traced_app(tmp_path, trust_incoming=False):
     app = create_app(_settings(tmp_path))
     exporter = InMemorySpanExporter()
     app.state.runtime._tracing = Tracing(trust_incoming=trust_incoming, exporter=exporter, batch=False)
-    app.state.runtime._get_embedding_engine = lambda: _FakeEmbedder()
+    app.state.runtime._get_embedding_engine = _FakeEmbedder
     app.state.runtime._reranker = None
     return app, exporter
 
@@ -265,11 +265,14 @@ def test_given_a_chat_request_then_retrieval_in_the_worker_thread_is_a_child_spa
 
 
 def test_given_nested_stages_then_spans_nest_and_an_error_records_only_the_exception_type(bound_tracing):
-    _tracing, exporter = bound_tracing
+    def fail_rerank():
+        raise ValueError("loss_statement_Brooks.pdf could not be scored")
+
+    _, exporter = bound_tracing
     with pytest.raises(ValueError):
         with stage("retrieval"):
             with stage("rerank"):
-                raise ValueError("loss_statement_Brooks.pdf could not be scored")
+                fail_rerank()
     spans = _by_name(exporter)
     assert spans["rerank"].parent.span_id == spans["retrieval"].context.span_id
     for span in spans.values():

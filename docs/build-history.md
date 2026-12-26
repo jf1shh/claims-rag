@@ -1818,3 +1818,19 @@ one configuration, and a transaction-local tenant setting.
 
 - **The first two-tenant tests expected claim files in the document list.** `GET /api/documents` and the status count cover global documents only. The expectations were wrong; the application was unchanged.
 - **The image workflow test looked for `python scripts/reconcile_storage.py`.** The Compose step now runs it through `for_each_tenant.py`. The test accepts both forms.
+
+## 2026-12-26 — CodeQL alert cleanup (82 open findings)
+
+Cleared all 82 open CodeQL findings opened after `19b7510` enabled the CodeQL workflow, strictly CPU-only (no GPU or local LLM).
+
+- **Production & scripts** (authored by Claude `sonnet`, reviewed clean by Codex `medium`): linear-time `<source>` and `<user_query>` parsing in `deploy/stack/llm_stub.py` (with monotonic quote/tag scans), clean OS branching in `backend/file_lock.py`, import-cycle break in `backend/ingestion_worker.py` (removed unused `VectorStore` import), proper file closure in `scripts/tasks.py`, `scripts/locustfile_retrieval.py`, and `scripts/rebuild_golden_source_docs.py`, plus `__all__` in `backend/app.py`, explicit returns, removed self/repeated imports and dead `_SENTENCE_RE`, parenthesized list strings, and comments on intentional `except: pass` blocks.
+- **Tests** (authored by Codex `medium`, reviewed clean by Claude `sonnet`): strict `shlex`-parsed `--certificate-oidc-issuer` verification in `tests/test_release_image.py`, extracted mutating HTTP call out of `assert` in `tests/test_multi_tenant.py`, reachable exception helpers for `pytest.raises` blocks, cleaned test imports/lambdas/unused locals, and added `tests/test_file_lock.py` plus linear-time ReDoS tests in `tests/test_deploy_stack.py`.
+- **Verification (CPU-only, offline)**: `ruff check .` clean, `pytest tests/ -q` 2,269 passed (197 skipped, 1 xfailed), `run_foundation_gates.py --mode gate` passed (0 blocking). Postgres tests and live GitHub CodeQL re-scan await commit/push.
+
+## 2026-12-26 — Fair per-tenant ingestion queue scheduling
+
+Implemented fair per-tenant scheduling on shared ingestion queues and optional dedicated per-tenant SQS queues (`TENANTS_FILE`), strictly CPU-only (no GPU or local LLM).
+
+- **Backend & config** (authored by Claude `sonnet`, hardened through cross-family deep bug audit with Codex `medium` and Claude `sonnet`): added `Queue.dequeue_batch`, `dequeue_nowait`, `dequeue_batch_nowait`, and `release` in `backend/queue.py` (with `RecursionError`-safe JSON parsing and partial-batch preservation on `SQSQueue`), added `_BatchVisibilityKeeper` (per-message locks, monotonic renewal deadlines, bounded `join`, safe stop-before-release) and round-robin `TenantIngestionWorker` scheduling with per-queue error isolation in `backend/ingestion_worker.py`, added `WORKER_FAIR_BATCH_SIZE` (1..10) in `config.py`, added `sqs_queue_url` / `sqs_dlq_url` validation (including DLQ/primary overlap and `QUEUE_PROVIDER=sqs` checks) in `backend/tenant_registry.py`, wired deduplicated queue construction and cleanup in `app_factory.py`, and updated `.env.example` and `docs/operations/multi-tenant.md`.
+- **Tests**: added 24 tests in `tests/test_fair_ingestion.py` (authored with Gemini `flash` + audit regression cases).
+- **Verification (CPU-only, offline)**: `ruff check .` clean, `pytest tests/ -q` 2,293 passed (197 skipped, 1 xfailed), `run_foundation_gates.py --mode gate` passed (0 blocking), `eval/parity_runner.py` passed (1.0000).

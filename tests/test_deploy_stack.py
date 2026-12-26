@@ -157,21 +157,47 @@ def test_given_a_judge_request_then_the_model_stub_answers_yes_with_logprobs():
     assert yes_share(choice["logprobs"]["content"][0]["top_logprobs"]) > 0.9
 
 
+def test_given_extra_source_attributes_then_the_model_stub_cites_the_filename():
+    stub = _load("llm_stub")
+    user = ('<source file="rental terms.txt" page="2" score="0.800">\n'
+            'Rental upgrades\nneed approval.\n</source>')
+    reply = stub.reply_for({"messages": [{"role": "user", "content": user}]})
+    assert reply == 'According to rental terms.txt: "Rental upgrades need approval." [rental terms.txt]'
+
+
 def test_given_a_synthesis_request_then_the_model_stub_quotes_and_cites_the_matching_source():
     stub = _load("llm_stub")
-    user = ('<source file="other.txt" score="0.900">\nRental upgrades need approval.\n</source>\n'
+    user = ('<source file="other.txt" score="0.900">\nGlass repairs need approval.\n</source>\n'
             '<source file="glass.txt" score="0.100">\nThe glass deductible is waived.\n</source>\n'
-            '<user_query>What is the glass deductible?</user_query>')
+            '<user_query>GLASS deductible</user_query>')
     reply = stub.reply_for({"messages": [{"role": "system", "content": "You are a claims assistant."},
                                          {"role": "user", "content": user}]})
-    assert "The glass deductible is waived." in reply
-    assert "[glass.txt]" in reply and "other.txt" not in reply
+    assert reply == 'According to glass.txt: "The glass deductible is waived." [glass.txt]'
 
 
-def test_given_no_sources_then_the_model_stub_does_not_invent_an_answer():
+@pytest.mark.parametrize("messages", [[], [{"role": "user", "content": "<user_query>anything</user_query>"}]])
+def test_given_no_sources_then_the_model_stub_does_not_invent_an_answer(messages):
     stub = _load("llm_stub")
-    reply = stub.reply_for({"messages": [{"role": "user", "content": "<user_query>anything</user_query>"}]})
-    assert "do not answer" in reply
+    reply = stub.reply_for({"messages": messages})
+    assert reply == "The provided sources do not answer this question."
+
+
+def test_given_pathological_tag_repetitions_then_model_stub_finishes_in_linear_time():
+    import time
+
+    stub = _load("llm_stub")
+    no_answer = "The provided sources do not answer this question."
+    cases = [
+        ('<source file="">\n' * 10000 + "tail", no_answer),
+        ('<source file=""' * 10000 + ">no-newline", no_answer),
+        ('<source file="a' * 10000 + '">no-newline', no_answer),
+        ('<source file="ok.txt">\nAnswer.\n</source>' + ("<user_query>a" * 10000),
+         'According to ok.txt: "Answer." [ok.txt]'),
+    ]
+    started = time.monotonic()
+    for content, expected in cases:
+        assert stub.reply_for({"messages": [{"role": "user", "content": content}]}) == expected
+    assert time.monotonic() - started < 1.0
 
 
 def test_given_the_claims_stub_then_its_records_pass_the_validation_production_applies(compose, app_environment):
@@ -257,8 +283,6 @@ def test_given_the_stack_bucket_then_it_is_versioned_like_the_backup_guide_asks(
 
 
 def test_given_the_stack_then_both_replicas_enforce_the_legal_hold_the_test_checks(compose):
-    import json
-
     from backend.legal_hold import LegalHolds
 
     services = compose["services"]

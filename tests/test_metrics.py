@@ -41,7 +41,7 @@ def _app(tmp_path, **overrides):
         **overrides,
     }
     app = create_app(Settings.from_env(env))
-    app.state.runtime._get_embedding_engine = lambda: _FakeEmbedder()
+    app.state.runtime._get_embedding_engine = _FakeEmbedder
     app.state.runtime._reranker = None
     return app
 
@@ -192,6 +192,9 @@ def test_given_no_bound_metrics_then_stage_and_timed_do_nothing():
 
 
 def test_given_bound_metrics_then_stage_records_ok_error_and_cancelled():
+    def fail_rerank():
+        raise RuntimeError("boom")
+
     metrics = Metrics()
     token = metrics_module.bind(metrics)
     try:
@@ -199,7 +202,7 @@ def test_given_bound_metrics_then_stage_records_ok_error_and_cancelled():
             pass
         with pytest.raises(RuntimeError):
             with stage("rerank"):
-                raise RuntimeError("boom")
+                fail_rerank()
 
         def stream():
             with stage("llm_synthesis_stream"):

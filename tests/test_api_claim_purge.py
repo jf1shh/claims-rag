@@ -86,7 +86,7 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_audit_sink", sink)
     monkeypatch.setattr(app_module, "_authenticator", oidc)
     monkeypatch.setattr(app_module, "_claim_access_policy", ClaimAccessPolicy())
-    monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: _FakeEmbedder())
+    monkeypatch.setattr(app_module, "_get_embedding_engine", _FakeEmbedder)
 
     def token(subject, roles):
         return _token(private_key, subject=subject, roles=roles)

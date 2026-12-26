@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -58,6 +59,27 @@ class Queue(ABC):
     def dequeue(self) -> QueueMessage | None:
         """Returns the next visible message, or None when the queue is empty."""
 
+    def dequeue_batch(self, max_messages: int = 10) -> list[QueueMessage]:
+        """Returns up to ``max_messages`` visible messages. Concrete, not abstract, so
+        backends that only implement ``dequeue`` keep working unchanged."""
+        if max_messages < 1:
+            raise ValueError("max_messages must be at least 1")
+        batch: list[QueueMessage] = []
+        while len(batch) < max_messages:
+            message = self.dequeue()
+            if message is None:
+                break
+            batch.append(message)
+        return batch
+
+    def dequeue_nowait(self) -> QueueMessage | None:
+        """Returns the next visible message without long-polling, or None."""
+        return self.dequeue()
+
+    def dequeue_batch_nowait(self, max_messages: int = 10) -> list[QueueMessage]:
+        """Returns up to ``max_messages`` visible messages without long-polling."""
+        return self.dequeue_batch(max_messages)
+
     @abstractmethod
     def ack(self, message: QueueMessage) -> None:
         """Confirms the message was processed durably; removes it from the queue."""
@@ -80,6 +102,12 @@ class Queue(ABC):
         second consumer (SQS: ``change_message_visibility``). Concrete, not
         abstract, so backends with no redelivery-while-in-flight concept (the
         in-process loopback, third-party/test queues) keep working unchanged."""
+
+    def release(self, message: QueueMessage) -> None:  # noqa: B027
+        """Returns an untouched buffered message on local loopback queues when batch
+        processing stops early. On SQS this is a no-op: untouched messages become
+        visible again after their visibility timeout, and SQS counts that delivery
+        toward ``ApproximateReceiveCount``."""
 
 
 class InProcessQueue(Queue):
@@ -146,9 +174,33 @@ class InProcessQueue(Queue):
                     return message
         return None
 
+    def dequeue_batch(self, max_messages: int = 10) -> list[QueueMessage]:
+        if max_messages < 1:
+            raise ValueError("max_messages must be at least 1")
+        now = self._now()
+        batch: list[QueueMessage] = []
+        with self._lock:
+            remaining: list[QueueMessage] = []
+            for message in self._pending:
+                if len(batch) < max_messages and message.next_visible_at <= now:
+                    self._in_flight[message.message_id] = message
+                    batch.append(message)
+                else:
+                    remaining.append(message)
+            self._pending = remaining
+        return batch
+
     def ack(self, message: QueueMessage) -> None:
         with self._lock:
             self._in_flight.pop(message.message_id, None)
+
+    def release(self, message: QueueMessage) -> None:
+        with self._lock:
+            in_flight = self._in_flight.pop(message.message_id, None)
+            if in_flight is None:
+                return
+            # Prepend so releasing untouched batch items in reverse preserves FIFO order.
+            self._pending.insert(0, in_flight)
 
     def reject(self, message: QueueMessage, backoff_seconds: float) -> None:
         if backoff_seconds < 0:
@@ -224,20 +276,58 @@ class SQSQueue(Queue):
         return response["MessageId"]
 
     def dequeue(self) -> QueueMessage | None:
-        response = self._client.receive_message(
-            QueueUrl=self.queue_url,
-            MaxNumberOfMessages=1,
-            WaitTimeSeconds=self.wait_time_seconds,
-            VisibilityTimeout=self.visibility_timeout,
-            AttributeNames=["ApproximateReceiveCount"],
-        )
-        raw = (response.get("Messages") or [None])[0]
-        if raw is None:
-            return None
+        batch = self.dequeue_batch(1)
+        return batch[0] if batch else None
+
+    def dequeue_nowait(self) -> QueueMessage | None:
+        batch = self.dequeue_batch(1, wait_time_seconds=0)
+        return batch[0] if batch else None
+
+    def dequeue_batch_nowait(self, max_messages: int = 10) -> list[QueueMessage]:
+        return self.dequeue_batch(max_messages, wait_time_seconds=0)
+
+    def dequeue_batch(self, max_messages: int = 10, *, wait_time_seconds: int | None = None) -> list[QueueMessage]:
+        if max_messages < 1:
+            raise ValueError("max_messages must be at least 1")
+        batch: list[QueueMessage] = []
+        wait = self.wait_time_seconds if wait_time_seconds is None else wait_time_seconds
+        while len(batch) < max_messages:
+            chunk = min(max_messages - len(batch), 10)  # SQS returns at most 10 per call
+            try:
+                response = self._client.receive_message(
+                    QueueUrl=self.queue_url,
+                    MaxNumberOfMessages=chunk,
+                    WaitTimeSeconds=wait,
+                    VisibilityTimeout=self.visibility_timeout,
+                    AttributeNames=["ApproximateReceiveCount"],
+                )
+            except Exception as exc:
+                if batch:
+                    logging.getLogger(__name__).warning(
+                        "subsequent SQS batch receive failed (%s); processing %d already-received message(s)",
+                        type(exc).__name__,
+                        len(batch),
+                    )
+                    break
+                raise
+            raws = response.get("Messages") or []
+            batch.extend(self._parse(raw) for raw in raws)
+            if len(raws) < chunk:
+                break
+            wait = 0
+        return batch
+
+    @staticmethod
+    def _parse(raw: dict[str, Any]) -> QueueMessage:
         receive_count = int(raw.get("Attributes", {}).get("ApproximateReceiveCount", "1"))
+        try:
+            parsed = json.loads(raw["Body"])
+        except (ValueError, TypeError, RecursionError):
+            parsed = {}
+        payload = parsed if isinstance(parsed, dict) else {}
         return QueueMessage(
             message_id=raw["MessageId"],
-            payload=json.loads(raw["Body"]),
+            payload=payload,
             receipt_handle=raw["ReceiptHandle"],
             receive_count=receive_count,
             body=raw["Body"],

@@ -269,7 +269,7 @@ def test_given_a_worker_that_was_never_instrumented_then_it_works_and_records_no
 def test_given_metrics_without_tracing_then_the_steps_are_timed_and_no_span_exists(rig):
     queue, blob, store, _tracing, exporter, metrics = rig
     worker = IngestionWorker(queue=queue, vector_store=store, blob_store=blob,
-                             embedding_engine_factory=lambda: _FakeEmbedder())
+                             embedding_engine_factory=_FakeEmbedder)
     worker.instrument(metrics=metrics, tracing=None)
     queue.enqueue(_message(blob))
     assert worker.process_message(queue.dequeue()) == INDEXED

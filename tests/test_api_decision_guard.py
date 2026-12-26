@@ -74,7 +74,7 @@ def client_and_sink(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_rate_limiter", SlidingWindowRateLimiter(max_requests=1000, window_seconds=60.0))
     router = _StubRouter()
     monkeypatch.setattr(app_module, "agentic_router", router)
-    monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: object())
+    monkeypatch.setattr(app_module, "_get_embedding_engine", object)
     monkeypatch.setattr(app_module, "settings", dataclasses.replace(app_module.settings, simulation_mode=True))
     return TestClient(app, raise_server_exceptions=True), sink_path, router
 

@@ -26,9 +26,47 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL_ID = "stack-stub"
-_SOURCE = re.compile(r'<source file="([^"]*)"[^>]*>\n(.*?)\n</source>', re.DOTALL)
-_QUERY = re.compile(r"<user_query>(.*?)</user_query>", re.DOTALL)
 _WORD = re.compile(r"[A-Za-z0-9-]+")
+
+
+def _extract_sources(text: str) -> list[tuple[str, str]]:
+    """(filename, content) for every <source file="...">\\n...\\n</source> block, in linear time."""
+    opening, closing = '<source file="', "\n</source>"
+    sources: list[tuple[str, str]] = []
+    start = text.find(opening)
+    name_end = -1  # next '"' seen so far; only moves forward
+    tag_end = -1  # next ">" seen so far; only moves forward, so no stretch is scanned twice
+    while start != -1:
+        name_start = start + len(opening)
+        if name_end < name_start:
+            name_end = text.find('"', name_start)
+            if name_end == -1:
+                break
+        if tag_end <= name_end:
+            tag_end = text.find(">", name_end + 1)
+            if tag_end == -1:
+                break
+        resume = start + 1
+        if text.startswith("\n", tag_end + 1):
+            content_start = tag_end + 2
+            content_end = text.find(closing, content_start)
+            if content_end == -1:
+                break  # later blocks start further on, so none of them can close either
+            sources.append((text[name_start:name_end], text[content_start:content_end]))
+            resume = content_end + len(closing)
+        start = text.find(opening, resume)
+    return sources
+
+
+def _extract_query(text: str) -> str:
+    """Text inside the first <user_query>...</user_query>, or "" when there is none."""
+    opening = "<user_query>"
+    start = text.find(opening)
+    if start == -1:
+        return ""
+    start += len(opening)
+    end = text.find("</user_query>", start)
+    return "" if end == -1 else text[start:end]
 
 
 def _text_of(messages: list[dict], role: str) -> str:
@@ -43,11 +81,10 @@ def reply_for(payload: dict) -> str:
         return json.dumps({"needs_global_policies": True, "needs_claim_dossier": False, "sub_queries": [query]})
     if payload.get("logprobs"):
         return "Yes"
-    sources = _SOURCE.findall(user)
+    sources = _extract_sources(user)
     if not sources:
         return "The provided sources do not answer this question."
-    query = _QUERY.search(user)
-    wanted = {word.lower() for word in _WORD.findall(query.group(1) if query else "")}
+    wanted = {word.lower() for word in _WORD.findall(_extract_query(user))}
     # max() keeps the first of equals, so with no overlap this is the top-ranked source.
     filename, content = max(sources, key=lambda item: len(wanted & {w.lower() for w in _WORD.findall(item[1])}))
     content = " ".join(content.split())

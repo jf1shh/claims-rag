@@ -36,8 +36,13 @@ A configuration that breaks one of the first three stops the application at star
 | `claim_acl_source`, `claim_acls_file` | `CLAIM_ACL_SOURCE`, `CLAIM_ACLS_FILE` |
 | `legal_holds_file` | `LEGAL_HOLDS_FILE` |
 | `answer_guard_allowed_domains` | `ANSWER_GUARD_ALLOWED_DOMAINS` |
+| `sqs_queue_url`, `sqs_dlq_url` | `SQS_QUEUE_URL`, `SQS_DLQ_URL` |
 
 A key left out takes the deployment's setting. The exceptions are claims files, assignment files and legal holds, which have no shared default: the application refuses `CLAIMS_FILE`, `CLAIM_ACLS_FILE` and `LEGAL_HOLDS_FILE` beside `TENANTS_FILE`, and refuses the same claims, assignment or legal holds file for two tenants. A tenant with its own `claims_api_url` does not inherit `CLAIMS_API_TOKEN`. Relative paths start at the folder of the tenants file.
+
+A tenant with its own `sqs_queue_url` does not inherit `SQS_DLQ_URL`; set `sqs_dlq_url` to give it a dead-letter queue, which is only allowed beside `sqs_queue_url`. Both keys require `QUEUE_PROVIDER=sqs`. No two tenants can set the same `sqs_queue_url`, none can set it to `SQS_QUEUE_URL` (leave it out to share the deployment queue), and no dead-letter queue URL can match any active ingestion queue.
+
+A message is only accepted from its tenant's queue. Before you move a tenant to its own queue, let the shared queue drain, or that tenant's waiting messages go to the dead-letter queue. Point its S3 event notifications, if you use them, at the new queue. If every tenant has its own queue, nothing reads `SQS_QUEUE_URL`.
 
 A tenant id has at most 64 characters: letters, digits, `.`, `_` and `-`, starting with a letter or digit. Unknown keys, duplicate ids and ids that differ only in case are refused.
 
@@ -52,7 +57,7 @@ Every claim record from an HTTP claims system must carry `tenant_id`, and a reco
 | Claims, assignments, legal holds | One source, one cache and one holds file per tenant |
 | Audit log | One hash chain per tenant |
 | Job records, rate limits | Keyed by tenant |
-| Queue | Shared. Each message carries its tenant; a worker gives it to that tenant's stores, and sends a message for an unlisted tenant to the dead-letter queue |
+| Queue | Shared, unless a tenant sets `sqs_queue_url`. Each message carries its tenant; a worker gives it to that tenant's stores, and sends a message for an unlisted tenant to the dead-letter queue. On the shared queue, the worker reads up to `WORKER_FAIR_BATCH_SIZE` messages (default 10) and tenants take turns within that batch |
 | Embedding, reranking and chat models | Shared |
 | Metrics | Totals for the deployment, with no tenant label |
 
@@ -79,10 +84,10 @@ To move from one deployment per tenant, use the same database and bucket, list t
 ## Limits
 
 - All tenants share one database, one bucket, one KMS key and one set of AWS credentials. A tenant that needs its own key or account needs its own deployment.
-- The ingestion queue is first in, first out across tenants. A large upload batch from one tenant delays the others.
+- Turns on the shared queue are taken only within a batch of `WORKER_FAIR_BATCH_SIZE` messages (1 to 10, default 10). A large upload batch from one tenant still delays messages queued behind it. A tenant that must not wait in that line can have its own `sqs_queue_url`. One worker still processes one message at a time, so a slow document delays the next turn.
 - With S3 event ingestion, whoever can write under a tenant's inbound prefix can add documents to that tenant. Grant each writer its own prefix only.
 - CI runs two tenants against Postgres, Keycloak and AWS emulators. It has not been run against a real AWS account or a production identity provider.
 
 ## What tests this
 
-`tests/test_multi_tenant.py` gives two tenants the same claim numbers and filenames and checks each API route, the worker, the holds, the audit chains, the limits and interleaved requests on a shared pool. The Compose stack runs in this mode with two tenants, and `deploy/stack/e2e.py` checks the boundary over HTTP. The kind cluster runs with one tenant and covers the default mode.
+`tests/test_multi_tenant.py` gives two tenants the same claim numbers and filenames and checks each API route, the worker, the holds, the audit chains, the limits and interleaved requests on a shared pool. `tests/test_fair_ingestion.py` covers bounded round-robin batching, visibility renewal, malformed JSON safety, dedicated per-tenant SQS queues, cross-tenant spoofing rejection, and queue configuration validation. The Compose stack runs in this mode with two tenants, and `deploy/stack/e2e.py` checks the boundary over HTTP. The kind cluster runs with one tenant and covers the default mode.

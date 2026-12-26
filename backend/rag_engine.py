@@ -1347,7 +1347,6 @@ class SQLiteVectorStore(VectorStore):
         return document_row(*row)
 
     def get_blob_key(self, filename, claim_id=None):
-        from backend.rag_engine import _blob_key
         metadata = self.get_document_metadata(filename, claim_id)
         if metadata is None:
             return None
@@ -1461,6 +1460,7 @@ class SQLiteVectorStore(VectorStore):
                         "score": 0.0
                     })
             except sqlite3.OperationalError:
+                # FTS is unavailable or rejected the query: rank on the vector results alone.
                 pass
 
         conn.close()

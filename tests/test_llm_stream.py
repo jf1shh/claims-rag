@@ -64,9 +64,8 @@ class _TrickleStreamResponse(_StreamResponse):
 
 
 def test_complete_stream_raises_within_bound_on_trickling_lines(monkeypatch):
-    import backend.llm_client as llm_mod
     fake_time = [0.0]
-    monkeypatch.setattr(llm_mod.time, "monotonic", lambda: fake_time[0])
+    monkeypatch.setattr("backend.llm_client.time.monotonic", lambda: fake_time[0])
     lines = _sse_lines("a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
     resp = _TrickleStreamResponse(lines, fake_time, advance_per_line=1.0)
     http = type("H", (), {

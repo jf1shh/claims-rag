@@ -36,6 +36,7 @@ def cached(path, row):
         if isinstance(data, dict) and data.get("id") == row["id"] and complete(row, data):
             return data
     except (OSError, ValueError):
+        # Missing, unreadable or corrupt cache entry: treat as a miss and score again.
         pass
     return None
 

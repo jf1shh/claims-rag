@@ -195,7 +195,7 @@ def provenance_app(tmp_path, monkeypatch):
         monkeypatch.setattr(app_module, "_audit_sink", JsonlAuditSink(sink_path))
         monkeypatch.setattr(app_module, "_rate_limiter", SlidingWindowRateLimiter(max_requests=1000, window_seconds=60.0))
         monkeypatch.setattr(app_module, "agentic_router", _StubRouter(answer, engine))
-        monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: object())
+        monkeypatch.setattr(app_module, "_get_embedding_engine", object)
         monkeypatch.setattr(app_module, "_llm_client", client)
         monkeypatch.setattr(app_module, "settings", dataclasses.replace(
             app_module.settings, provenance_check=mode, conflict_check="off"))

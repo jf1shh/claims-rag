@@ -584,13 +584,17 @@ def test_given_one_tenants_legal_hold_then_it_binds_that_tenant_only(deployment,
     (tmp_path / "holds.json").write_text(json.dumps({"holds": [{"claim_id": CLAIM}]}))
     world = deployment({ACME: {"legal_holds_file": "holds.json"}})
     for tenant in (world.acme, world.harbor):
-        assert upload(world, tenant, "A note.", "note.txt", CLAIM).status_code == 200
+        response = upload(world, tenant, "A note.", "note.txt", CLAIM)
+        assert response.status_code == 200
     delete = {"filename": "note.txt", "claim_id": CLAIM}
-    assert world.client.post("/api/delete", json=delete, headers=world.headers(world.acme)).status_code == 409
-    assert world.client.delete(f"/api/claims/{CLAIM}", headers=world.headers(world.acme)).status_code == 409
+    response = world.client.post("/api/delete", json=delete, headers=world.headers(world.acme))
+    assert response.status_code == 409
+    response = world.client.delete(f"/api/claims/{CLAIM}", headers=world.headers(world.acme))
+    assert response.status_code == 409
     with pytest.raises(ValueError, match="legal hold"):
         world.runtime.vector_store.delete_document("note.txt", CLAIM)
-    assert world.client.post("/api/delete", json=delete, headers=world.headers(world.harbor)).status_code == 200
+    response = world.client.post("/api/delete", json=delete, headers=world.headers(world.harbor))
+    assert response.status_code == 200
 
 
 @needs_postgres
@@ -763,9 +767,13 @@ def test_given_one_connection_reused_by_two_tenants_then_row_level_security_foll
             assert _documents(conn) == {tenant}
             conn.commit()
             assert _documents(conn) == {tenant}
+
+    def fail_transaction():
+        raise RuntimeError("boom")
+
     with pytest.raises(RuntimeError, match="boom"), pool.connection(first) as conn:
         conn.execute("DELETE FROM documents")
-        raise RuntimeError("boom")
+        fail_transaction()
     with pool._get_pool().connection() as unbound:  # nobody should do this; it must see nothing
         assert unbound.execute("SELECT current_setting('app.tenant_id')").fetchone() == ("",)
         assert _documents(unbound) == set()
