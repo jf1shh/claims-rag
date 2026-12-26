@@ -12,8 +12,8 @@ Added round-robin tenant scheduling and optional per-tenant SQS queues to multi-
 
 - **Shared queue fairness**: `Queue.dequeue_batch` (`InProcessQueue` and `SQSQueue`, capped at `WORKER_FAIR_BATCH_SIZE` 1 to 10, default 10) pulls a bounded batch and `TenantIngestionWorker` interleaves tenants round-robin with persistent turn order across batches. `_BatchVisibilityKeeper` keeps waiting messages invisible with per-message locks and monotonic deadlines, stops cleanly on shutdown or exception, and `SQSQueue._parse` safely turns corrupt or deeply nested JSON into `MALFORMED` messages instead of aborting the batch.
 - **Dedicated per-tenant queues**: tenants can set optional `sqs_queue_url` and `sqs_dlq_url` in `TENANTS_FILE` (requires `QUEUE_PROVIDER=sqs`; rejects duplicates, `SQS_QUEUE_URL` overlap, and any DLQ overlapping an active primary queue). `TenantIngestionWorker` polls multiple queues non-blocking, isolates per-queue errors, and dead-letters any message naming a tenant not owned by its queue.
-- **Checked**: `tests/test_fair_ingestion.py` (24 tests including moto SQS, poison JSON, visibility keeper, mid-batch stop/interrupt, dedicated-queue isolation, and queue deduplication), `ruff check .`, `pytest tests/ -q` **2,293 passed** (197 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), and cross-family deep bug audit (Codex `medium` + Claude `sonnet`, all High/Medium/Low findings fixed and re-approved).
-- **Not checked yet**: Postgres-backed multi-tenant tests (`POSTGRES_DSN` unset) and a live AWS SQS account.
+- **Checked**: `tests/test_fair_ingestion.py` (24 tests including moto SQS, poison JSON, visibility keeper, mid-batch stop/interrupt, dedicated-queue isolation, and queue deduplication), `ruff check .`, `pytest tests/ -q` **2,293 passed** (197 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), cross-family deep bug audit (Codex `medium` + Claude `sonnet`), and all 9 GitHub CI checks on [PR #136](https://github.com/jf1shh/claims-rag/pull/136) (merged as `0d0aae7`, including `tests/postgres` and two-tenant Compose E2E).
+- **Not checked yet**: a live AWS SQS account.
 
 ### December 26, 2026: CodeQL alert cleanup
 
@@ -21,8 +21,7 @@ Resolved all 82 open CodeQL findings raised after commit `19b7510` enabled the C
 
 - **Security and reliability**: replaced polynomial-backtracking regexes in `deploy/stack/llm_stub.py` with linear-time `str.find` parsing, parsed `--certificate-oidc-issuer` explicitly in `tests/test_release_image.py`, separated OS branches in `backend/file_lock.py`, closed open file handles in `scripts/tasks.py`, `scripts/locustfile_retrieval.py`, and `scripts/rebuild_golden_source_docs.py`, and broke the import cycle in `backend/ingestion_worker.py` by removing its unused `VectorStore` import.
 - **Code quality and tests**: removed self-import (`backend/rag_engine.py`), dead global (`backend/provenance_check.py`), redundant local imports (`backend/api.py`, `tests/test_deploy_stack.py`), explicit `__all__` in `backend/app.py`, consistent returns, parenthesized multi-line list strings, explanatory comments on empty `except` blocks, and test cleanups (`tests/test_file_lock.py` and `llm_stub` linear-time regression tests added).
-- **Checked**: `ruff check .` clean, `pytest tests/ -q` **2,269 passed** (197 skipped, 1 xfailed, offline CPU-only), foundation gates passed (0 blocking), cross-family reviewed and approved (Claude `sonnet` + Codex `medium`).
-- **Not checked yet**: Postgres-backed tests (`POSTGRES_DSN` unset), and a live GitHub CodeQL re-scan after push.
+- **Checked**: `ruff check .` clean, `pytest tests/ -q` **2,269 passed** (197 skipped, 1 xfailed, offline CPU-only), foundation gates passed (0 blocking), cross-family reviewed and approved (Claude `sonnet` + Codex `medium`), and all 9 GitHub CI checks on [PR #136](https://github.com/jf1shh/claims-rag/pull/136) (merged as `0d0aae7`), confirming **0 open CodeQL alerts on `main`** and green `tests/postgres`.
 
 ### December 23, 2026: several tenants in one deployment
 
