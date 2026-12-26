@@ -800,7 +800,6 @@ def test_given_delete_message_delivered_twice_then_second_acked_duplicate(harnes
 
 
 def test_given_old_terminal_job_when_run_once_then_swept(harness, tmp_path):
-    queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store, tenant_id="tenant-a", job_retention_days=30)
     old = datetime.now(timezone.utc) - timedelta(days=31)
@@ -817,7 +816,6 @@ def test_given_old_terminal_job_when_run_once_then_swept(harness, tmp_path):
 
 
 def test_given_sweep_already_run_then_not_run_again_within_the_hour(harness, tmp_path):
-    queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store, tenant_id="tenant-a", job_retention_days=30)
     worker.run_once()
@@ -828,7 +826,6 @@ def test_given_sweep_already_run_then_not_run_again_within_the_hour(harness, tmp
 
 
 def test_given_no_tenant_or_retention_configured_then_sweep_is_a_noop(harness, tmp_path):
-    queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
     worker = _worker(harness, job_store=job_store)
     worker.run_once()  # must not raise with no tenant_id/job_retention_days

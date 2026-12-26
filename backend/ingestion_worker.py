@@ -7,14 +7,17 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from backend import metrics as metrics_module
 from backend import tracing as tracing_module
 from backend.ingestion import IngestionJob, IngestionStatus
 from backend.queue import Queue, QueueMessage
-from backend.rag_engine import VectorStore
+
+if TYPE_CHECKING:
+    from backend.rag_engine import VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +105,72 @@ class _VisibilityHeartbeat:
                 self._renew_claim()
             except Exception:
                 logger.warning("claim renewal failed for job %s", self._job_id, exc_info=True)
+
+
+class _BufferedMessage:
+    __slots__ = ("lock", "message", "released")
+
+    def __init__(self, message: QueueMessage):
+        self.message = message
+        self.lock = threading.Lock()
+        self.released = False
+
+
+class _BatchVisibilityKeeper:
+    """Keeps the messages of a batch that are still waiting their turn invisible to other
+    consumers. Each message has its own lock so releasing one message never blocks on
+    another message's network call, and renewal deadlines run from receipt time."""
+
+    def __init__(
+        self,
+        queue: Queue,
+        messages: Mapping[int, QueueMessage],
+        visibility_timeout: int,
+        interval_seconds: float,
+        *,
+        started_at: float | None = None,
+    ):
+        self._queue = queue
+        self._slots = {index: _BufferedMessage(message) for index, message in messages.items()}
+        self._visibility_timeout = visibility_timeout
+        self._interval_seconds = interval_seconds
+        self._started_at = time.monotonic() if started_at is None else started_at
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="batch-visibility-keeper")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def release(self, index: int) -> None:
+        slot = self._slots.get(index)
+        if slot is None:
+            return
+        with slot.lock:
+            slot.released = True
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop_event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def _run(self) -> None:
+        next_renew = self._started_at + self._interval_seconds
+        while True:
+            wait_for = max(0.0, next_renew - time.monotonic())
+            if self._stop_event.wait(wait_for):
+                return
+            sweep_start = time.monotonic()
+            for slot in self._slots.values():
+                if self._stop_event.is_set():
+                    return
+                with slot.lock:
+                    if slot.released:
+                        continue
+                    try:
+                        self._queue.extend_visibility(slot.message, self._visibility_timeout)
+                    except Exception as exc:
+                        logger.warning("visibility extension failed for a waiting message (%s)", type(exc).__name__)
+            next_renew = sweep_start + self._interval_seconds
 
 
 class _PollingWorker:
@@ -766,17 +835,44 @@ class TenantIngestionWorker(_PollingWorker):
     """One polling loop for a deployment that serves several tenants (`TENANTS_FILE`).
 
     Every tenant has its own `IngestionWorker`, built on that tenant's document store, object
-    prefix and job records. This class only reads the queue and hands each message to the worker
+    prefix and job records. This class only reads the queues and hands each message to the worker
     of the tenant it names, so no processing code ever holds two tenants' stores.
 
     A message that names no tenant, or one this deployment does not serve, is dead-lettered.
     There is no default tenant to fall back to: guessing would file one tenant's document, or
     carry out its delete, in another's corpus.
+
+    Scheduling is round-robin by tenant. A shared queue is read `fair_batch_size` messages at a
+    time and each batch is reordered so tenants take turns. A queue with one tenant of its own
+    is read one message per turn.
     """
 
-    def __init__(self, queue: Queue, workers: Mapping[str, IngestionWorker], poll_interval_seconds: float = 1.0):
+    def __init__(
+        self,
+        queue: Queue,
+        workers: Mapping[str, IngestionWorker],
+        poll_interval_seconds: float = 1.0,
+        *,
+        fair_batch_size: int = 10,
+        heartbeat_interval_seconds: float | None = None,
+    ):
+        if not 1 <= fair_batch_size <= 10:
+            raise ValueError("fair_batch_size must be between 1 and 10")
         super().__init__(queue, poll_interval_seconds)
         self._workers = dict(workers)
+        self._fair_batch_size = fair_batch_size
+        self._heartbeat_interval_seconds = heartbeat_interval_seconds
+        # Kept across batches and polls: whoever was served last goes to the back.
+        self._turn_order: deque[str] = deque(self._workers.keys())
+        owners: dict[int, tuple[Queue, list[str]]] = {}
+        for tenant_id, worker in self._workers.items():
+            owners.setdefault(id(worker.queue), (worker.queue, []))[1].append(tenant_id)
+        self._dedicated_queues: dict[str, Queue] = {
+            tenants[0]: owned for owned, tenants in owners.values() if len(tenants) == 1
+        }
+        self._shared_queues: list[Queue] = [owned for owned, tenants in owners.values() if len(tenants) > 1]
+        if id(self.queue) not in owners:
+            self._shared_queues.append(self.queue)
         self._metrics: Any | None = None
         self._tracing: Any | None = None
 
@@ -786,18 +882,30 @@ class TenantIngestionWorker(_PollingWorker):
         for worker in self._workers.values():
             worker.instrument(metrics=metrics, tracing=tracing)
 
-    def process_message(self, message: QueueMessage) -> str:
+    def process_message(
+        self,
+        message: QueueMessage,
+        *,
+        source_queue: Queue | None = None,
+        expected_tenant_id: str | None = None,
+    ) -> str:
+        queue = source_queue if source_queue is not None else self.queue
         payload = message.payload if isinstance(message.payload, dict) else {}
         tenant_id = payload.get("tenant_id")
         worker = self._workers.get(tenant_id) if isinstance(tenant_id, str) else None
-        if worker is not None:
+        if (
+            worker is not None
+            and (expected_tenant_id is None or tenant_id == expected_tenant_id)
+            # A message read from one queue is never acked or rejected on another.
+            and worker.queue is queue
+        ):
             return worker.process_message(message)
-        logger.error("queued message names no tenant of this deployment; dead-lettered")
+        logger.error("queued message names no tenant served by its queue; dead-lettered")
         tracing = self._tracing
         span = tracing.start_job(_JOB_SPAN_NAME, payload.get("traceparent")) if tracing is not None else None
         outcome, error_type = "error", None
         try:
-            self.queue.dead_letter(message)
+            queue.dead_letter(message)
             outcome = MALFORMED
         except BaseException as exc:
             error_type = type(exc).__name__
@@ -814,6 +922,128 @@ class TenantIngestionWorker(_PollingWorker):
             self._stats["processed"] += 1
             self._stats["malformed"] += 1
         return MALFORMED
+
+    def run_once(self) -> int:
+        """Processes every currently-visible message, tenants taking turns."""
+        self._maybe_sweep_jobs()
+        handled = 0
+        total_queues = len(self._dedicated_queues) + len(self._shared_queues)
+        multi_queue = total_queues > 1
+        while not self._stop_event.is_set():
+            round_handled = 0
+            round_errors = 0
+            last_error: Exception | None = None
+            # With no dedicated queue there is nothing to take a turn for here.
+            for tenant_id in list(self._turn_order) if self._dedicated_queues else []:
+                if self._stop_event.is_set():
+                    break
+                queue = self._dedicated_queues.get(tenant_id)
+                if queue is None:
+                    continue
+                try:
+                    message = queue.dequeue_nowait() if multi_queue else queue.dequeue()
+                    if message is None:
+                        continue
+                    self._turn_order.remove(tenant_id)
+                    self._turn_order.append(tenant_id)
+                    self.process_message(message, source_queue=queue, expected_tenant_id=tenant_id)
+                    round_handled += 1
+                except Exception as exc:
+                    if not multi_queue:
+                        raise
+                    if tenant_id in self._turn_order:
+                        self._turn_order.remove(tenant_id)
+                        self._turn_order.append(tenant_id)
+                    with self._lock:
+                        self._stats["poll_failures"] += 1
+                    logger.error("ingestion queue poll failed (%s); continuing with other queues", type(exc).__name__)
+                    round_errors += 1
+                    last_error = exc
+                    continue
+            for shared_queue in self._shared_queues:
+                if self._stop_event.is_set():
+                    break
+                try:
+                    round_handled += self._process_shared_batch(shared_queue, nonblocking=multi_queue)
+                except Exception as exc:
+                    if not multi_queue:
+                        raise
+                    with self._lock:
+                        self._stats["poll_failures"] += 1
+                    logger.error("ingestion queue poll failed (%s); continuing with other queues", type(exc).__name__)
+                    round_errors += 1
+                    last_error = exc
+            handled += round_handled
+            if round_handled == 0:
+                if round_errors > 0 and round_errors >= total_queues and last_error is not None:
+                    raise last_error
+                break
+        return handled
+
+    def _schedule_batch(self, batch: list[QueueMessage], queue: Queue) -> list[QueueMessage]:
+        """The batch reordered so tenants take turns, each tenant's messages in arrival order.
+        Messages not served by this queue go first: they are only dead-lettered."""
+        scheduled: list[QueueMessage] = []
+        by_tenant: dict[str, deque[QueueMessage]] = {}
+        for message in batch:
+            payload = message.payload if isinstance(message.payload, dict) else {}
+            tenant_id = payload.get("tenant_id")
+            worker = self._workers.get(tenant_id) if isinstance(tenant_id, str) else None
+            if worker is not None and worker.queue is queue:
+                by_tenant.setdefault(tenant_id, deque()).append(message)
+            else:
+                scheduled.append(message)
+        while by_tenant:
+            tenant_id = next(name for name in self._turn_order if name in by_tenant)
+            scheduled.append(by_tenant[tenant_id].popleft())
+            self._turn_order.remove(tenant_id)
+            self._turn_order.append(tenant_id)
+            if not by_tenant[tenant_id]:
+                del by_tenant[tenant_id]
+        return scheduled
+
+    def _process_shared_batch(self, queue: Queue, *, nonblocking: bool = False) -> int:
+        received_at = time.monotonic()
+        batch = (
+            queue.dequeue_batch_nowait(self._fair_batch_size)
+            if nonblocking
+            else queue.dequeue_batch(self._fair_batch_size)
+        )
+        if not batch:
+            return 0
+        keeper = None
+        scheduled = batch
+        processed = 0
+        try:
+            scheduled = self._schedule_batch(batch, queue)
+            visibility_timeout = getattr(queue, "visibility_timeout", None)
+            if len(scheduled) > 1 and isinstance(visibility_timeout, (int, float)) and visibility_timeout > 0:
+                interval = self._heartbeat_interval_seconds
+                if interval is None:
+                    interval = max(1.0, float(visibility_timeout) / 2.0)
+                candidate = _BatchVisibilityKeeper(
+                    queue,
+                    dict(enumerate(scheduled)),
+                    int(visibility_timeout),
+                    interval,
+                    started_at=received_at,
+                )
+                candidate.start()
+                keeper = candidate
+            for index, message in enumerate(scheduled):
+                if self._stop_event.is_set():
+                    break
+                if keeper is not None:
+                    keeper.release(index)
+                processed += 1
+                self.process_message(message, source_queue=queue)
+        finally:
+            if keeper is not None:
+                keeper.stop()
+            if processed < len(scheduled):
+                for remaining in reversed(scheduled[processed:]):
+                    queue.release(remaining)
+        return processed
 
     def stats(self) -> dict[str, int]:
         """The counters of every tenant's worker added up. Never per tenant: they become metrics."""

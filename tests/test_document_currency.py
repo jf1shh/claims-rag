@@ -327,7 +327,7 @@ def api(tmp_path, monkeypatch):
     sink_path = tmp_path / "audit.jsonl"
     monkeypatch.setattr(app_module, "vector_store", built)
     monkeypatch.setattr(app_module, "_audit_sink", JsonlAuditSink(sink_path))
-    monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: _Embedder())
+    monkeypatch.setattr(app_module, "_get_embedding_engine", _Embedder)
     monkeypatch.setattr(app_module, "_reranker", None)  # no model weights in the test environment
     monkeypatch.setattr(app_module, "_rate_limiter", SlidingWindowRateLimiter(max_requests=1000, window_seconds=60.0))
     built.add_document("glass_endorsement_2024.txt", "txt", 10, OLD_RULE, _Embedder())

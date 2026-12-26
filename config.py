@@ -105,6 +105,9 @@ class Settings:
     worker_max_retries: int = 5
     worker_backoff_base_seconds: float = 2.0
     worker_poll_interval_seconds: float = 1.0
+    # Several tenants on one queue: how many messages the worker reads at once and reorders so
+    # tenants take turns.
+    worker_fair_batch_size: int = 10
     # M12c-E: terminal ingestion job rows (indexed/failed/deleted) older than
     # this are expired by the retention sweep (startup, worker loop, and
     # scripts/purge_claim.py --sweep-jobs). _int() already enforces > 0, so
@@ -325,8 +328,8 @@ class Settings:
             s3_endpoint_url=env.get("S3_ENDPOINT_URL") or None,
             s3_sse_kms_key_id=env.get("S3_SSE_KMS_KEY_ID") or None,
             queue_provider=env.get("QUEUE_PROVIDER", "in-process").strip().lower(),
-            sqs_queue_url=env.get("SQS_QUEUE_URL") or None,
-            sqs_dlq_url=env.get("SQS_DLQ_URL") or None,
+            sqs_queue_url=(env.get("SQS_QUEUE_URL") or "").strip() or None,
+            sqs_dlq_url=(env.get("SQS_DLQ_URL") or "").strip() or None,
             sqs_region=env.get("SQS_REGION", "us-east-1").strip(),
             sqs_endpoint_url=env.get("SQS_ENDPOINT_URL") or None,
             sqs_visibility_timeout_seconds=_int(
@@ -335,6 +338,7 @@ class Settings:
             worker_max_retries=_int(env.get("WORKER_MAX_RETRIES"), 5, "WORKER_MAX_RETRIES"),
             worker_backoff_base_seconds=_float(env.get("WORKER_BACKOFF_BASE_SECONDS"), 2.0, "WORKER_BACKOFF_BASE_SECONDS"),
             worker_poll_interval_seconds=_float(env.get("WORKER_POLL_INTERVAL_SECONDS"), 1.0, "WORKER_POLL_INTERVAL_SECONDS"),
+            worker_fair_batch_size=_int(env.get("WORKER_FAIR_BATCH_SIZE"), 10, "WORKER_FAIR_BATCH_SIZE"),
             job_retention_days=_int(env.get("JOB_RETENTION_DAYS"), 30, "JOB_RETENTION_DAYS"),
             embedding_model=env.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
             embedding_model_revision=_revision(env.get("EMBEDDING_MODEL_REVISION"), "EMBEDDING_MODEL_REVISION"),
@@ -537,6 +541,10 @@ class Settings:
             raise ValueError("QUEUE_PROVIDER must be in-process or sqs")
         if self.queue_provider == "sqs" and not self.sqs_queue_url:
             raise ValueError("SQS_QUEUE_URL is required when QUEUE_PROVIDER is sqs")
+        if self.sqs_queue_url and self.sqs_dlq_url and self.sqs_queue_url == self.sqs_dlq_url:
+            raise ValueError("SQS_DLQ_URL cannot be the same as SQS_QUEUE_URL")
+        if not 1 <= self.worker_fair_batch_size <= 10:
+            raise ValueError("WORKER_FAIR_BATCH_SIZE must be between 1 and 10")
         if not 10 <= self.sqs_visibility_timeout_seconds <= 43200:
             raise ValueError("SQS_VISIBILITY_TIMEOUT_SECONDS must be between 10 and 43200")
         if self.ingestion_mode not in {"sync", "async"}:

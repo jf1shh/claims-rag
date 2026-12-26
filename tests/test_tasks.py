@@ -113,7 +113,7 @@ def test_old_release_in_history_is_not_enough():
 def test_release_stops_before_network_for_missing_docs(monkeypatch, tmp_path):
     from argparse import Namespace
     monkeypatch.setattr(tasks, "ROOT", tmp_path)
-    monkeypatch.setattr(tasks, "gh_json", lambda path: pytest.fail(path))
+    monkeypatch.setattr(tasks, "gh_json", pytest.fail)
     assert tasks.cmd_release(Namespace(version="v3.0.0", yes=True, docs_only=False)) == 2
 
 

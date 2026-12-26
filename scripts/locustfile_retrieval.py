@@ -41,7 +41,8 @@ _QUERIES = [
 def _load_credentials() -> list[tuple[str, str]]:
     """Returns [(api_key, tenant_id), ...] from LOADTEST_SERVICE_ACCOUNTS_FILE."""
     path = os.environ["LOADTEST_SERVICE_ACCOUNTS_FILE"]
-    accounts = json.loads(open(path, encoding="utf-8").read())
+    with open(path, encoding="utf-8") as handle:
+        accounts = json.load(handle)
     return [(key, fields["tenant_id"]) for key, fields in accounts.items()]
 
 

@@ -93,6 +93,7 @@ def pytest_report_teststatus(report):
         return "skipped", "", "SKIPPED"
     if report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
         return "passed", "", "PASSED"
+    return None
 
 
 def pytest_runtest_logreport(report):

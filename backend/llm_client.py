@@ -356,6 +356,7 @@ class OpenAICompatibleClient(ChatClient):
                 self._models_at = now
                 return self._models_cache
         except Exception:
+            # Server down or answered oddly: record the failure below and report no model.
             pass
         self._models_failed_at = now
         return [UNRESOLVED_MODEL]

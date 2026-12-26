@@ -10,16 +10,19 @@ class BodyLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not scope['path'].startswith('/api/'):
-            return await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            return
         maximum = self.settings.max_upload_bytes + 65536 if scope['path'] in {
             '/api/upload', '/api/upload-claim-file'} else self.settings.max_query_chars * 12 + 65536
         headers = dict(scope['headers'])
         try:
             declared = int(headers.get(b'content-length', b'0'))
         except ValueError:
-            return await JSONResponse({'detail': 'Invalid content length.'}, status_code=400)(scope, receive, send)
+            await JSONResponse({'detail': 'Invalid content length.'}, status_code=400)(scope, receive, send)
+            return
         if declared > maximum:
-            return await JSONResponse({'detail': 'Request body exceeds configured maximum.'}, status_code=413)(scope, receive, send)
+            await JSONResponse({'detail': 'Request body exceeds configured maximum.'}, status_code=413)(scope, receive, send)
+            return
         received = 0
 
         async def bounded_receive():

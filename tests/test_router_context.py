@@ -88,7 +88,7 @@ def test_json_chat_endpoint_respects_context_caps_from_settings(monkeypatch):
     # configured cap and confirm /api/chat's `sources` list is capped
     # accordingly (not capped at the hardcoded default of 8).
     monkeypatch.setattr(app_module, "settings", Settings.from_env({"CONTEXT_MAX_CLAIM_CHUNKS": "2"}))
-    monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: _StubEmbedder())
+    monkeypatch.setattr(app_module, "_get_embedding_engine", _StubEmbedder)
     monkeypatch.setattr(app_module, "vector_store", _ManyChunksVectorStore())
     monkeypatch.setattr(app_module, "_llm_client", _PlannerAndSynthesisStubClient())
     monkeypatch.setattr(app_module, "_reranker", None)

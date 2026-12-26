@@ -31,6 +31,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from backend.rag_engine import EmbeddingEngine, SQLiteVectorStore
 
 
+def _write_text(path: str, content: str) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+
 def _build_docx(path: str, title: str, sections: list[tuple[str, str]]) -> None:
     import docx
 
@@ -73,7 +78,7 @@ def _documents() -> list[tuple[str, str, callable]]:
         (
             "DUI_Exclusion_Directive.txt",
             "txt",
-            lambda path: open(path, "w", encoding="utf-8").write(
+            lambda path: _write_text(path,
                 "AUTO INSURANCE INTERNAL MEMO\n"
                 "TO: Claims Adjusting Staff, Legal Department\n"
                 "DATE: June 15, 2026\n"
@@ -388,7 +393,7 @@ def _documents() -> list[tuple[str, str, callable]]:
         (
             "SOP_Vehicle_Storage_Fees.txt",
             "txt",
-            lambda path: open(path, "w", encoding="utf-8").write(
+            lambda path: _write_text(path,
                 "STANDARD OPERATING PROCEDURE: VEHICLE STORAGE FEES\n\n"
                 "1. Covered Storage\n"
                 "Reasonable storage charges at a tow yard or repair facility are covered as part of a covered collision "

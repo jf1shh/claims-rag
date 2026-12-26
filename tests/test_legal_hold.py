@@ -304,7 +304,7 @@ def worker_harness(tmp_path, holds_file):
     store = SQLiteVectorStore(db_path=str(tmp_path / "w.db"), storage_dir=str(tmp_path / "stored"), blob_store=blob)
     job_store = SqliteJobStore(str(tmp_path / "wjobs.db"))
     worker = IngestionWorker(queue=queue, vector_store=store, blob_store=blob, job_store=job_store,
-                             embedding_engine_factory=lambda: _FakeEmbedder(), backoff_base_seconds=0.0, max_retries=3)
+                             embedding_engine_factory=_FakeEmbedder, backoff_base_seconds=0.0, max_retries=3)
     store.add_document("photos.txt", "txt", 10, TEXT, _FakeEmbedder(), claim_id="CLM-HELD")
     guard_store(store, LegalHolds(holds_file))
     return queue, blob, store, job_store, worker
@@ -363,7 +363,7 @@ def api(tmp_path, monkeypatch, holds_file):
     monkeypatch.setattr(app_module, "ingestion_service", IngestionService(queue=InProcessQueue(), job_store=job_store))
     monkeypatch.setattr(app_module, "ingestion_job_store", job_store)
     monkeypatch.setattr(app_module, "_audit_sink", JsonlAuditSink(sink_path))
-    monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: _FakeEmbedder())
+    monkeypatch.setattr(app_module, "_get_embedding_engine", _FakeEmbedder)
     monkeypatch.setattr(app_module, "_rate_limiter", SlidingWindowRateLimiter(max_requests=1000, window_seconds=60.0))
     monkeypatch.setattr(app_module, "legal_holds", LegalHolds(holds_file), raising=False)
     store.add_document("photos.txt", "txt", 10, TEXT, _FakeEmbedder(), claim_id="CLM-HELD")

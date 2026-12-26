@@ -70,7 +70,7 @@ def harness(tmp_path, monkeypatch):
         monkeypatch.setattr(app_module, "_async_blob_store", blob)
         monkeypatch.setattr(app_module, "ingestion_service", service)
         monkeypatch.setattr(app_module, "ingestion_job_store", job_store)
-        monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: _FakeEmbedder())
+        monkeypatch.setattr(app_module, "_get_embedding_engine", _FakeEmbedder)
         if mode == "async":
             monkeypatch.setattr(
                 app_module, "settings", Settings(ingestion_mode="async", tenant_id="tenant-a")

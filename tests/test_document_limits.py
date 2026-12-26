@@ -8,7 +8,6 @@ import zipfile
 import pytest
 
 import backend.document_limits as document_limits
-from backend.document_limits import DocumentLimitError, check_container
 
 
 def _write_zip(path, entries):
@@ -25,8 +24,8 @@ def test_given_zip_bomb_entry_count_when_checked_then_rejected_without_construct
         raise AssertionError("ZipFile must not be constructed before the entry-count cap is checked")
 
     monkeypatch.setattr(document_limits, "ZipFile", _forbidden)
-    with pytest.raises(DocumentLimitError, match="expanded size limit"):
-        check_container(path, max_bytes=10_000_000, max_chars=10_000_000)
+    with pytest.raises(document_limits.DocumentLimitError, match="expanded size limit"):
+        document_limits.check_container(path, max_bytes=10_000_000, max_chars=10_000_000)
 
 
 def test_given_normal_small_zip_when_checked_then_passes_and_per_entry_checks_still_run(tmp_path):
@@ -35,7 +34,7 @@ def test_given_normal_small_zip_when_checked_then_passes_and_per_entry_checks_st
     _write_zip(path, [("word/document.xml", xml)])
     # Does not raise -- entry count is 1, and the existing per-entry expansion
     # checks (exercised in test_hardening_lows.py) still run afterward.
-    check_container(path, max_bytes=10_000_000, max_chars=100_000)
+    document_limits.check_container(path, max_bytes=10_000_000, max_chars=100_000)
 
 
 def test_given_zip64_archive_when_checked_then_counted_from_zip64_record(tmp_path):
@@ -53,8 +52,8 @@ def test_given_zip64_archive_when_checked_then_counted_from_zip64_record(tmp_pat
     entry_count, _ = counted
     assert entry_count == 65_537  # confirms the ZIP64 record, not the 16-bit count, was read
 
-    with pytest.raises(DocumentLimitError, match="expanded size limit"):
-        check_container(path, max_bytes=50_000_000, max_chars=10_000_000)
+    with pytest.raises(document_limits.DocumentLimitError, match="expanded size limit"):
+        document_limits.check_container(path, max_bytes=50_000_000, max_chars=10_000_000)
 
 
 def test_given_zip_with_long_comment_when_checked_then_eocd_still_found(tmp_path):
@@ -63,7 +62,7 @@ def test_given_zip_with_long_comment_when_checked_then_eocd_still_found(tmp_path
     with zipfile.ZipFile(path, "a") as archive:
         archive.comment = b"c" * 60_000
     # Must not raise despite the long comment pushing the EOCD search window.
-    check_container(path, max_bytes=10_000_000, max_chars=100_000)
+    document_limits.check_container(path, max_bytes=10_000_000, max_chars=100_000)
 
 
 @pytest.mark.parametrize("offset", [0xFFFFFFFFFFFFFFFF, 1 << 40])

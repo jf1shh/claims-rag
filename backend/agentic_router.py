@@ -285,10 +285,10 @@ CLAIM_EVIDENCE: Dict[str, Dict[str, Any]] = {
             },
             # Not an SIU indicator: a consequential-damage coverage exclusion question.
             "notes": [
-                "The restart attempts after the stall raise a consequential-damage coverage exclusion "
-                "question (Case_Study_Engine_Hydro_Lock.pdf), not a fraud indicator.",
-                "The claim record's status is 'SIU Flagged'; none of the four SOP indicators below are "
-                "present, and the record does not document a reason for the flag.",
+                ("The restart attempts after the stall raise a consequential-damage coverage exclusion "
+                 "question (Case_Study_Engine_Hydro_Lock.pdf), not a fraud indicator."),
+                ("The claim record's status is 'SIU Flagged'; none of the four SOP indicators below are "
+                 "present, and the record does not document a reason for the flag."),
             ],
         },
     },
@@ -1130,8 +1130,10 @@ class AgenticRAGRouter:
                     "sub_queries": sub_queries[:3],
                 }
         except ChatClientError:
+            # Planner model unavailable or rejected the call: use the fallback plan below.
             pass
         except Exception:
+            # Unparseable or unexpected planner output must not fail the query; same fallback.
             pass
 
         return fallback_plan
@@ -1497,12 +1499,12 @@ class AgenticRAGRouter:
             f"### 🔍 SIU Indicator Checklist: {claim_id}",
             "**No structured claim record: the SIU indicators were not computed for this claim.**", "",
             "| Indicator | Result | Detail | Source |", "| --- | --- | --- | --- |",
-            f"| Chronology | UNDETERMINED | no policy inception or coverage-change date in the claim record; "
-            f"the rule ({rule}) needs that date and the report date | {ct.FRAUD_SOP}, 2. Red Flags Checklist |",
+            (f"| Chronology | UNDETERMINED | no policy inception or coverage-change date in the claim record; "
+             f"the rule ({rule}) needs that date and the report date | {ct.FRAUD_SOP}, 2. Red Flags Checklist |"),
             "",
-            "Raise the chronology indicator only if a cited source for this claim states the policy inception "
-            "or coverage-change date. Do not assume one, and do not take one from another claim or a case study. "
-            "Paper accident, pre-existing damage and duplicate invoices: answer from the cited sources.",
+            ("Raise the chronology indicator only if a cited source for this claim states the policy inception "
+             "or coverage-change date. Do not assume one, and do not take one from another claim or a case study. "
+             "Paper accident, pre-existing damage and duplicate invoices: answer from the cited sources."),
             "",
             "*Indicator screen for the adjuster; SIU referral is the adjuster's decision.*",
         ]

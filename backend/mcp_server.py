@@ -556,6 +556,7 @@ class McpJsonRpcHandler:
                     "mimeType": "application/json",
                 })
         except (PermissionError, FileNotFoundError, ClaimsSourceUnavailable):
+            # Claims not readable or not available: list the other resources without them.
             pass
         try:
             for doc in self.service.list_documents().get("documents", []):
@@ -567,6 +568,7 @@ class McpJsonRpcHandler:
                     "mimeType": "text/plain",
                 })
         except (PermissionError, FileNotFoundError):
+            # Global documents not readable or missing: return what was listed so far.
             pass
         return {"resources": resources}
 

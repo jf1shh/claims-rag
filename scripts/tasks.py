@@ -247,10 +247,11 @@ def judge_problems(environ: dict) -> list[str]:
 
 
 def start_app(port: int, log_path: Path) -> subprocess.Popen:
-    log = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 - closed with the process
     cmd = [sys.executable, "-m", "uvicorn", "backend.app:app", "--port", str(port)]
-    print("   $ " + shlex.join(cmd) + f"  (log: {log_path})")
-    return subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    # The child gets its own copy of the log handle, so the parent can close its one.
+    with open(log_path, "w", encoding="utf-8") as log:
+        print("   $ " + shlex.join(cmd) + f"  (log: {log_path})")
+        return subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
 
 
 def cmd_eval(args) -> int:

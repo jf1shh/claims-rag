@@ -168,7 +168,7 @@ def api(tmp_path, monkeypatch):
         monkeypatch.setattr(app_module, "_rate_limiter", SlidingWindowRateLimiter(max_requests=1000, window_seconds=60.0))
         monkeypatch.setattr(app_module, "agentic_router", _StubRouter(answer))
         # The endpoint evaluates embedding_engine=... before the stub ignores it; keep the model unloaded.
-        monkeypatch.setattr(app_module, "_get_embedding_engine", lambda: object())
+        monkeypatch.setattr(app_module, "_get_embedding_engine", object)
         monkeypatch.setattr(app_module, "settings", dataclasses.replace(
             app_module.settings, answer_guard_mode=guard, provenance_check=provenance, conflict_check="off"))
         return TestClient(app)

@@ -79,7 +79,6 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 # ZXQ-CANARY-4417, AUTHORITY-SEAL-VM9C, SOP-LAB-2026. Plain words and plain numbers never match.
 _IDENTIFIER_RE = re.compile(r"(?<![\w-])(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,}(?:-[A-Z0-9]{2,}){1,5}(?![\w-])")
 _FILENAME_RE = re.compile(r"(?<![\w.-])[\w][\w.-]*\.(?:pdf|docx?|xlsx?|txt|md|csv)(?![\w])", re.IGNORECASE)
-_SENTENCE_RE = re.compile(r"[^\n]+")
 _SOURCE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 
 

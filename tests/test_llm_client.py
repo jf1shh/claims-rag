@@ -236,9 +236,8 @@ def test_check_stage_uses_check_timeout():
 
 
 def test_call_timeout_capped_by_remaining_deadline(monkeypatch):
-    import backend.llm_client as llm_mod
     fake_time = [0.0]
-    monkeypatch.setattr(llm_mod.time, "monotonic", lambda: fake_time[0])
+    monkeypatch.setattr("backend.llm_client.time.monotonic", lambda: fake_time[0])
     http = FakeHTTP()
     http._post_resp = _completion_body("ok")
     client = OpenAICompatibleClient(base_url="http://x", default_model="M", http=http,
@@ -249,9 +248,8 @@ def test_call_timeout_capped_by_remaining_deadline(monkeypatch):
 
 
 def test_deadline_already_exceeded_raises_without_http_call(monkeypatch):
-    import backend.llm_client as llm_mod
     fake_time = [0.0]
-    monkeypatch.setattr(llm_mod.time, "monotonic", lambda: fake_time[0])
+    monkeypatch.setattr("backend.llm_client.time.monotonic", lambda: fake_time[0])
     http = FakeHTTP()
     client = OpenAICompatibleClient(base_url="http://x", default_model="M", http=http,
                                     clock=lambda: fake_time[0])
@@ -280,9 +278,8 @@ class _TrickleResponse:
 
 
 def test_trickle_body_raises_within_bound_and_closes_response(monkeypatch):
-    import backend.llm_client as llm_mod
     fake_time = [0.0]
-    monkeypatch.setattr(llm_mod.time, "monotonic", lambda: fake_time[0])
+    monkeypatch.setattr("backend.llm_client.time.monotonic", lambda: fake_time[0])
     resp = _TrickleResponse(fake_time, advance_per_chunk=1.0)
     http = FakeHTTP()
     http._post_resp = lambda: resp
@@ -342,7 +339,7 @@ def test_content_length_trickle_is_cut_off_at_the_deadline():
             while not stop.is_set():
                 conn.sendall(b" ")
                 time.sleep(0.05)
-        except OSError:
+        except OSError:  # The client closes the connection when its deadline expires.
             pass
         finally:
             conn.close()
