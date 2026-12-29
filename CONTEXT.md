@@ -4,7 +4,8 @@
 
 | Task | Go to | Load first |
 |---|---|---|
-| Understand the project | `README.md`, `IDENTITY.md` | `docs/superpowers/specs/2026-08-28-enterprise-foundation-design.md` |
+| Understand the project | `README.md`, `IDENTITY.md`, `_config/principles.md` | `docs/superpowers/specs/2026-08-28-enterprise-foundation-design.md` |
+| Verify before claiming done | `_config/verify.md`, shared `verify` skill | `ruff check backend tests`, `pytest`, affected `eval/` |
 | Add or change behavior | `backend/`, `frontend/` | Approved spec and implementation plan |
 | Change retrieval behavior | `backend/rag_engine.py`, `backend/agentic_router.py` | `eval/` and retrieval tests |
 | Change LLM / inference behavior | `backend/llm_client.py`, `backend/agentic_router.py` | `tests/test_llm_client.py`, `tests/test_llm_stream.py`, `tests/test_agentic_router_llm.py` |
