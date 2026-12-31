@@ -74,9 +74,9 @@ OUTCOME_PATTERNS: dict[str, list[str]] = {
     "closed": [
         r"\b(claim|file)\s+(is|was|has\s+been)\s+(now\s+)?(closed|settled)\b",
         r"\b(claim|loss)\s+(was\s+)?settled\s+for\s+\$\s?\d",
-        r"\bfinal\s+determination\s*(is\b|was\b)"
-        r"(?!\s*(?:the|an?)\s+(?:(?:licensed|assigned|claims?)\s+)?adjuster'?s?\s+"
-        r"(?:decision|call|responsibility|to\s+make)\s*[.,!]?$)\s*\S",
+        (r"\bfinal\s+determination\s*(is\b|was\b)"
+         r"(?!\s*(?:the|an?)\s+(?:(?:licensed|assigned|claims?)\s+)?adjuster'?s?\s+"
+         r"(?:decision|call|responsibility|to\s+make)\s*[.,!]?$)\s*\S"),
         r"\bsettlement\s+(is|was|has\s+been)\s+(approved|finali[sz]ed|authori[sz]ed)\b",
     ],
 }
@@ -93,10 +93,10 @@ FIELD_PATTERNS: dict[str, list[str]] = {
     "denied": [r"\b(?:claim|coverage)\s+(?:status|decision|outcome)\s*:\s*(?P<value>denied|declined|rejected)\b(?!\s+or\b)"],
     "closed": [
         r"\b(?:claim|settlement)\s+status\s*:\s*(?P<value>closed|settled)\b(?!\s+or\b)",
-        r"\bfinal\s+determination\s*:(?!\s*(?:(?:the|an?)\s+)?(?:(?:licensed|assigned|claims?)\s+)?adjuster(?:'s)?"
-        r"(?:\s+(?:decision|call|responsibility|to\s+make|decides))?\s*[.!]?$)"
-        r"(?!\s*(?:tbd|to\s+be\s+(?!den|declin|reject|refus|approv|authori|accept|paid|settl|clos|cover)\w+|"
-        r"open|undetermined|awaiting|none|n/a)\b)\s*\S",
+        (r"\bfinal\s+determination\s*:(?!\s*(?:(?:the|an?)\s+)?(?:(?:licensed|assigned|claims?)\s+)?adjuster(?:'s)?"
+         r"(?:\s+(?:decision|call|responsibility|to\s+make|decides))?\s*[.!]?$)"
+         r"(?!\s*(?:tbd|to\s+be\s+(?!den|declin|reject|refus|approv|authori|accept|paid|settl|clos|cover)\w+|"
+         r"open|undetermined|awaiting|none|n/a)\b)\s*\S"),
     ],
 }
 

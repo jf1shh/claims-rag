@@ -17,6 +17,7 @@ import pypdf
 import docx
 import pandas as pd
 
+from backend.document_limits import clean_text, text_encoding
 from backend.legal_hold import refuse_deleting_held, refuse_replacing_held
 from backend.metrics import stage, timed
 # NOTE: sentence_transformers/torch are imported lazily inside EmbeddingEngine
@@ -59,20 +60,6 @@ def _blob_key(claim_id: str | None, filename: str) -> str:
     """
     scope = claim_id if claim_id else "global"
     return f"{scope}/{filename}"
-
-
-def text_encoding(head: bytes) -> str:
-    """The encoding of a plain text file, from its first bytes. Windows saves "Unicode" text as
-    UTF-16 with a byte order mark; read as UTF-8 it keeps a NUL between every two letters."""
-    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return "utf-16"
-    return "utf-8-sig"
-
-
-def clean_text(text: str) -> str:
-    """Drops what no store can hold: NUL (Postgres refuses it, and it hides a word from keyword
-    search) and lone surrogates (they cannot be written as UTF-8)."""
-    return text.replace("\x00", "").encode("utf-8", errors="ignore").decode("utf-8")
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -126,7 +113,7 @@ def _cell_text(value) -> str:
     """One spreadsheet cell as a person reads it: whole numbers without `.0`, a date without a
     midnight time, never scientific notation, and the 15 digits a spreadsheet itself keeps (0.1 + 0.2
     is stored as 0.30000000000000004 and shown as 0.3)."""
-    if value is None or (isinstance(value, float) and value != value):
+    if value is None or (isinstance(value, float) and np.isnan(value)):
         return ""
     if isinstance(value, float):
         value = float(f"{value:.15g}")

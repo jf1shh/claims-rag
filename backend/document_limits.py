@@ -17,6 +17,20 @@ _EOCD_MAX_TAIL = 22 + 65535  # fixed record + max comment length
 _MIN_CENTRAL_DIR_ENTRY_SIZE = 46  # every central-directory entry is at least this many bytes
 
 
+def text_encoding(head: bytes) -> str:
+    """The encoding of a plain text file, from its first bytes. Windows saves "Unicode" text as
+    UTF-16 with a byte order mark; read as UTF-8 it keeps a NUL between every two letters."""
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    return "utf-8-sig"
+
+
+def clean_text(text: str) -> str:
+    """Drops what no store can hold: NUL (Postgres refuses it, and it hides a word from keyword
+    search) and lone surrogates (they cannot be written as UTF-8)."""
+    return text.replace("\x00", "").encode("utf-8", errors="ignore").decode("utf-8")
+
+
 def _zip_entry_count(path) -> tuple[int, int] | None:
     """Returns (total_entries, central_directory_size) read from the zip's
     EOCD record (following the ZIP64 locator/record when the 16-bit count or
@@ -122,7 +136,6 @@ def parse_bounded(path, kind, max_bytes, max_chars, timeout,
     check_container(path, max_bytes, max_chars)
     if kind == 'txt':
         # Plain text needs only bounded decoding, not a complex file parser.
-        from backend.rag_engine import clean_text, text_encoding
         with Path(path).open('rb') as source:
             encoding = text_encoding(source.read(4))
         with Path(path).open(encoding=encoding, errors='ignore') as source:

@@ -17,7 +17,8 @@ An audit of the backend, page, scripts and evaluation tools, made on branch `fix
 - Page: several files can be picked at once for guidelines and claims, an answer stays with the claim it was asked about, and a cut-off answer says so.
 - Operations: `check_flake.py`, `compare_runs.py`, `drift_monitor.py`, `verify_audit_chain.py` and `restore_drill.py` no longer pass on missing or unreadable results.
 - Checked: `ruff check .`, `pytest tests/ -q` 2,642 passed (206 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), adversarial fixture validation, a browser check on scratch data, and three review passes by Codex. The fixes made after the third pass were tested but not reviewed again.
-- Not checked on the development machine: a real Postgres server (CI's `postgres` job covers it on the pull request). A golden evaluation with a live model has not been run.
+- Real Postgres: CI's `postgres` job on PR #137 passed 2,847 tests (1 skipped, 1 xfailed).
+- Not run: a golden evaluation with a live model.
 - After deploying: re-upload Word and Excel files that were indexed earlier to get the corrected text.
 
 ### December 26, 2026: Fair per-tenant ingestion queue scheduling

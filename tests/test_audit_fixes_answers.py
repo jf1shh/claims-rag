@@ -91,8 +91,8 @@ def test_given_a_partial_answer_citing_an_unretrieved_file_when_streamed_then_it
 
 @pytest.mark.parametrize("fixed", [
     "The model is unavailable and simulation is disabled. Please try again later.",
-    "An internal error occurred while processing this request. Please try again, or contact support if the "
-    "issue persists.",
+    ("An internal error occurred while processing this request. Please try again, or contact support if the "
+     "issue persists."),
 ])
 def test_given_a_fixed_error_message_when_streamed_then_it_is_left_alone(stream_answer, fixed):
     final = stream_answer(fixed)

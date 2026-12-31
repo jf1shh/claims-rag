@@ -1850,4 +1850,5 @@ Audited the storage, ingestion, API, answer, page, evaluation and operations cod
 ### Session Log
 
 - `ruff check .` clean, `pytest tests/ -q` 2,642 passed (206 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
-- Not run: real Postgres and the golden evaluation with a live model.
+- CI on PR #137: the `postgres` job passed 2,847 tests (1 skipped, 1 xfailed). CodeQL's seven notes on the new code were cleared: `clean_text` and `text_encoding` moved to `backend/document_limits.py`, which ends an import cycle.
+- Not run: the golden evaluation with a live model.
