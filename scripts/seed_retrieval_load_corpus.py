@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.legal_hold import guard_with_own_records  # noqa: E402
 from backend.postgres_store import PostgresVectorStore  # noqa: E402
 
 
@@ -92,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
     embedder = _FakeEmbedder()
     ids = tenant_ids(args.tenants, prefix=args.tenant_prefix)
-    stores = [PostgresVectorStore(dsn=args.postgres_dsn, tenant_id=t) for t in ids]
+    stores = [guard_with_own_records(PostgresVectorStore(dsn=args.postgres_dsn, tenant_id=t)) for t in ids]
 
     start = time.perf_counter()
     for index in range(args.count):

@@ -196,7 +196,10 @@ def main():
     args = parser.parse_args()
 
     from ingest_all import SEED_CLAIM_DOCUMENTS
+    from app_factory import build_legal_holds
+    from backend.legal_hold import guard_store
     from backend.rag_engine import EmbeddingEngine, SQLiteVectorStore
+    from config import get_settings
     from run_eval import chat  # live call; only needed when actually running a probe
 
     documents = SEED_CLAIM_DOCUMENTS
@@ -206,6 +209,7 @@ def main():
         sys.exit(1)
 
     vector_store = SQLiteVectorStore()
+    guard_store(vector_store, build_legal_holds(get_settings(), vector_store))
     embedding_engine = EmbeddingEngine()
 
     def ingest(claim_id, docs):

@@ -338,6 +338,51 @@ def _build_reranker(settings: Settings):
     return FallbackReranker(primary=remote, fallback=local)
 
 
+def build_vector_store(settings: Settings, *, blob_store=None, shared_pool=None):
+    """The configured document store, without the legal holds: only `build_dependencies` returns one
+    that may be used to delete or replace a document."""
+    if settings.vector_store == "postgres":
+        if not settings.postgres_dsn:
+            raise ValueError("POSTGRES_DSN is required when VECTOR_STORE is postgres")
+        from backend.postgres_store import PostgresVectorStore
+
+        return PostgresVectorStore(
+            dsn=settings.postgres_dsn,
+            tenant_id=settings.tenant_id,
+            storage_dir=str(settings.stored_documents_dir),
+            embedding_dimensions=settings.embedding_dimensions,
+            blob_store=blob_store,
+            pool_connect_timeout_seconds=settings.postgres_connect_timeout_seconds,
+            pool_statement_timeout_ms=settings.postgres_statement_timeout_ms,
+            pool_max_size=settings.postgres_pool_max_size,
+            pool_timeout_seconds=settings.postgres_pool_timeout_seconds,
+            vector_search_mode=settings.postgres_vector_search_mode,
+            hnsw_candidates=settings.postgres_hnsw_candidates,
+            shared_pool=shared_pool,
+        )
+    from backend.rag_engine import SQLiteVectorStore
+
+    return SQLiteVectorStore(
+        db_path=str(settings.rag_db_path),
+        storage_dir=str(settings.stored_documents_dir),
+        blob_store=blob_store,
+    )
+
+
+def build_legal_holds(settings: Settings, vector_store):
+    """The holds file and the hold records that belong to this store. Records that cannot be used
+    do not stop the start: questions are still answered, and every delete and replacement is refused."""
+    from backend.hold_records import HoldRecordsUnavailable, records_for
+    from backend.legal_hold import LegalHolds
+
+    records = records_for(vector_store)
+    try:
+        records.prepare()
+    except HoldRecordsUnavailable as exc:
+        logging.getLogger(__name__).error("legal hold records cannot be used (%s); deletes and replacements are refused", exc)
+    return LegalHolds(settings.legal_holds_file, records=records)
+
+
 def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
                        shared: AppDependencies | None = None,
                        queue_override: Any | None = None) -> AppDependencies:
@@ -348,8 +393,6 @@ def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
     authenticator, the model client and the reranker. Everything else is built anew, so the
     objects of two tenants have no state in common. A tenant with an SQS queue of its own gets
     that queue instead of the shared one; `queue_override` passes in one already built."""
-    from backend.rag_engine import SQLiteVectorStore
-
     blob_store = _build_blob_store(settings)
     if queue_override is not None:
         queue = queue_override
@@ -364,32 +407,8 @@ def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
     state_pool = _build_state_pool(settings, pools.state if pools is not None else None)
     job_store = _build_job_store(settings, state_pool)
 
-    if settings.vector_store == "postgres":
-        if not settings.postgres_dsn:
-            raise ValueError("POSTGRES_DSN is required when VECTOR_STORE is postgres")
-        from backend.postgres_store import PostgresVectorStore
-
-        vector_store = PostgresVectorStore(
-            dsn=settings.postgres_dsn,
-            tenant_id=settings.tenant_id,
-            storage_dir=str(settings.stored_documents_dir),
-            embedding_dimensions=settings.embedding_dimensions,
-            blob_store=blob_store,
-            pool_connect_timeout_seconds=settings.postgres_connect_timeout_seconds,
-            pool_statement_timeout_ms=settings.postgres_statement_timeout_ms,
-            pool_max_size=settings.postgres_pool_max_size,
-            pool_timeout_seconds=settings.postgres_pool_timeout_seconds,
-            vector_search_mode=settings.postgres_vector_search_mode,
-            hnsw_candidates=settings.postgres_hnsw_candidates,
-            shared_pool=pools.vectors if pools is not None else None,
-        )
-    else:
-        vector_store = SQLiteVectorStore(
-            db_path=str(settings.rag_db_path),
-            storage_dir=str(settings.stored_documents_dir),
-            blob_store=blob_store,
-        )
-
+    vector_store = build_vector_store(settings, blob_store=blob_store,
+                                      shared_pool=pools.vectors if pools is not None else None)
     authenticator = shared.authenticator if shared is not None else _build_authenticator(settings)
     from backend.claims_source import build_claims_source
 
@@ -397,9 +416,9 @@ def build_dependencies(settings: Settings, *, pools: SharedPools | None = None,
     claim_access_policy = _build_claim_access_policy(settings, claims_source)
     # Built here so that every holder of the store (API, ingestion worker, scripts) is refused
     # when it tries to delete or replace a document under legal hold.
-    from backend.legal_hold import LegalHolds, guard_store
+    from backend.legal_hold import guard_store
 
-    legal_holds = LegalHolds(settings.legal_holds_file)
+    legal_holds = build_legal_holds(settings, vector_store)
     guard_store(vector_store, legal_holds)
     audit_sink = _build_audit_sink(settings, state_pool)
 

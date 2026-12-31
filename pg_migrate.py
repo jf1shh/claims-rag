@@ -6,8 +6,17 @@ the SQLite store into `documents`/`parent_chunks`/`child_chunks` under the
 configured tenant, preserving the original embeddings (it does NOT re-embed --
 that keeps the corpus stable across the cutover). Upserts are idempotent:
 re-running replaces an already-migrated (tenant, claim, filename) scope. A document under
-legal hold (LEGAL_HOLDS_FILE, or the tenant's own file in TENANTS_FILE) is never replaced: the
-run aborts and writes nothing.
+legal hold (a hold record of either database, LEGAL_HOLDS_FILE, or the tenant's own file in
+TENANTS_FILE) is never replaced: the run aborts and writes no document.
+
+The hold records of the SQLite store (`rag_store.holds.db`) are copied before anything else, and again
+in the transaction that commits the documents, while no hold can be placed in either database. So a
+migrated document is never in Postgres without its holds. A hold is only ever added: one released in
+SQLite after an earlier run stays active in Postgres until it is released there. A hold placed in
+SQLite after the run is not copied: from then on place holds in Postgres.
+
+The SQLite file must be writable. A store that has no holds file yet gets one, or a hold placed
+during the run could not be seen.
 
 Run after `alembic upgrade head`:
 
@@ -46,16 +55,56 @@ def _holds_file(tenant_id: str):
     return Settings.from_env().for_tenant(tenant_id).legal_holds_file
 
 
+def _copy_into(change, records) -> int:
+    """Adds the hold records that Postgres does not have yet. A hold that is active in SQLite and
+    released in Postgres stops the run: a released record never becomes active again, so its
+    documents would arrive without protection."""
+    copied = sum(change.copy(record) for record in records)
+    active = {record.hold_id for record in change.active()}
+    released = [record for record in records if record.released_at is None and record.hold_id not in active]
+    if released:
+        names = ", ".join(f"{record.hold_id} ({record.claim_id or 'everything'})" for record in released[:20])
+        raise SystemExit(f"legal hold(s) released in Postgres are still active in SQLite: {names}. Release them "
+                         "there too, or place them in Postgres again; aborting without commit")
+    return copied
+
+
+def _copy_holds(source, target) -> None:
+    records = source.history()
+    if not records:
+        return
+    with target.changing() as change:
+        copied = _copy_into(change, records)
+    print(f"Copied {copied} legal hold record(s); {len(records) - copied} were there already")
+
+
 def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) -> int:
     import psycopg
     from pgvector.psycopg import register_vector
 
+    from backend.hold_records import HoldRecordsUnavailable, PostgresHoldRecords, SqliteHoldRecords
     from backend.legal_hold import LegalHoldError, LegalHolds
 
-    # Read first: a holds file that cannot be read stops the run before anything is written.
-    holds = LegalHolds(_holds_file(tenant_id))
+    def connect():
+        connection = psycopg.connect(dsn, autocommit=False)
+        connection.execute("SELECT set_config(%s, %s, false)", ("app.tenant_id", tenant_id))
+        return connection
 
-    src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    # Read first: holds that cannot be read stop the run before anything is written.
+    # One resolved, escaped name for both reads: a symlink that moves, or a "%" or "?" in the name, must
+    # not pair the holds of one store with the documents of another.
+    source_path = Path(db_path).expanduser().resolve()
+    source_records = SqliteHoldRecords(source_path)
+    target_records = PostgresHoldRecords(tenant_id, connect)
+    holds = LegalHolds(_holds_file(tenant_id), records=target_records)
+    source_holds = LegalHolds(None, records=source_records)
+    try:
+        source_records.prepare()
+        _copy_holds(source_records, target_records)
+    except HoldRecordsUnavailable as exc:
+        raise SystemExit(f"the legal hold records cannot be copied ({exc}); nothing was migrated") from None
+
+    src = sqlite3.connect(f"{source_path.as_uri()}?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
 
     # Which source file a document points at, when it is in force and which model embedded it.
@@ -82,20 +131,11 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
     }
     src.close()
 
-    conn = psycopg.connect(dsn, autocommit=False)
+    conn = connect()
     register_vector(conn)
-    conn.execute("SELECT set_config(%s, %s, false)", ("app.tenant_id", tenant_id))
 
     doc_count = parent_count = child_count = 0
     new_doc_ids, replaced_claims = set(), set()
-
-    def refuse_held(claim_id):
-        try:
-            holds.ensure_not_held(claim_id, "replacing it", fresh=True)
-        except LegalHoldError as exc:
-            conn.rollback()
-            raise SystemExit(f"a document in Postgres would be replaced (claim {claim_id!r}) and {exc}; "
-                             "aborting without commit") from None
 
     try:
         for d in docs:
@@ -109,7 +149,7 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
                 (tenant_id, d["filename"], d["claim_id"]),
             ).fetchone()
             if replaced:
-                refuse_held(d["claim_id"])
+                holds.ensure_not_held(d["claim_id"], "replacing its documents", fresh=True, connection=conn)
                 replaced_claims.add(d["claim_id"])
             new_doc_id = conn.execute(
                 """
@@ -151,13 +191,25 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
                     )
                     child_count += 1
 
-        for claim_id in replaced_claims:  # a hold can arrive while the other documents are copied
-            refuse_held(claim_id)
-        conn.commit()
-    except Exception:
+        # A hold can arrive, in either database, while the documents are copied. The last check, the
+        # copy of the holds and the commit happen under both holds locks, so none can be accepted
+        # between them. `changing` commits the documents and the holds together.
+        with source_records.locked() as source_conn, target_records.changing(conn) as change:
+            for claim_id in replaced_claims:
+                for checked, connection in ((source_holds, source_conn), (holds, conn)):
+                    checked.ensure_not_held(claim_id, "replacing its documents", fresh=True, connection=connection)
+            _copy_into(change, source_records.history(source_conn))
+    except LegalHoldError as exc:
+        conn.rollback()
+        raise SystemExit(f"a document in Postgres would be replaced and {exc}; aborting without commit") from None
+    except HoldRecordsUnavailable as exc:
+        conn.rollback()
+        raise SystemExit(f"the legal hold records cannot be used ({exc}); aborting without commit") from None
+    except BaseException:  # an interruption (Ctrl-C) must not leave the transaction and its locks open
         conn.rollback()
         raise
 
+    print("The legal holds of the SQLite store were copied with the documents. Place new ones in Postgres.")
     print(f"Migrated {doc_count} documents / {parent_count} parent chunks / {child_count} child "
           f"chunks (tenant {tenant_id!r})")
 

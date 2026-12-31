@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -98,14 +99,13 @@ def purge_claim(*, vector_store, job_store, tenant_id: str, claim_id: str, legal
     jobs_deleted = 0
     # A job that was running can finish before the rows are deleted, and its document is not in `kept`.
     if not running and (planned is None or not changed):
-        if holds is not None:
-            try:
-                holds.ensure_not_held(claim_id, "purge", fresh=True)
-            except LegalHoldError:
-                if not documents_deleted:
-                    raise
-                return PurgeResult(documents_deleted=documents_deleted, jobs_deleted=0, held=True,
-                                   cleanup_failed=cleanup_failed)
-        jobs_deleted = job_store.delete_for_claim(tenant_id, claim_id, finished_by=checked, keep_files=kept)
+        try:
+            with holds.guarding("purge", claim_id) if holds is not None else nullcontext():
+                jobs_deleted = job_store.delete_for_claim(tenant_id, claim_id, finished_by=checked, keep_files=kept)
+        except LegalHoldError:
+            if not documents_deleted:
+                raise
+            return PurgeResult(documents_deleted=documents_deleted, jobs_deleted=0, held=True,
+                               cleanup_failed=cleanup_failed)
     return PurgeResult(documents_deleted=documents_deleted, jobs_deleted=jobs_deleted, changed=changed,
                        cleanup_failed=cleanup_failed)

@@ -35,20 +35,30 @@ def inventory(store):
     return referenced, stored
 
 
-def collect(store, apply=False):
+def collect(store, apply=False, legal_holds=None):
+    """The unreferenced versions; with `apply`, deletes them. A hold on everything that is accepted
+    meanwhile raises LegalHoldError before the next file. `legal_holds` defaults to the store's own."""
+    from backend.legal_hold import guard_with_own_records
     from backend.source_storage import source_store
     referenced, stored = inventory(store)
     garbage = sorted(stored - referenced)
     if apply:
+        if legal_holds is None:
+            if getattr(store, '_legal_holds', None) is None:
+                guard_with_own_records(store)
+            legal_holds = store._legal_holds
         blobs = source_store(store)
         for key in garbage:
-            blobs.delete(key)
+            # An unreferenced version belongs to no claim, so only a hold on everything covers it.
+            with legal_holds.guarding("collecting source files", None):
+                blobs.delete(key)
     return garbage
 
 
 def main():
     from config import get_settings
     from app_factory import build_dependencies
+    from backend.legal_hold import LegalHoldError
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='Delete listed orphans; stop API and workers first.')
     args = parser.parse_args()
@@ -56,9 +66,14 @@ def main():
     try:
         if args.apply and deps.legal_holds is not None and deps.legal_holds.hold_everything:
             # Under a total freeze even an object no document points at may be evidence.
-            print('Every delete is frozen by a legal hold (hold_everything); nothing was deleted.', file=sys.stderr)
+            print('Every delete is frozen by a legal hold (hold_everything), or the holds cannot be read; '
+                  'nothing was deleted.', file=sys.stderr)
             return 3
-        garbage = collect(deps.vector_store, apply=args.apply)
+        try:
+            garbage = collect(deps.vector_store, apply=args.apply, legal_holds=deps.legal_holds)
+        except LegalHoldError as exc:
+            print(f'Stopped part way: {exc}. The remaining files are kept.', file=sys.stderr)
+            return 3
         print(f'{"Deleted" if args.apply else "Found"} {len(garbage)} unreferenced source version(s).')
     finally:
         deps.queue.close()

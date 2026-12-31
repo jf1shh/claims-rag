@@ -24,6 +24,7 @@ import getpass
 import json
 import sys
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -47,15 +48,24 @@ def _state():
     return pool, _build_audit_sink(settings, pool)
 
 
+@contextmanager
 def _holds():
-    from backend.legal_hold import LegalHolds
+    """The holds, and whether their records are in the database that has the audit log."""
+    from app_factory import build_legal_holds, build_vector_store
     from config import get_settings
 
-    return LegalHolds(get_settings().legal_holds_file)
+    settings = get_settings()
+    store = build_vector_store(settings)
+    try:
+        yield build_legal_holds(settings, store), settings.vector_store == "postgres"
+    finally:
+        if hasattr(store, "close"):
+            store.close()
 
 
 def main(argv=None) -> int:
     from backend import audit_archive
+    from backend.legal_hold import LegalHoldError
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -94,17 +104,16 @@ def main(argv=None) -> int:
             _print({"archived": True, "deleted": False, **manifest})
             return 0
 
-        holds = _holds()
-        if holds.hold_everything:
-            print(json.dumps({"ok": False, "error": "every delete is frozen by a legal hold (hold_everything); "
-                              "audit events stay in the database until it is lifted"}), file=sys.stderr)
-            return 1
-        if not args.yes:
-            manifest = audit_archive.plan_prune(pool, args.archive, min_age_days=args.min_age_days)
-            _print({"pruned": False, "would_delete_events": manifest["events"], "through_seq": manifest["through_seq"],
-                    "archive_name": manifest["archive_name"], "note": "dry run; add --yes to delete"})
-            return 0
-        manifest = audit_archive.prune(pool, args.archive, min_age_days=args.min_age_days)
+        with _holds() as (holds, same_database):
+            holds.ensure_not_held(None, "pruning audit events", fresh=True)
+            if not args.yes:
+                manifest = audit_archive.plan_prune(pool, args.archive, min_age_days=args.min_age_days)
+                _print({"pruned": False, "would_delete_events": manifest["events"], "through_seq": manifest["through_seq"],
+                        "archive_name": manifest["archive_name"], "note": "dry run; add --yes to delete"})
+                return 0
+            manifest = audit_archive.prune(
+                pool, args.archive, min_age_days=args.min_age_days,
+                guard=lambda conn: holds.guarding("pruning audit events", None, connection=conn if same_database else None))
         sink.record({
             "event": "audit_archive", "outcome": "pruned", "tenant_id": pool.tenant_id,
             "request_id": f"cli_{uuid.uuid4().hex}", "subject": f"cli:{getpass.getuser()}",
@@ -115,6 +124,10 @@ def main(argv=None) -> int:
         _print({"pruned": True, "deleted_events": manifest["events"], "events_archived": manifest["events_archived"],
                 "archive_name": manifest["archive_name"], "chain": sink.verify_chain()})
         return 0
+    except LegalHoldError as exc:
+        print(json.dumps({"ok": False, "error": f"{exc}; audit events stay in the database until every hold on the "
+                          "whole tenant (hold_everything) is lifted"}), file=sys.stderr)
+        return 1
     except audit_archive.AuditArchiveError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 1

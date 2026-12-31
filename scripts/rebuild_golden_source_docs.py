@@ -12,7 +12,7 @@ retrieved -- a measurement gap, not a pipeline regression.
 This script regenerates exactly those 7 documents (real binaries, matching
 the repo's own generation patterns) and adds them to the SQLite store with
 the real embedding engine. It never drops or rewrites existing rows, so it is
-safe to re-run (add_document overwrites in place).
+safe to re-run (add_document overwrites in place, except under a legal hold).
 
 Since 2026-10-16 (roadmap P2) it also adds six synthetic sources for domains the
 golden set had not covered: subrogation, supplement review, diminished value,
@@ -28,7 +28,10 @@ import tempfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from app_factory import build_legal_holds
+from backend.legal_hold import guard_store
 from backend.rag_engine import EmbeddingEngine, SQLiteVectorStore
+from config import get_settings
 
 
 def _write_text(path: str, content: str) -> None:
@@ -412,6 +415,7 @@ def _documents() -> list[tuple[str, str, callable]]:
 
 def main() -> int:
     store = SQLiteVectorStore()
+    guard_store(store, build_legal_holds(get_settings(), store))
     embedding_engine = EmbeddingEngine()
 
     with tempfile.TemporaryDirectory(prefix="golden_sources_") as workdir:

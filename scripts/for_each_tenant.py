@@ -9,6 +9,8 @@ several, and a scheduled job has to cover each of them:
 Every run gets the tenant's own configuration, its legal holds included. A failure does not stop
 the runs for the other tenants. Without TENANTS_FILE this is the same as running the script itself.
 
+legal_holds.py runs here only with import-file or list, for the same reason as purge_claim.py below.
+
 Only scripts that make sense for every tenant are accepted. purge_claim.py is not: a claim id names
 a different claim in each tenant. Run that one with TENANT_ID set to the tenant you mean.
 
@@ -22,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-SCRIPTS = ("archive_audit_log.py", "collect_source_garbage.py", "expire_documents.py",
+SCRIPTS = ("archive_audit_log.py", "collect_source_garbage.py", "expire_documents.py", "legal_holds.py",
            "reconcile_storage.py", "reembed_documents.py", "verify_audit_chain.py")
 
 
@@ -32,6 +34,10 @@ def main(argv=None) -> int:
     arguments = sys.argv[1:] if argv is None else list(argv)
     if not arguments or Path(arguments[0]).name not in SCRIPTS:
         print(f"{__doc__}\nScripts: {', '.join(SCRIPTS)}", file=sys.stderr)
+        return 2
+    if Path(arguments[0]).name == "legal_holds.py" and arguments[1:2] not in (["import-file"], ["list"]):
+        print("legal_holds.py runs for every tenant only with import-file or list. A claim id names a different claim "
+              "in each tenant: place and release a hold with TENANT_ID set to the tenant you mean.", file=sys.stderr)
         return 2
     script, first_failure = ROOT / "scripts" / Path(arguments[0]).name, 0
     for tenant_id in get_settings().tenant_ids:
