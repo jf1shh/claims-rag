@@ -71,10 +71,12 @@ def compare(old: dict, new: dict, *, min_move: float = 0.2, allow_judge_change: 
         report["metrics"][metric] = eval_stats.paired_difference(pairs)
         # Scores that went missing must not read as "no change".
         scored_before = sum(bool(eval_stats.numbers([row.get(metric)])) for row in old_rows if row.get("id") in new_ids)
-        lost_verdict = scored_before >= 5 and report["metrics"][metric]["verdict"] == "too_few"
+        # Counted over every old question: leaving questions out must not hide a lost verdict.
+        scored_in_old = sum(bool(eval_stats.numbers([row.get(metric)])) for row in old_rows)
+        lost_verdict = scored_in_old >= 5 and report["metrics"][metric]["verdict"] == "too_few"
         if scored_before and (not pairs or lost_verdict):
             report["unscored"].append(metric)
-            report["notes"].append(f"{metric}: the old run scored {scored_before} shared question(s), "
+            report["notes"].append(f"{metric}: the old run scored {scored_in_old} question(s), "
                                    f"the new run only {len(pairs)} of them")
         for question, before, after in pairs:
             if abs(after - before) >= min_move:

@@ -87,7 +87,16 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
     conn.execute("SELECT set_config(%s, %s, false)", ("app.tenant_id", tenant_id))
 
     doc_count = parent_count = child_count = 0
-    new_doc_ids = set()
+    new_doc_ids, replaced_claims = set(), set()
+
+    def refuse_held(claim_id):
+        try:
+            holds.ensure_not_held(claim_id, "replacing it", fresh=True)
+        except LegalHoldError as exc:
+            conn.rollback()
+            raise SystemExit(f"a document in Postgres would be replaced (claim {claim_id!r}) and {exc}; "
+                             "aborting without commit") from None
+
     try:
         for d in docs:
             # Idempotent scope overwrite: drop any prior (tenant, claim, filename).
@@ -100,14 +109,8 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
                 (tenant_id, d["filename"], d["claim_id"]),
             ).fetchone()
             if replaced:
-                try:
-                    holds.ensure_not_held(d["claim_id"], "replacing it", fresh=True)
-                except LegalHoldError:
-                    conn.rollback()
-                    raise SystemExit(
-                        f"a document in Postgres is under legal hold and would be replaced "
-                        f"(claim {d['claim_id']!r}); aborting without commit"
-                    ) from None
+                refuse_held(d["claim_id"])
+                replaced_claims.add(d["claim_id"])
             new_doc_id = conn.execute(
                 """
                 INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id,
@@ -148,6 +151,8 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
                     )
                     child_count += 1
 
+        for claim_id in replaced_claims:  # a hold can arrive while the other documents are copied
+            refuse_held(claim_id)
         conn.commit()
     except Exception:
         conn.rollback()

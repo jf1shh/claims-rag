@@ -1283,7 +1283,7 @@ def register_routes(app, runtime):
                 on_duplicate=discard_staged_upload,
             )
         except Exception as exc:
-            if not getattr(exc, "blob_in_use", False):  # a worker already holds the job
+            if not getattr(exc, "blob_in_use", False):  # a worker holds the job, or may
                 discard_staged_upload()
             raise
         return JSONResponse(

@@ -1599,7 +1599,7 @@ class AgenticRAGRouter:
             rf"\b{word}\b\)?(?:\s+(?:value|estimate|bid|offer))?"
             r"(?:\s+(?:of|is|was|at)\b|\s*[:=])?(?:\s+(?:about|approximately|around))?\s*"
             r"(?P<dollar>\$\s?)?(?P<number>\d{1,3}(?:,\d{3})+|\d+)(?P<cents>\.\d{1,2})?(?P<k>k)?"
-            r"(?![\w%-]|[.,]\d|\s*(?:thousand|grand|million|k)\b"
+            r"(?![\w%-]|[.,]\d|\s*(?:hundred|thousand|grand|million|billion|mil|mm|bn|k|m)\b"
             r"|,?\s+\d{3}(?!\d|%|[a-jln-z]\b)"  # "330i" is a car, "500USD" is not
             r"|\s*(?:-|\u2013|\u2014|to\b|or\b)\s*(?:\$\s?\d|\d{1,3},\d{3}|\d{3,}|\d+(?:\.\d+)?\s?k\b))"
         )

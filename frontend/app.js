@@ -781,13 +781,13 @@ function markIncomplete(id, text = 'Incomplete answer: it ended early and was no
 }
 
 // Chat history stays when the user switches claim, so an answer shown after a
-// switch says which claim it was asked about.
+// switch says which claim it was asked about, or that it was asked with no claim open.
 function noteAskedClaim(msgDiv, claimId) {
-    if (!msgDiv || !claimId || activeCase?.id === claimId || msgDiv.dataset.askedClaim) return;
-    msgDiv.dataset.askedClaim = claimId;
+    if (!msgDiv || (activeCase?.id || null) === (claimId || null) || msgDiv.dataset.askedClaim) return;
+    msgDiv.dataset.askedClaim = claimId || 'none';
     const tag = document.createElement('span');
     tag.className = 'asked-claim';
-    tag.textContent = `Asked about claim ${claimId}`;
+    tag.textContent = claimId ? `Asked about claim ${claimId}` : 'Asked with no claim open';
     msgDiv.querySelector('.message-label').appendChild(tag);
 }
 
@@ -1555,8 +1555,9 @@ function setupClaimUpload() {
         e.preventDefault();
         claimUploadZone.classList.remove('dragover');
         
-        const files = e.dataTransfer.files;
-        if (!files || files.length === 0 || !activeCase) return;
+        // A copy: the browser may empty the list once this event is over.
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length === 0 || !activeCase) return;
         
         const claimId = activeCase.id; // the claim shown when the files were picked
         for (let i = 0; i < files.length; i++) {

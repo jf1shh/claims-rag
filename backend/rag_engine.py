@@ -73,10 +73,11 @@ def _nearest(element, *tags):
 
 def _docx_paragraph_text(paragraph):
     """A paragraph's own text, wherever Word nested the runs (a content control, a hyperlink, a
-    tracked insertion). A text box inside it holds paragraphs of its own, which are read separately."""
+    tracked insertion). A text box inside it holds paragraphs of its own, which are read separately.
+    Text that a tracked move took away is left out: it is read where it was moved to."""
     parts = []
     for node in paragraph.iter(f"{_W}t", f"{_W}tab", f"{_W}br", f"{_W}cr", f"{_W}noBreakHyphen"):
-        if _nearest(node, f"{_W}p") is not paragraph:
+        if _nearest(node, f"{_W}p") is not paragraph or _nearest(node, f"{_W}moveFrom") is not None:
             continue
         if node.tag == f"{_W}t":
             parts.append(node.text or "")
@@ -104,7 +105,8 @@ def _repeat_vertical_merges(body):
                 if merge is not None and merge.get(f"{_W}val", "continue") == "continue":
                     cell.extend(deepcopy(paragraph) for paragraph in above.get(column, ()))
                 else:
-                    above[column] = [p for p in cell.iter(f"{_W}p") if _nearest(p, f"{_W}tc") is cell]
+                    # A text box's paragraphs travel inside the paragraph that holds the box.
+                    above[column] = [p for p in cell.iter(f"{_W}p") if _nearest(p, f"{_W}p", f"{_W}tc") is cell]
                 span = cell.find(f"{_W}tcPr/{_W}gridSpan")
                 column += int(span.get(f"{_W}val", "1")) if span is not None else 1
 

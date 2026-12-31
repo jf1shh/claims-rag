@@ -584,6 +584,38 @@ def test_given_the_job_cannot_be_read_after_the_claim_then_the_delete_waits_for_
     assert runtime.vector_store.get_document_content("g.txt") == "text"
 
 
+def test_given_the_job_cannot_be_read_after_the_claim_then_the_upload_waits_for_a_retry(build, monkeypatch):
+    client, runtime, queue = build("async")
+    assert _upload(client).status_code == 202
+    jobs = runtime.ingestion_job_store
+    claim = jobs.claim
+
+    def claimed_then_unreadable(*args, **kwargs):
+        monkeypatch.setattr(jobs, "get", _queue_down)
+        return claim(*args, **kwargs)
+
+    message = queue.dequeue()
+    monkeypatch.setattr(jobs, "claim", claimed_then_unreadable)
+
+    assert _worker_for(runtime, queue).process_message(message) == REJECTED
+    assert runtime.vector_store.get_all_documents() == []
+
+
+def test_given_neither_the_queue_nor_the_job_store_answers_then_the_staged_file_stays(build, monkeypatch):
+    client, runtime, queue = build("async")
+    send = queue.enqueue
+
+    def accepted_then_failed(payload, **kwargs):
+        send(payload, **kwargs)
+        raise ConnectionError("no reply from the queue")
+
+    monkeypatch.setattr(queue, "enqueue", accepted_then_failed)
+    monkeypatch.setattr(runtime.ingestion_job_store, "fail_if_unclaimed", _queue_down)
+
+    assert _upload(client).status_code == 500
+    assert _worker_for(runtime, queue).process_message(queue.dequeue()) == INDEXED
+
+
 def _refuse(*args, **kwargs):
     raise LegalHoldError("under legal hold")
 

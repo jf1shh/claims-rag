@@ -10,14 +10,15 @@ The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-la
 
 An audit of the backend, page, scripts and evaluation tools, made on branch `fix/deep-bug-audit`.
 
-- Deletes and holds: replacing or deleting a document re-reads the holds file inside the write transaction, so a hold that arrives late still stops it. A delete removes the source file of the version it deleted. A purge keeps documents and job rows added while it runs and reports `changed`; a hold that stops it part way is reported as `held`, with the count already deleted. `pg_migrate.py` checks holds before it replaces a Postgres document, using the tenant's own holds file with `TENANTS_FILE`.
+- Deletes and holds: replacing or deleting a document re-reads the holds file inside the write transaction, so a hold that arrives late still stops it. A delete removes the source file of the version it deleted. A purge keeps documents and job rows added while it runs and reports `changed`; a hold that stops it part way is reported as `held`, with the count already deleted. A delete or replacement is refused while the holds file cannot be read. `pg_migrate.py` checks holds when it replaces a Postgres document and again before it commits, using the tenant's own holds file with `TENANTS_FILE`.
 - Reading files: Word forms, nested tables and merged cells keep their text, UTF-16 text files read correctly, and Excel sheets are stored as `cell | cell` rows without rounding policy numbers. A document's text is rebuilt without dropping repeated rows.
 - Jobs: a delete whose job was reported as not queued does not run later. A failed enqueue marks the job failed.
 - Answers: a partial answer goes through the same checks as a full one, and a stream that ends early is an error. Claim calculations ask for an unclear amount or a missing fact.
 - Page: several files can be picked at once for guidelines and claims, an answer stays with the claim it was asked about, and a cut-off answer says so.
 - Operations: `check_flake.py`, `compare_runs.py`, `drift_monitor.py`, `verify_audit_chain.py` and `restore_drill.py` no longer pass on missing or unreadable results.
-- Checked: `ruff check .`, `pytest tests/ -q` 2,642 passed (206 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), adversarial fixture validation, a browser check on scratch data, and three review passes by Codex. The fixes made after the third pass were tested but not reviewed again.
-- Real Postgres: CI's `postgres` job on PR #137 passed 2,847 tests (1 skipped, 1 xfailed).
+- Checked: `ruff check .`, `pytest tests/ -q` 2,661 passed (207 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), adversarial fixture validation, a browser check on scratch data, and three review passes by Codex. The fixes made after the third pass were tested but not reviewed again.
+- Red-team review of PR #137: the confirmed findings were fixed, with tests. The ones left are listed under What's Next.
+- Real Postgres: CI's `postgres` job on PR #137 passed 2,847 tests (1 skipped, 1 xfailed) before the red-team fixes.
 - Not run: a golden evaluation with a live model.
 - After deploying: re-upload Word and Excel files that were indexed earlier to get the corrected text.
 
@@ -448,10 +449,13 @@ As of September 6, the authoritative state is [portfolio-hardening.md](portfolio
 
 > 2026-12-30: open items left by the bug audit:
 >
-> - A delete job can stay `queued` when its last delivery cannot claim it while another worker's claim is still live. It then blocks new deletes of that file and a purge of the claim.
+> - A delete job can stay `queued` when its last delivery cannot claim it while another worker's claim is still live, or when the database is down at that moment. It then blocks new deletes of that file and a purge of the claim.
 > - If the database fails in the middle of a claim purge, the documents already deleted are not in the audit log. Running the purge again finishes the work and records only the rest.
 > - `eval/build_expert_review_packet.py` and `eval/build_fairness_probe.py` accept fallback text as an answer, and `eval_stats.numbers` accepts NaN.
-> - `reembed` cannot repair a store that holds vectors of two lengths.
+> - A streamed answer that the model cut at its token limit (`finish_reason: length`) is shown as a finished one.
+> - `scripts/expire_documents.py` reads the whole claim summary again for each expired claim, so a large backlog is slow.
+> - `scripts/check_flake.py` does not read doctest failures in files other than `.py`. The suite has none.
+> - Neither `reembed` nor uploading a file again can repair a store that holds vectors of two lengths.
 > - The restore drill's `--restored-dsn` is not checked against the live database name.
 > - `scripts/verify_audit_chain.py` reopens an archive after verifying it, so a file changed in between is not noticed.
 

@@ -482,7 +482,15 @@ class IngestionWorker(_PollingWorker):
             logger.info("job %s claim held by another worker; rejecting", job.job_id)
             self.queue.reject(message, backoff_seconds=self._claim_lease_seconds())
             return REJECTED
-        if self._never_queued(job):
+        try:
+            # Once the job is claimed this read settles it, so one that fails is retried: indexing on
+            # it could publish an upload whose sender was told it failed.
+            refused = self._marked_not_queued(job) if claim_outcome == "claimed" else self._never_queued(job)
+        except Exception as exc:
+            outcome = self._retry_or_dead_letter(message, filename, exc, job)
+            self._cleanup_staging(blob_key, outcome)
+            return outcome
+        if refused:
             logger.info("job %s was reported as not queued; acking", job.job_id)
             self.queue.ack(message)
             self._cleanup_staging(blob_key, DEAD_LETTERED)  # final: the staged copy goes too

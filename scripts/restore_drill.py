@@ -84,7 +84,8 @@ def _dsn_parameters(dsn: str) -> dict:
 
 
 # What a client tool gets from the DSN through its environment.
-_DSN_ENVIRONMENT = {"password": "PGPASSWORD", "sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT",
+_DSN_ENVIRONMENT = {"password": "PGPASSWORD", "hostaddr": "PGHOSTADDR", "sslmode": "PGSSLMODE",
+                    "sslrootcert": "PGSSLROOTCERT",
                     "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY", "sslcrl": "PGSSLCRL"}
 
 
@@ -133,7 +134,8 @@ def _require_matching_tools(server_dsn: str) -> None:
 
 def _connection_args(dsn: str) -> list[str]:
     parameters = _dsn_parameters(dsn)
-    args = ["--host", str(parameters.get("host") or "localhost"), "--port", str(parameters.get("port") or 5432)]
+    host = parameters.get("host") or parameters.get("hostaddr") or "localhost"
+    args = ["--host", str(host), "--port", str(parameters.get("port") or 5432)]
     if parameters.get("user"):
         args += ["--username", str(parameters["user"])]
     return args

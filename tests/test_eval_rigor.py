@@ -511,7 +511,7 @@ def test_given_a_run_that_lost_its_scores_then_the_comparison_does_not_pass(tmp_
     new.write_text(json.dumps(_run(scores[:kept] + [None] * (6 - kept))), encoding="utf-8")
 
     assert compare_runs.main([str(old), str(new), "--md", str(tmp_path / "report.md")]) == 1
-    assert f"correctness: the old run scored 6 shared question(s), the new run only {kept} of them" in (
+    assert f"correctness: the old run scored 6 question(s), the new run only {kept} of them" in (
         tmp_path / "report.md").read_text(encoding="utf-8")
     # A metric neither run scored is not a loss.
     assert compare_runs.main([str(new), str(new)]) == 0

@@ -20,7 +20,6 @@ from backend.document_limits import parse_bounded
 from backend.legal_hold import LegalHoldError, LegalHolds, guard_store
 from backend.rag_engine import DocumentParser, SQLiteVectorStore, TextChunker, join_overlapping_chunks
 from tests.test_document_currency import (
-    POSTGRES_DSN,
     YESTERDAY,
     _drop_tenant,
     _Embedder,
@@ -167,11 +166,12 @@ def _upload_together(store, texts, claim_id):
         except Exception as exc:  # noqa: BLE001 - the test reports every failure
             errors.append(exc)
 
-    threads = [threading.Thread(target=upload, args=(text,)) for text in texts]
+    threads = [threading.Thread(target=upload, args=(text,), daemon=True) for text in texts]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(60)
+    assert not any(thread.is_alive() for thread in threads), "an upload never finished"
     return errors
 
 
@@ -346,9 +346,9 @@ def test_given_a_migration_then_sources_dates_and_models_come_along(tmp_path, pr
     source.set_document_currency("old_rule.txt", effective_to=YESTERDAY, superseded_by="new_rule.txt")
     with sqlite3.connect(tmp_path / "rag.db") as conn:
         conn.execute("UPDATE documents SET embedding_model = 'model@rev'")
-    target = _postgres_store(POSTGRES_DSN, tmp_path)
+    target = _postgres_store(provisioned_dsn, tmp_path)
     try:
-        assert pg_migrate._migrate(POSTGRES_DSN, target.tenant_id, str(tmp_path / "rag.db"), 384) == 0
+        assert pg_migrate._migrate(provisioned_dsn, target.tenant_id, str(tmp_path / "rag.db"), 384) == 0
         before, after = source.get_document_metadata("old_rule.txt"), target.get_document_metadata("old_rule.txt")
         assert {k: after[k] for k in ("storage_key", "document_version")} == {
             k: before[k] for k in ("storage_key", "document_version")}
@@ -356,7 +356,7 @@ def test_given_a_migration_then_sources_dates_and_models_come_along(tmp_path, pr
         assert target.get_all_documents()[0]["superseded_by"] == "new_rule.txt"
         assert target.embedding_model_counts() == {"model@rev": 1}
     finally:
-        _drop_tenant(POSTGRES_DSN, target)
+        _drop_tenant(provisioned_dsn, target)
 
 
 def test_the_migration_carries_every_document_column_the_store_has(tmp_path):
@@ -640,6 +640,7 @@ def test_given_a_held_postgres_document_then_the_migration_will_not_replace_it(t
     holds = tmp_path / "holds.json"
     holds.write_text(json.dumps({"holds": [{"claim_id": "CLM-1" if held else "CLM-2"}]}), encoding="utf-8")
     monkeypatch.setenv("LEGAL_HOLDS_FILE", str(holds))
+    monkeypatch.delenv("TENANTS_FILE", raising=False)
     conn = _MigrationConn()
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: conn)
     monkeypatch.setattr(pgvector.psycopg, "register_vector", lambda _conn: None)
@@ -778,8 +779,8 @@ def test_given_a_recorded_head_inside_an_archive_then_the_archive_answers(
 
 
 @pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
-def test_given_a_score_that_is_not_finite_then_both_comparisons_count_it_as_missing(score):
-    sys.path.insert(0, str(REPO_ROOT / "eval"))
+def test_given_a_score_that_is_not_finite_then_both_comparisons_count_it_as_missing(score, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "eval"))
     import compare_runs
     import drift_monitor
 
@@ -1018,7 +1019,7 @@ def test_given_an_upload_that_finishes_during_a_purge_then_its_job_stays_and_the
     assert jobs.get(uploaded[0].job_id, "t").filename == late
 
 
-def test_given_a_document_replaced_just_before_its_purge_then_its_job_row_goes_with_it(tmp_path):
+def test_given_a_document_replaced_just_before_its_purge_then_the_new_version_and_its_job_stay(tmp_path):
     from backend.claim_purge import purge_claim
     from backend.ingestion import IngestionService
     from backend.job_store import SqliteJobStore
@@ -1035,7 +1036,8 @@ def test_given_a_document_replaced_just_before_its_purge_then_its_job_row_goes_w
 
     built.delete_document = replace_then_delete
     result = purge_claim(vector_store=built, job_store=jobs, tenant_id="t", claim_id="CLM-1")
-    assert (result.jobs_deleted, result.changed, jobs.count_for_claim("t", "CLM-1")) == (1, False, 0)
+    assert (result.documents_deleted, result.jobs_deleted, result.changed) == (0, 0, True)
+    assert built.get_document_content("a.txt", "CLM-1") == "newer" and jobs.count_for_claim("t", "CLM-1") == 1
 
 
 def test_given_an_upload_accepted_during_a_purge_then_its_queued_job_stays(tmp_path):
@@ -1202,3 +1204,176 @@ def test_given_a_probe_rank_that_is_not_finite_then_it_left_the_top_results(rank
     report = drift_monitor._compare_probe(probe(2), probe(rank), {"probe_tol": 0.05})
     assert [r["rule"] for r in report["regressions"]] == ["left_top4"]
     json.dumps(report, allow_nan=False)
+
+
+# --- red-team review of the pull request --------------------------------------
+
+
+def test_given_a_job_that_finishes_after_the_purge_listed_the_documents_then_its_row_stays(tmp_path):
+    from backend.claim_purge import purge_claim
+    from backend.ingestion import IngestionService
+    from backend.job_store import SqliteJobStore
+
+    built, jobs = _sqlite(tmp_path), SqliteJobStore(str(tmp_path / "jobs.db"))
+    IngestionService(job_store=jobs).record_result(tenant_id="t", filename="late.txt", content=b"x", claim_id="CLM-1")
+    # Running at the second look only: it started after the first and is finished by the delete.
+    looks = iter([0, 1])
+    jobs.active_jobs_for_claim = lambda *_: next(looks)
+    result = purge_claim(vector_store=built, job_store=jobs, tenant_id="t", claim_id="CLM-1")
+    assert (result.jobs_deleted, result.changed, jobs.count_for_claim("t", "CLM-1")) == (0, True, 1)
+
+
+@pytest.mark.parametrize("documents", [0, 1])
+def test_given_a_hold_that_arrives_before_the_job_rows_go_then_they_stay(tmp_path, documents):
+    from backend.claim_purge import purge_claim
+    from backend.ingestion import IngestionService
+    from backend.job_store import SqliteJobStore
+
+    built, jobs = _sqlite(tmp_path), SqliteJobStore(str(tmp_path / "jobs.db"))
+    IngestionService(job_store=jobs).record_result(tenant_id="t", filename="a.txt", content=b"x", claim_id="CLM-1")
+    for _ in range(documents):
+        built.add_document("a.txt", "txt", 10, "a", _Embedder(), claim_id="CLM-1")
+    path, holds = _holds_that_arrive(tmp_path)
+    guard_store(built, holds)
+    count, looks = jobs.active_jobs_for_claim, []
+
+    def count_then_hold(*args):
+        looks.append(1)
+        if len(looks) == 2:
+            _place_hold(path)
+        return count(*args)
+
+    jobs.active_jobs_for_claim = count_then_hold
+    if documents:
+        result = purge_claim(vector_store=built, job_store=jobs, tenant_id="t", claim_id="CLM-1")
+        assert (result.documents_deleted, result.jobs_deleted, result.held) == (1, 0, True)
+    else:
+        with pytest.raises(LegalHoldError):
+            purge_claim(vector_store=built, job_store=jobs, tenant_id="t", claim_id="CLM-1")
+    assert jobs.count_for_claim("t", "CLM-1") == 1
+
+
+def test_given_a_holds_file_that_cannot_be_read_then_deletes_and_replacements_are_refused(store, tmp_path):
+    store.add_document("r.txt", "txt", 10, "evidence", _Embedder(), claim_id="CLM-1")
+    path, holds = _holds_that_arrive(tmp_path)
+    guard_store(store, holds)
+    path.unlink()
+    with pytest.raises(LegalHoldError, match="cannot be read"):
+        store.delete_document("r.txt", "CLM-1")
+    with pytest.raises(LegalHoldError, match="cannot be read"):
+        store.add_document("r.txt", "txt", 10, "newer", _Embedder(), claim_id="CLM-1")
+    assert store.get_document_content("r.txt", "CLM-1") == "evidence"
+    store.add_document("new.txt", "txt", 10, "a new file replaces nothing", _Embedder(), claim_id="CLM-1")
+
+
+def test_given_a_hold_placed_while_later_documents_are_migrated_then_nothing_is_committed(tmp_path, monkeypatch):
+    import pgvector.psycopg
+    import psycopg
+
+    import pg_migrate
+
+    _sqlite(tmp_path).add_document("r.txt", "txt", 10, "older copy", _Embedder(), claim_id="CLM-1")
+    path, _holds = _holds_that_arrive(tmp_path)
+    monkeypatch.setenv("LEGAL_HOLDS_FILE", str(path))
+    monkeypatch.delenv("TENANTS_FILE", raising=False)
+    conn = _MigrationConn()
+    execute = conn.execute
+
+    def hold_during_the_copy(sql, params=None):
+        if "INSERT INTO child_chunks" in str(sql):
+            _place_hold(path)
+        return execute(sql, params)
+
+    conn.execute = hold_during_the_copy
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: conn)
+    monkeypatch.setattr(pgvector.psycopg, "register_vector", lambda _conn: None)
+    with pytest.raises(SystemExit, match="legal hold"):
+        pg_migrate._migrate("postgresql://fake", "tenant-a", str(tmp_path / "rag.db"), 384)
+    assert "commit" not in conn.finished
+
+
+def _docx_with(tmp_path, change):
+    from docx.oxml import parse_xml
+
+    namespaces = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                  'xmlns:v="urn:schemas-microsoft-com:vml"')
+    document = docx.Document()
+    change(document, lambda xml: parse_xml(xml.replace("<w:p>", f"<w:p {namespaces}>", 1)))
+    document.save(tmp_path / "x.docx")
+    return DocumentParser.parse(str(tmp_path / "x.docx"), "docx")
+
+
+def test_given_a_tracked_move_then_the_moved_text_is_read_once(tmp_path):
+    def change(document, xml):
+        body = document.element.body
+        for tag, author in (("moveFrom", "1"), ("moveTo", "2")):
+            body.insert(0, xml(f'<w:p><w:{tag} w:id="{author}" w:author="a"><w:r><w:t>Pay $900</w:t></w:r></w:{tag}></w:p>'))
+
+    assert _docx_with(tmp_path, change).count("Pay $900") == 1
+
+
+def test_given_a_text_box_in_a_merged_cell_then_each_row_reads_it_once(tmp_path):
+    def change(document, xml):
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 1).text, table.cell(1, 1).text = "Door", "Hood"
+        merged = table.cell(0, 0).merge(table.cell(1, 0))
+        merged._tc.append(xml("<w:p><w:r><w:t>Ace</w:t></w:r><w:r><w:pict><v:shape><v:textbox><w:txbxContent>"
+                              "<w:p><w:r><w:t>BOXED</w:t></w:r></w:p>"
+                              "</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"))
+
+    text = _docx_with(tmp_path, change)
+    assert (text.count("Ace"), text.count("BOXED")) == (2, 2)  # once for each of the two rows
+
+
+def test_given_a_folder_with_no_text_then_batch_import_keeps_the_existing_records(tmp_path, monkeypatch):
+    import ingest_all
+
+    monkeypatch.delenv("LEGAL_HOLDS_FILE", raising=False)
+    folder = tmp_path / "sample_guidelines"
+    folder.mkdir()
+    (folder / "empty.txt").write_text(" ", encoding="utf-8")
+    monkeypatch.setattr(ingest_all, "__file__", str(tmp_path / "ingest_all.py"))
+    monkeypatch.setattr(ingest_all, "SQLiteVectorStore", lambda: pytest.fail("the store was opened"))
+    with pytest.raises(SystemExit, match="Nothing was changed"):
+        ingest_all.ingest_all()
+
+
+def test_given_a_new_run_that_leaves_questions_out_then_the_lost_verdict_is_reported(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "eval"))
+    import compare_runs
+
+    rows = [{"id": f"q{i}", "faithfulness": 0.9} for i in range(10)]
+    old, new = ({"summary": {"model": "m"}, "results": part} for part in (rows, rows[:4]))
+    assert compare_runs.compare(old, new)["unscored"] == ["faithfulness"]
+
+
+def test_given_a_known_flake_whose_teardown_also_breaks_then_the_error_is_novel():
+    from scripts import check_flake
+
+    log = "FAILED tests/test_a.py::test_b - TimeoutError\nERROR tests/test_a.py::test_b - OSError: disk\n"
+    registry = [{"nodeid": "tests/test_a.py::test_b", "signature": "TimeoutError", "reason": "slow"}]
+    result = check_flake.classify(log, registry)
+    assert len(result["known"]) == 1 and [entry["nodeid"] for entry in result["novel"]] == [
+        "ERROR tests/test_a.py::test_b"]
+
+
+@pytest.mark.parametrize("dsn, host", [("hostaddr=192.0.2.10 dbname=x", "192.0.2.10"),
+                                       ("host=db.example hostaddr=192.0.2.10 dbname=x", "db.example")])
+def test_given_a_dsn_with_an_address_then_the_client_tools_connect_to_it(monkeypatch, dsn, host):
+    pytest.importorskip("psycopg")
+    from types import SimpleNamespace
+
+    from scripts import restore_drill
+
+    seen = {}
+    monkeypatch.setattr(restore_drill.subprocess, "run", lambda command, env, **_: (
+        seen.update(command=command, env=env) or SimpleNamespace(returncode=0, stdout=b"")))
+    restore_drill._run(["pg_dump", *restore_drill._connection_args(dsn)], password_dsn=dsn)
+    assert seen["command"][2] == host and seen["env"]["PGHOSTADDR"] == "192.0.2.10"
+
+
+@pytest.mark.parametrize("amount", ["$2 billion", "$2 bn", "$14 M", "$3 hundred"])
+def test_given_an_amount_with_a_scale_the_tool_does_not_read_then_it_is_not_taken_as_dollars(amount):
+    from backend.agentic_router import AgenticRAGRouter
+
+    assert AgenticRAGRouter._amount_after(f"ACV {amount}", "ACV") is None

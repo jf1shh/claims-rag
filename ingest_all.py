@@ -26,6 +26,14 @@ def ingest_all():
              and os.path.isfile(os.path.join(folder_path, f))]
     if not files:
         sys.exit(f"Error: No PDF, DOCX, XLSX or TXT file in '{folder_path}'. Nothing was changed.")
+    texts = {}
+    for filename in files:
+        try:
+            texts[filename] = DocumentParser.parse(os.path.join(folder_path, filename), filename.split('.')[-1].lower())
+        except Exception as e:
+            print(f"   ❌ Error processing '{filename}': {str(e)}")
+    if not any(text.strip() for text in texts.values()):
+        sys.exit(f"Error: No file in '{folder_path}' has any text. Nothing was changed.")
 
     # 1. Initialize Engines
     print("Initializing engines...")
@@ -56,21 +64,19 @@ def ingest_all():
     vector_store._init_db()
     print("Database cleared and schema initialized.")
 
-    print(f"Found {len(files)} files to index inside '{folder_path}'.\n")
+    print(f"Found {len(texts)} files to index inside '{folder_path}'.\n")
 
     total_start = time.time()
 
-    for idx, filename in enumerate(files):
+    for idx, (filename, text) in enumerate(texts.items()):
         file_path = os.path.join(folder_path, filename)
         file_ext = filename.split('.')[-1].lower()
         file_size = os.path.getsize(file_path)
-        print(f"[{idx+1}/{len(files)}] Processing {filename} ({file_size / 1024:.1f} KB)...")
+        print(f"[{idx+1}/{len(texts)}] Processing {filename} ({file_size / 1024:.1f} KB)...")
 
         start = time.time()
 
         try:
-            text = DocumentParser.parse(file_path, file_ext)
-
             if not text.strip():
                 print(f"   ⚠️ Warning: Document '{filename}' is empty, skipping.")
                 continue

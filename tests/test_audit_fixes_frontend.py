@@ -168,6 +168,7 @@ const scenarios = {
   },
   async stopped_before_bytes() {
     await ask('q'); await stop();
+    for (const t of timers.filter(t => t.ms === 5000 && t.on)) { t.on = false; t.f(); await tick(); }
   },
   async two_queries() {
     await ask('q1'); await ask('q2'); await fireFallback();
@@ -203,8 +204,10 @@ const scenarios = {
   async guideline_drop() {
     run('setupDragAndDrop()');
     const { files } = picked('g1.pdf', 'g2.pdf');
-    await Promise.all(document.getElementById('upload-zone').l.drop.map(
-      f => f({ preventDefault() {}, dataTransfer: { files } })));
+    const drops = document.getElementById('upload-zone').l.drop.map(
+      f => f({ preventDefault() {}, dataTransfer: { files } }));
+    files.length = 0;
+    await Promise.all(drops);
     // The first file's timer must not hide the second one's progress bar.
     return { left: '', hiding: timers.filter(t => t.ms === 1500 && t.on).length };
   },
@@ -227,8 +230,14 @@ const scenarios = {
   async upload_drop() {
     run('setupClaimUpload()');
     const files = [{ name: 'f1.pdf' }, { name: 'f2.pdf' }];
-    await Promise.all(document.getElementById('claim-upload-zone').l.drop.map(
-      f => f({ preventDefault() {}, dataTransfer: { files } })));
+    const drops = document.getElementById('claim-upload-zone').l.drop.map(
+      f => f({ preventDefault() {}, dataTransfer: { files } }));
+    files.length = 0;  // a browser may empty the list once the event is over
+    await Promise.all(drops);
+  },
+  async asked_without_a_claim() {
+    run('activeCase = null'); await ask('q'); select('CLM-B');
+    streams[0].final('General answer'); streams[0].end(); await tick();
   },
 };
 
@@ -268,6 +277,12 @@ def test_given_an_answer_after_a_claim_switch_then_it_names_the_claim_it_was_ask
     [answer] = page(scenario)["answers"]
 
     assert answer["tags"] == ["Asked about claim CLM-A"]
+
+
+def test_given_a_question_asked_with_no_claim_open_then_an_answer_shown_in_a_claim_says_so(page):
+    [answer] = page("asked_without_a_claim")["answers"]
+
+    assert answer["tags"] == ["Asked with no claim open"]
 
 
 def test_given_a_completed_stream_then_nothing_extra_is_shown(page):

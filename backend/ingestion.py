@@ -302,7 +302,8 @@ class IngestionService:
         every retry without ever sending a message, and block claim purge.
 
         The queue may have accepted the message all the same. A worker that has
-        claimed the job keeps it, and the error then carries ``blob_in_use``."""
+        claimed the job keeps it, and the error then carries ``blob_in_use``. It does too when the
+        job could not be marked: nobody knows then whether a worker has it."""
         try:
             self._queue.enqueue(_with_trace_context(payload))
         except Exception as error:
@@ -321,6 +322,7 @@ class IngestionService:
                 ):
                     error.blob_in_use = True
             except Exception as exc:  # noqa: BLE001 -- report the queue error, not this one
+                error.blob_in_use = True
                 logger.error("could not mark unqueued job %s failed (%s)", job.job_id, type(exc).__name__)
             raise
 

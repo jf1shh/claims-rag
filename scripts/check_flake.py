@@ -79,19 +79,23 @@ def extract_failed_nodeids(log_text: str) -> list[str]:
     """Pull pytest nodeids out of 'FAILED <nodeid> - ...' and 'ERROR <nodeid> - ...' summary lines.
 
     A summary line with no readable nodeid (a collection error, say) is returned whole: nothing
-    in the registry matches it, so it counts as novel.
+    in the registry matches it, so it counts as novel. So does the ERROR of a test that also
+    FAILED: its teardown broke as well, and a known failure must not hide that.
 
     Deduplicates while preserving first-seen order (a log can repeat the summary
     line, e.g. once inline during the run and once in "short test summary info").
     """
     seen: dict[str, None] = {}
+    kinds: dict[str, set[str]] = {}
     for line in log_text.splitlines():
         match = SUMMARY_LINE_RE.search(line)
         if match:
             rest = match.group(1).rstrip()
             nodeid = NODEID_RE.match(rest)
-            seen.setdefault(nodeid.group(1) if nodeid else rest, None)
-    return list(seen)
+            name = nodeid.group(1) if nodeid else rest
+            seen.setdefault(name, None)
+            kinds.setdefault(name, set()).add(match.group(0).split(" ", 1)[0])
+    return list(seen) + [f"ERROR {name}" for name in seen if len(kinds[name]) > 1]
 
 
 def classify(log_text: str, registry: list[dict]) -> dict:
