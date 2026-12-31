@@ -725,6 +725,19 @@ body {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
+.asked-claim {
+    margin-left: 8px;
+    font-size: 9px;
+    font-weight: 700;
+}
+
+.incomplete-notice {
+    margin-top: 8px;
+    padding: 4px 8px;
+    border-left: 3px solid var(--accent-warning);
+    font-weight: 700;
+}
+
 /* Welcome Card */
 .welcome-card {
     background: #ffffff;

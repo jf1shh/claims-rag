@@ -231,6 +231,11 @@ def collect_answers(rows, *, generator_model, search_fn=None, chat_fn=None, log=
         }
         try:
             result = chat_fn(q["query"], q["claim_id"])
+            # This stage is for the live model's answer. The app's rule-based fallback, or its
+            # "model unavailable" reply, is not one, so the row fails instead of being scored.
+            engine = str(result.get("engine") or "")
+            if "simulated" in engine or engine == "unavailable":
+                raise RuntimeError(f"no live model answer (engine: {engine})")
             item["answer"] = result.get("answer", "")
             contexts = [s["content"] for s in result.get("sources", [])]
             # The LLM is also grounded in the claim dossier markdown injected

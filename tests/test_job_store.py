@@ -91,6 +91,24 @@ def test_given_dupe_key_when_found_then_job_returned(tmp_path):
     assert store.find_by_dedupe_key("tenant-b", "k1") is None
 
 
+def test_given_a_key_prefix_then_the_newest_job_of_that_exact_prefix_is_returned(tmp_path):
+    store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    now = datetime.now(timezone.utc)
+    for job_id, key, age in (
+        ("job_old", "s3:inbound/global/a_1.txt:e1", 3),
+        ("job_new", "s3:inbound/global/a_1.txt:e2", 2),
+        ("job_longer_name", "s3:inbound/global/a_1.txt:x:e3", 1),
+        ("job_other_case", "s3:inbound/global/A_1.txt:e4", 0),
+        ("job_wildcard", "s3:inbound/global/ab1.txt:e5", 0),
+    ):
+        stamp = now - timedelta(hours=age)
+        store.create(_job(job_id=job_id, idempotency_key=key, created_at=stamp, updated_at=stamp))
+
+    assert store.find_latest_by_dedupe_prefix("tenant-a", "s3:inbound/global/a_1.txt:").job_id == "job_new"
+    assert store.find_latest_by_dedupe_prefix("tenant-b", "s3:inbound/global/a_1.txt:") is None
+    assert store.find_latest_by_dedupe_prefix("tenant-a", "s3:inbound/global/missing:") is None
+
+
 def test_given_jobs_then_persist_across_store_instances(tmp_path):
     path = str(tmp_path / "jobs.db")
     SqliteJobStore(path).create(_job(job_id="job_1"))
@@ -187,6 +205,18 @@ def test_given_claim_jobs_when_deleted_then_count_and_removed(tmp_path):
     # Untouched: a different claim and a different tenant with the same claim_id.
     store.get("job_other_claim", "tenant-a")
     store.get("job_other_tenant", "tenant-b")
+
+
+def test_given_a_purge_when_claim_jobs_are_deleted_then_running_newer_and_kept_files_stay(tmp_path):
+    store, cutoff = SqliteJobStore(str(tmp_path / "jobs.db")), datetime.now(timezone.utc)
+    done = {"claim_id": "claim-1", "status": IngestionStatus.indexed, "created_at": cutoff}
+    store.create(_job(job_id="job_gone", **done))
+    store.create(_job(job_id="job_kept_file", filename="kept.txt", **done))
+    store.create(_job(job_id="job_running", **{**done, "status": IngestionStatus.queued}))
+    store.create(_job(job_id="job_newer", **{**done, "created_at": cutoff + timedelta(microseconds=1)}))
+    assert store.delete_for_claim("tenant-a", "claim-1", finished_by=cutoff, keep_files=["kept.txt"]) == 1
+    for job_id in ("job_kept_file", "job_running", "job_newer"):
+        store.get(job_id, "tenant-a")
 
 
 def test_given_no_jobs_for_claim_when_deleted_then_zero(tmp_path):

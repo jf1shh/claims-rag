@@ -10,6 +10,11 @@ from backend.document_limits import CONTENT_TYPES
 logger = logging.getLogger(__name__)
 
 
+class SourceCleanupError(RuntimeError):
+    """The document's row is committed as deleted, but its source bytes could not be removed.
+    A retry of the delete would act on whatever is stored under that name by then."""
+
+
 def source_store(store):
     return store.blob_store or LocalDocumentBlobStore(store.storage_dir)
 

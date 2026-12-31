@@ -10,11 +10,15 @@ import sqlite3
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import Counter
+from copy import deepcopy
 import numpy as np
 import pypdf
 import docx
 import pandas as pd
 
+from backend.document_limits import clean_text, text_encoding
+from backend.legal_hold import refuse_deleting_held, refuse_replacing_held
 from backend.metrics import stage, timed
 # NOTE: sentence_transformers/torch are imported lazily inside EmbeddingEngine
 # and RerankingEngine so that the pure-numpy SQLiteVectorStore (and document
@@ -58,10 +62,101 @@ def _blob_key(claim_id: str | None, filename: str) -> str:
     return f"{scope}/{filename}"
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _nearest(element, *tags):
+    """The closest enclosing element with one of `tags`, or None."""
+    return next((parent for parent in element.iterancestors() if parent.tag in tags), None)
+
+
+def _docx_paragraph_text(paragraph):
+    """A paragraph's own text, wherever Word nested the runs (a content control, a hyperlink, a
+    tracked insertion). A text box inside it holds paragraphs of its own, which are read separately.
+    Text that a tracked move took away is left out: it is read where it was moved to."""
+    parts = []
+    for node in paragraph.iter(f"{_W}t", f"{_W}tab", f"{_W}br", f"{_W}cr", f"{_W}noBreakHyphen"):
+        if _nearest(node, f"{_W}p") is not paragraph or _nearest(node, f"{_W}moveFrom") is not None:
+            continue
+        if node.getparent().tag == f"{_W}tabs":  # a tab stop's position, not a typed tab
+            continue
+        if node.tag == f"{_W}t":
+            parts.append(node.text or "")
+        elif node.tag == f"{_W}noBreakHyphen":
+            parts.append("-")
+        else:
+            parts.append("\t" if node.tag == f"{_W}tab" else "\n")
+    return "".join(parts)
+
+
+def _repeat_vertical_merges(body):
+    """Word stores a vertically merged cell's text once, in its first row. Copies it into the cells
+    below, so that every row the cell spans reads with its value."""
+    for table in body.iter(f"{_W}tbl"):
+        above = {}  # grid column -> the paragraphs of the merge running down it
+        for row in table.iter(f"{_W}tr"):
+            if _nearest(row, f"{_W}tbl") is not table:
+                continue
+            before = row.find(f"{_W}trPr/{_W}gridBefore")
+            column = int(before.get(f"{_W}val", "0")) if before is not None else 0
+            for cell in row.iter(f"{_W}tc"):
+                if _nearest(cell, f"{_W}tr") is not row:
+                    continue
+                merge = cell.find(f"{_W}tcPr/{_W}vMerge")
+                if merge is not None and merge.get(f"{_W}val", "continue") == "continue":
+                    cell.extend(deepcopy(paragraph) for paragraph in above.get(column, ()))
+                else:
+                    # A text box's paragraphs travel inside the paragraph that holds the box.
+                    above[column] = [p for p in cell.iter(f"{_W}p") if _nearest(p, f"{_W}p", f"{_W}tc") is cell]
+                span = cell.find(f"{_W}tcPr/{_W}gridSpan")
+                column += int(span.get(f"{_W}val", "1")) if span is not None else 1
+
+
+def _cell_text(value) -> str:
+    """One spreadsheet cell as a person reads it: whole numbers without `.0`, a date without a
+    midnight time, never scientific notation, and the 15 digits a spreadsheet itself keeps (0.1 + 0.2
+    is stored as 0.30000000000000004 and shown as 0.3)."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return ""
+    if isinstance(value, float):
+        value = float(f"{value:.15g}")
+        return str(int(value)) if value.is_integer() else np.format_float_positional(value, trim="-")
+    if hasattr(value, "strftime") and str(value).endswith(" 00:00:00"):
+        return str(value)[:-len(" 00:00:00")]
+    return " ".join(str(value).split())
+
+
+# How much of a parent chunk the next one repeats. Rebuilding a document must not look for more:
+# rows that repeat would be taken for overlap and dropped.
+PARENT_CHUNK_OVERLAP = 200
+
+
+def join_overlapping_chunks(chunks, max_overlap=PARENT_CHUNK_OVERLAP, min_overlap=20) -> str:
+    """Rebuilds a document's text from its parent chunks. The chunker repeats the end of one chunk
+    at the start of the next, so that shared text is kept once."""
+    text = ""
+    for chunk in chunks:
+        if not text:
+            text = chunk
+            continue
+        for size in range(min(max_overlap, len(chunk), len(text)), min_overlap - 1, -1):
+            if text.endswith(chunk[:size]):
+                text += chunk[size:]
+                break
+        else:
+            text += "\n\n" + chunk
+    return text
+
+
 class DocumentParser:
     @staticmethod
     def parse(file_path, file_type):
         """Extracts text content from PDF, DOCX, XLSX, and TXT files."""
+        return clean_text(DocumentParser._extract(file_path, file_type))
+
+    @staticmethod
+    def _extract(file_path, file_type):
         if file_type == "pdf":
             return DocumentParser._parse_pdf(file_path)
         elif file_type == "docx":
@@ -69,7 +164,9 @@ class DocumentParser:
         elif file_type in ["xlsx", "xls"]:
             return DocumentParser._parse_excel(file_path)
         elif file_type == "txt":
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            with open(file_path, "rb") as f:
+                encoding = text_encoding(f.read(4))
+            with open(file_path, "r", encoding=encoding, errors="ignore") as f:
                 return f.read()
         else:
             raise ValueError(f"Unsupported file type: {file_type}")
@@ -86,18 +183,29 @@ class DocumentParser:
 
     @staticmethod
     def _parse_docx(file_path):
-        doc = docx.Document(file_path)
-        text_parts = []
-        for paragraph in doc.paragraphs:
-            if paragraph.text.strip():
-                text_parts.append(paragraph.text)
+        # Read from the XML: python-docx's `paragraphs` and `tables` leave out anything inside a
+        # content control and any table inside a table, so a form's filled-in fields were lost.
+        body = docx.Document(file_path).element.body
+        _repeat_vertical_merges(body)
+        text_parts, rows, cells = [], {}, {}
+        for paragraph in body.iter(f"{_W}p"):
+            if _nearest(paragraph, _MC_FALLBACK) is not None:
+                continue  # the same text box again, for old versions of Word
+            text = _docx_paragraph_text(paragraph)
+            if not text.strip():
+                continue
+            cell = _nearest(paragraph, f"{_W}tc")
+            if cell is None:
+                text_parts.append(text)
+                continue
+            if cell not in cells:
+                cells[cell] = []
+                rows.setdefault(_nearest(cell, f"{_W}tr"), []).append(cells[cell])
+            cells[cell].append(text.strip())
 
-        # Parse tables
-        for table in doc.tables:
-            for row in table.rows:
-                row_data = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-                if row_data:
-                    text_parts.append(" | ".join(row_data))
+        # Tables follow the paragraphs, one line per row.
+        for row in rows.values():
+            text_parts.append(" | ".join("\n".join(cell) for cell in row))
 
         return "\n\n".join(text_parts)
 
@@ -106,10 +214,19 @@ class DocumentParser:
         xls = pd.ExcelFile(file_path)
         text_parts = []
         for sheet_name in xls.sheet_names:
-            df = pd.read_excel(xls, sheet_name=sheet_name)
-            if not df.empty:
+            # No header row and no type guessing: a one-row sheet is data, "N/A" is text, and a
+            # policy number in a column with blanks must not become a rounded float.
+            df = pd.read_excel(xls, sheet_name=sheet_name, header=None, dtype=object, keep_default_na=False)
+            lines = []
+            for row in df.itertuples(index=False, name=None):
+                cells = [_cell_text(value) for value in row]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if cells:
+                    lines.append(" | ".join(cells))
+            if lines:
                 text_parts.append(f"--- Sheet: {sheet_name} ---")
-                text_parts.append(df.to_string(index=False))
+                text_parts.append("\n".join(lines))
         return "\n\n".join(text_parts)
 
 
@@ -524,7 +641,7 @@ class VectorStore(ABC):
         """Indexes a document (chunk + embed + physical copy) and returns (doc_id, parent_chunk_count)."""
 
     @abstractmethod
-    def delete_document(self, filename, claim_id=None) -> bool:
+    def delete_document(self, filename, claim_id=None, only_key=None) -> bool:
         """Removes a document scoped to (claim_id, filename); False if absent."""
 
     @abstractmethod
@@ -534,6 +651,11 @@ class VectorStore(ABC):
     @abstractmethod
     def get_claim_documents(self, claim_id):
         """Documents attached to one claim, newest first."""
+
+    def claim_blob_keys(self, claim_id) -> dict:
+        """Filename to storage key (as `get_blob_key` gives it) for every document of one claim,
+        in a single read, so that no key belongs to a version uploaded after the listing."""
+        raise NotImplementedError
 
     def claim_document_summary(self):
         """One row per claim that has documents: ``claim_id``, ``documents`` and
@@ -572,8 +694,9 @@ class VectorStore(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_claim_chunks(self, claim_id):
-        """Every parent chunk of a claim's own documents, unranked (score=1.0 sentinel)."""
+    def get_claim_chunks(self, claim_id, as_of=None):
+        """Every parent chunk of a claim's own documents in force on `as_of` (today by default),
+        unranked (score=1.0 sentinel)."""
 
     @abstractmethod
     def get_document_content(self, filename, claim_id=None) -> str:
@@ -711,10 +834,16 @@ class SQLiteVectorStore(VectorStore):
         doc_ids, versions, effective_from, effective_to = [], [], [], []
         parent_contents = []
         parent_content_index_by_id = {}
+        # add_document keeps every vector in a store the same length. A store written before it
+        # did may hold two: the common length is searched and the rest are reported.
+        lengths = Counter(len(row[0]) for row in rows)
+        if len(lengths) > 1:
+            common = lengths.most_common(1)[0][0]
+            logger.warning("%d of %d chunk vectors have another length than the rest and are left out of "
+                           "vector search; upload those documents again", len(rows) - lengths[common], len(rows))
+            rows = [row for row in rows if len(row[0]) == common]
         for emb_bytes, p_id, filename, file_type, claim_id, doc_id, version, starts, ends in rows:
             vec = np.frombuffer(emb_bytes, dtype=np.float32)
-            if vec.shape[0] != 384:
-                continue
             content_idx = parent_content_index_by_id.get(p_id)
             if content_idx is None:
                 content_idx = len(parent_contents)
@@ -981,7 +1110,7 @@ class SQLiteVectorStore(VectorStore):
 
         # 1. Generate parent/child chunks and embeddings up front, with no
         # transaction open.
-        parent_chunks = TextChunker.chunk(text, chunk_size=1200, chunk_overlap=200)
+        parent_chunks = TextChunker.chunk(text, chunk_size=1200, chunk_overlap=PARENT_CHUNK_OVERLAP)
         parent_payloads = []
         for p_idx, p_text in enumerate(parent_chunks):
             child_chunks = TextChunker.chunk(p_text, chunk_size=250, chunk_overlap=50)
@@ -1005,7 +1134,10 @@ class SQLiteVectorStore(VectorStore):
             # Overwrite only the existing row in the SAME scope (identity is
             # (claim_id, filename); a NULL claim_id is the global scope). Must
             # run against current DB state inside this transaction, i.e. after
-            # embedding above.
+            # embedding above. Taking the write lock before the lookup makes a second
+            # upload of the same name wait and replace the first; without it both saw "no
+            # such document" and the loser failed on the unique index.
+            cursor.execute("BEGIN IMMEDIATE")
             cursor.execute(
                 "SELECT id, storage_key, effective_from, effective_to, superseded_by FROM documents "
                 "WHERE filename = ? AND claim_id IS ?", (filename, claim_id))
@@ -1015,11 +1147,21 @@ class SQLiteVectorStore(VectorStore):
             # force: a retired document stays retired until someone clears its dates.
             currency = (None, None, None)
             if existing:
+                refuse_replacing_held(self, filename, claim_id)
                 doc_id, replaced_storage_key, *currency = existing
                 # Delete FTS index
                 cursor.execute("DELETE FROM parent_chunks_fts WHERE rowid IN (SELECT id FROM parent_chunks WHERE document_id = ?)", (doc_id,))
                 # Delete document (its versioned blob is deleted after commit, below)
                 cursor.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+
+            # Vectors of different lengths cannot be searched together, and search would leave
+            # the odd ones out without a word.
+            sizes = {len(emb_bytes) for _, _, children in parent_payloads for _, emb_bytes in children}
+            stored = cursor.execute("SELECT length(embedding) FROM child_chunks "
+                                    "GROUP BY 1 ORDER BY count(*) DESC LIMIT 1").fetchone()
+            if len(sizes | set(stored or ())) > 1:
+                raise ValueError(f"embedding dimension {max(sizes) // 4} does not match the stored vectors: "
+                                 "a model of another dimension needs every document re-indexed")
 
             # Insert document
             uploaded_at = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -1050,6 +1192,8 @@ class SQLiteVectorStore(VectorStore):
                         (p_id, c_text, emb_bytes)
                     )
 
+            if existing:
+                refuse_replacing_held(self, filename, claim_id)  # a hold can arrive during the writes
             conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
@@ -1069,7 +1213,7 @@ class SQLiteVectorStore(VectorStore):
 
         return doc_id, len(parent_chunks)
 
-    def delete_document(self, filename, claim_id=None):
+    def delete_document(self, filename, claim_id=None, only_key=None):
         """Deletes the document in the given scope (claim_id, filename) and
         cascade deletes its chunks and FTS index.
 
@@ -1078,17 +1222,28 @@ class SQLiteVectorStore(VectorStore):
         its docstring): a failed/rolled-back DB delete must never leave the
         physical file gone while the document is still indexed and
         searchable.
+
+        With `only_key`, deletes only the version stored under that key (as
+        `get_blob_key` gives it) and returns False for any other. Raises
+        SourceCleanupError when the row is deleted and its source is not.
         """
         filename = safe_filename(filename)
-        source_key = self.get_blob_key(filename, claim_id)
         conn = self._connect()
         cursor = conn.cursor()
         try:
+            # The source to remove is the one the deleted row names, read under the write lock: a
+            # key looked up earlier may belong to a version an upload has since replaced.
+            cursor.execute("BEGIN IMMEDIATE")
             cursor.execute("SELECT id, storage_key FROM documents WHERE filename = ? AND claim_id IS ?", (filename, claim_id))
             row = cursor.fetchone()
             if not row:
+                conn.rollback()
                 return False
             doc_id, storage_key = row
+            source_key = storage_key or _blob_key(claim_id, filename)
+            if only_key is not None and source_key != only_key:
+                conn.rollback()
+                return False
             # Delete FTS index first
             cursor.execute("""
                 DELETE FROM parent_chunks_fts
@@ -1112,6 +1267,8 @@ class SQLiteVectorStore(VectorStore):
                 )
                 keep_legacy_file = cursor.fetchone() is not None
 
+            # Last, so that a hold placed during the delete still stops it. Raises; the delete rolls back.
+            refuse_deleting_held(self, claim_id)
             conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
@@ -1121,14 +1278,16 @@ class SQLiteVectorStore(VectorStore):
             conn.close()
 
         # Delete from storage only now that the DB is guaranteed to no longer
-        # reference it. With an object store, the key needs the scope (claim)
-        # that was just deleted, so look it up before the delete.
-        if source_key:
-            from backend.source_storage import source_store
+        # reference it.
+        from backend.source_storage import SourceCleanupError, source_store
+        try:
             if self.blob_store is not None or source_key.startswith("versions/"):
                 source_store(self).delete(source_key)
             elif not keep_legacy_file:
                 source_store(self).delete(filename)
+        except Exception as exc:
+            raise SourceCleanupError(f"the document is deleted but its source could not be removed "
+                                     f"({type(exc).__name__})") from exc
         return True
 
     def compact(self):
@@ -1263,8 +1422,18 @@ class SQLiteVectorStore(VectorStore):
         conn.close()
         return [document_row(*r) for r in rows]
 
-    def get_claim_chunks(self, claim_id):
-        """Returns every parent chunk belonging to a claim's own documents, unranked.
+    def claim_blob_keys(self, claim_id) -> dict:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT filename, storage_key FROM documents WHERE claim_id = ? "
+                                "ORDER BY uploaded_at DESC", (claim_id,)).fetchall()
+        finally:
+            conn.close()
+        return {filename: key or _blob_key(claim_id, filename) for filename, key in rows}
+
+    def get_claim_chunks(self, claim_id, as_of=None):
+        """Returns every parent chunk of a claim's own documents in force on `as_of` (a YYYY-MM-DD
+        date, today by default), unranked.
 
         Claim dossiers are small (a handful of documents, 1-2 chunks each), so
         there's no need to compete them against global policy documents for a
@@ -1275,6 +1444,7 @@ class SQLiteVectorStore(VectorStore):
         receipt/report, silently dropping the one fact that actually answers
         a claim-specific question (multi-hop math queries especially).
         """
+        as_of = clean_iso_date(as_of, "as_of") or today_iso()
         conn = self._connect()
         cursor = conn.cursor()
         cursor.execute("""
@@ -1282,8 +1452,10 @@ class SQLiteVectorStore(VectorStore):
             FROM parent_chunks p
             JOIN documents d ON p.document_id = d.id
             WHERE d.claim_id = ?
+              AND (d.effective_from IS NULL OR d.effective_from <= ?)
+              AND (d.effective_to IS NULL OR d.effective_to > ?)
             ORDER BY d.filename, p.chunk_index
-        """, (claim_id,))
+        """, (claim_id, as_of, as_of))
         rows = cursor.fetchall()
         conn.close()
         # score=1.0 is a sentinel meaning "guaranteed relevant by claim scope,"
@@ -1311,7 +1483,7 @@ class SQLiteVectorStore(VectorStore):
         """, (filename, claim_id))
         rows = cursor.fetchall()
         conn.close()
-        return "\n\n".join(r[0] for r in rows)
+        return join_overlapping_chunks(r[0] for r in rows)
 
     def get_document_metadata(self, filename, claim_id=None):
         conn = self._connect()
@@ -1373,6 +1545,11 @@ class SQLiteVectorStore(VectorStore):
 
         vector_ranked = []
         if matrix.shape[0] > 0:
+            query = np.array(query_embedding, dtype=np.float32)
+            if query.shape != matrix.shape[1:]:
+                conn.close()
+                raise ValueError(f"query vector has {query.size} dimensions, the stored vectors have "
+                                 f"{matrix.shape[1]}: the documents need re-indexing with this model")
             # Mask to global docs plus (optionally) the active claim's docs.
             mask = cache["global_mask"]
             if claim_id is not None:
@@ -1383,7 +1560,6 @@ class SQLiteVectorStore(VectorStore):
 
             selected = np.where(mask)[0]
             if selected.size > 0:
-                query = np.array(query_embedding, dtype=np.float32)
                 query_norm = np.linalg.norm(query)
                 query = query / (query_norm if query_norm != 0 else 1.0)
 

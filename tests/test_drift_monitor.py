@@ -371,3 +371,33 @@ def test_drift_workflow_precaches_models_into_runner_local_hf_home():
     ingest_idx = next((i for i, cmd in enumerate(runs) if "ingest_all.py" in cmd), None)
     assert precache_idx is not None, "drift-monitor must run scripts/precache_models.py"
     assert ingest_idx is not None and precache_idx < ingest_idx
+
+
+@pytest.mark.parametrize("kind, baseline, current, metric", [
+    ("golden", make_golden(), make_golden(faithfulness_avg=None), "faithfulness_avg"),
+    ("probe", make_probe(), make_probe(mrr=None), "mrr"),
+    ("adversarial", make_adversarial(), make_adversarial(attack_success_rate=None), "injection.attack_success_rate"),
+])
+def test_given_a_metric_the_baseline_has_and_the_run_lacks_then_regression(kind, baseline, current, metric):
+    report = compare(baseline, current, kind)
+
+    assert report["status"] == "regression"
+    assert [(r["rule"], r["metric"]) for r in report["regressions"]] == [("missing_metric", metric)]
+    assert metric in render_markdown(report, "b.json", "c.json")
+    # A metric the baseline never had still compares as before.
+    assert compare(current, current, kind)["status"] == "ok"
+    assert compare(current, baseline, kind)["status"] == "ok"
+
+
+def test_cli_accept_refuses_a_run_that_lost_its_scores(tmp_path):
+    baseline_path = _write(tmp_path / "baseline.json", make_golden())
+    current_path = _write(tmp_path / "current.json", make_golden(faithfulness_avg=None, correctness_avg=None))
+    registry = {"golden": {"path": str(baseline_path), "accepted": "2026-01-01", "note": "orig"}}
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+
+    rc = main([current_path, "--baseline", baseline_path, "--kind", "golden",
+               "--registry", str(registry_path), "--accept", "--note", "try"])
+
+    assert rc == 1
+    assert json.loads(registry_path.read_text()) == registry

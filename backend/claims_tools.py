@@ -175,10 +175,21 @@ def money(value: Any) -> Decimal:
         return value
     if isinstance(value, (int, float)):
         return Decimal(str(value))
-    match = re.search(r"-?[\d,]+(?:\.\d+)?", str(value))
+    text = str(value).strip()
+    # The amount starts at a digit, so a comma in free text ("TBD, pending") is a ValueError here.
+    match = re.search(r"-?(?:\d[\d,]*(?:\.\d+)?|(?<!\w)\.\d+)", text)
     if not match:
         raise ValueError(f"no amount in {value!r}")
-    return Decimal(match.group(0).replace(",", ""))
+    if re.match(r"[\s)]*(?:k|m|mm|mil|bn|grand|hundred|thousand|million|billion)\b", text[match.end():], re.IGNORECASE):
+        raise ValueError(f"shortened amount in {value!r}")  # "$14k" must not be read as $14
+    amount = Decimal(match.group(0).replace(",", ""))
+    # A credit keeps its sign: "-$200.00" (what fmt writes), "- $200" and the accounting form "($200)".
+    # A dash after other words ("Estimate - $500") is a separator.
+    prefix = text[:match.start()]
+    credit = (re.search(r"(?<![\w)])-\$\s*$", prefix)
+              or re.fullmatch(r"-\s*\$?\s*", prefix)
+              or re.match(r"\$?\s*\(\s*\$?\s*(?:\d[\d,]*(?:\.\d+)?|\.\d+)\s*\)\s*(?:/|$)", text))
+    return -amount if credit and amount > 0 else amount
 
 
 def fmt(amount: Decimal) -> str:
@@ -989,25 +1000,40 @@ def _chronology_check(reported: Optional[str], policy: Dict[str, Any]) -> Dict[s
                        f"{SIU_CHRONOLOGY_DAYS} days", "source": FRAUD_SOP, "section": "2. Red Flags Checklist"}
 
 
+_LOSS_TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?")
+
+
 def _paper_accident_check(loss_time: Optional[str], scene: Dict[str, Any]) -> Dict[str, Any]:
-    single_vehicle = bool(scene.get("single_vehicle"))
-    remote = bool(scene.get("remote"))
-    police_report = scene.get("police_report")
-    witnesses = list(scene.get("witnesses") or [])
+    # None means the record does not say. A police_report key holding None says there is no report.
+    single_vehicle = scene.get("single_vehicle") if isinstance(scene.get("single_vehicle"), bool) else None
+    remote = scene.get("remote") if isinstance(scene.get("remote"), bool) else None
+    no_report = scene["police_report"] is None if "police_report" in scene else None
+    witnesses = scene.get("witnesses")
+    no_witness = not witnesses if isinstance(witnesses, (list, tuple)) else None
     hours_note = (f"late night is taken here as {SIU_LATE_NIGHT_START}:00-0{SIU_LATE_NIGHT_END}:00; the SOP "
                   "itself does not define the hours")
     known = {"single-vehicle": single_vehicle, "remote area": remote,
-             "no police report": police_report is None, "no independent witness": not witnesses}
-    failed = [label for label, ok in known.items() if not ok]
+             "no police report": no_report, "no independent witness": no_witness}
+    failed = [label for label, ok in known.items() if ok is False]
     if failed:
         return {"indicator": "paper_accident", "result": "absent",
                 "detail": f"not a paper-accident pattern: {', '.join(failed)} not met; {hours_note}",
                 "source": FRAUD_SOP, "section": "2. Red Flags Checklist"}
+    unknown = [label for label, ok in known.items() if ok is None]
+    if unknown:
+        return {"indicator": "paper_accident", "result": "missing",
+                "detail": f"not checkable: the record does not say whether these apply: {', '.join(unknown)}; "
+                          f"{hours_note}", "source": DOSSIER, "section": None}
     if loss_time is None:
         return {"indicator": "paper_accident", "result": "missing",
                 "detail": "single-vehicle, remote, no police report, no witness, but the time of loss is "
                            f"not on file to check late night; {hours_note}", "source": DOSSIER, "section": None}
-    hour = int(loss_time.split(":")[0])
+    clock = _LOSS_TIME_RE.fullmatch(str(loss_time).strip())
+    if not clock:
+        return {"indicator": "paper_accident", "result": "missing",
+                "detail": "single-vehicle, remote, no police report, no witness, but the time of loss on file "
+                          f"is not a 24-hour HH:MM time; {hours_note}", "source": DOSSIER, "section": None}
+    hour = int(clock.group(1))
     late_night = hour >= SIU_LATE_NIGHT_START or hour < SIU_LATE_NIGHT_END
     if late_night:
         return {"indicator": "paper_accident", "result": "present",
@@ -1034,6 +1060,10 @@ def _pre_existing_damage_check(estimate: List[Dict[str, Any]], findings: List[Di
                 "; the SOP's condition is damage that does not match the direction of force, which this "
                 "cannot compute", "source": "; ".join(dict.fromkeys(src for _, src in hits)),
                 "section": "2. Red Flags Checklist"}
+    if not estimate:
+        return {"indicator": "pre_existing_damage", "result": "missing",
+                "detail": "not checkable: no estimate lines or dossier finding on file", "source": DOSSIER,
+                "section": None}
     return {"indicator": "pre_existing_damage", "result": "absent",
             "detail": "no estimate line or dossier finding of rust, corrosion, an old dent, or damage "
                        "predating the loss", "source": FRAUD_SOP, "section": "2. Red Flags Checklist"}

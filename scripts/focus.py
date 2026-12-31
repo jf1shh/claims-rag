@@ -13,8 +13,12 @@ CACHE = ROOT / ".cache" / "feedback"
 
 
 def snapshot(root):
-    paths = list(root.glob("*.py")) + list(root.glob("requirements*.txt"))
-    paths += [root / name for name in ("pytest.ini", "pyproject.toml", "run", "run.ps1", "run.bat")]
+    paths = list(root.glob("*.py")) + list(root.glob("requirements*.txt")) + list(root.glob("*.md"))
+    paths += [root / name for name in ("pytest.ini", "pyproject.toml", "run", "run.ps1", "run.bat",
+                                       "Dockerfile", "docker-compose.yml", ".dockerignore", ".env.example", "alembic.ini")]
+    # Tests read deployment files, documentation and workflows as text, whatever the suffix.
+    for area in ("deploy", "docs", ".github"):
+        paths.extend((root / area).rglob("*"))
     for area in ("backend", "tests", "scripts", "eval", "alembic", "frontend"):
         paths.extend(p for p in (root / area).rglob("*") if p.suffix in {
             ".py", ".js", ".html", ".css", ".yaml", ".yml", ".json", ".sql", ".toml"

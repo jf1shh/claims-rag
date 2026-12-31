@@ -22,8 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def _check_archives(archives, tenant_id: str, live: dict) -> dict:
-    """Archives must verify, link up, belong to the tenant and end where the live log starts."""
+def _check_archives(archives, tenant_id: str, live: dict, hash_at) -> dict:
+    """Archives must verify, link up, belong to the tenant and end where the live log starts.
+
+    `hash_at(position)` is the sink's: the count alone does not tie the archives to the live
+    log, because a rewritten archive set with as many events is consistent with itself."""
     from backend.audit_archive import verify_history
 
     history = verify_history(archives)
@@ -35,9 +38,29 @@ def _check_archives(archives, tenant_id: str, live: dict) -> dict:
     if history["events_archived"] != live.get("archived_events", 0):
         return {**extra, "ok": False,
                 "reason": "the archives do not end where the live log starts (an archive is missing, or was not pruned)"}
+    if hash_at(history["events_archived"]) != history["head_hash"]:
+        return {**extra, "ok": False,
+                "reason": "the archives do not end at the live log's checkpoint hash (an archive was changed or replaced)"}
     if not live["ok"]:
         return extra
     return {**extra, "full_history_verified": history["from_first_event"]}
+
+
+def _check_recorded_head(args, hash_at, archived: int) -> str | None:
+    """Why the head recorded at `args.expect_events` cannot be confirmed, or None when it can.
+
+    The table only answers for archived positions where an archive ended. The rest come from the
+    archive files, which the caller has already verified against the live log."""
+    anchored = hash_at(args.expect_events)
+    if anchored is None and args.expect_events <= archived:
+        from backend.audit_archive import hash_in_archives
+
+        anchored = hash_in_archives(args.archive, args.expect_events)
+        if anchored is None:
+            return "the recorded position is in the archived part of the log; pass the archive that holds it with --archive"
+    if anchored != args.expect_head:
+        return "recorded head is no longer in the chain (events removed or rewritten)"
+    return None
 
 
 def main(argv=None) -> int:
@@ -62,16 +85,14 @@ def main(argv=None) -> int:
     try:
         sink = _build_audit_sink(settings, pool)
         result = sink.verify_chain()
-        if result["ok"] and args.expect_events is not None:
-            anchored = sink.hash_at(args.expect_events)
-            if anchored != args.expect_head:
-                result = {
-                    **result,
-                    "ok": False,
-                    "reason": "recorded head is no longer in the chain (events removed or rewritten)",
-                }
         if args.archive:
-            result = {**result, **_check_archives(args.archive, settings.tenant_id, result)}
+            result = {**result, **_check_archives(args.archive, settings.tenant_id, result, sink.hash_at)}
+        if result["ok"] and args.expect_events is not None:
+            reason = _check_recorded_head(args, sink.hash_at, result.get("archived_events", 0))
+            if reason:
+                result = {**result, "ok": False, "reason": reason}
+                if args.archive:
+                    result["full_history_verified"] = False
         print(json.dumps({"tenant_id": settings.tenant_id, **result}, sort_keys=True))
         return 0 if result["ok"] else 1
     finally:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from backend.ingestion import IngestionJob, IngestionStatus
 
@@ -131,6 +132,22 @@ class SqliteJobStore:
             conn.close()
         return _row_to_job(row) if row else None
 
+    def find_latest_by_dedupe_prefix(self, tenant_id: str, prefix: str) -> IngestionJob | None:
+        """Newest job whose dedupe key is ``prefix`` followed by one more
+        ":"-free part: for the S3-event flow, the newest job for a blob key
+        whatever the etag. ``substr`` rather than LIKE, which ignores case
+        here and would read "%" and "_" in a file name as wildcards."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM ingestion_jobs WHERE tenant_id = ? AND substr(idempotency_key, 1, ?) = ? "
+                "AND instr(substr(idempotency_key, ?), ':') = 0 ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, len(prefix), prefix, len(prefix) + 1),
+            ).fetchone()
+        finally:
+            conn.close()
+        return _row_to_job(row) if row else None
+
     # -- writes ----------------------------------------------------------- #
 
     def create(self, job: IngestionJob) -> IngestionJob:
@@ -185,6 +202,33 @@ class SqliteJobStore:
         finally:
             conn.close()
         return self.get(job_id, tenant_id)
+
+    def fail_if_unclaimed(
+        self, job_id: str, tenant_id: str, error_code: str, error_message: str, lease_seconds: float,
+        claim_token: str | None = None, now: datetime | None = None,
+    ) -> bool:
+        """Marks a job failed only while it is still ``queued`` and no claim on it
+        is live, in one statement, so a result another worker wrote is never
+        overwritten. A claim held under ``claim_token`` is the caller's own and
+        does not count. Returns whether the job was changed."""
+        now = now or datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=lease_seconds)).isoformat()
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                """
+                UPDATE ingestion_jobs
+                SET status = ?, progress = 0, error_code = ?, error_message = ?, updated_at = ?
+                WHERE job_id = ? AND tenant_id = ? AND status = ?
+                  AND (claimed_at IS NULL OR claimed_at = '' OR claimed_at < ? OR claim_token = ?)
+                """,
+                (IngestionStatus.failed.value, error_code, error_message, now.isoformat(), job_id, tenant_id,
+                 IngestionStatus.queued.value, cutoff, claim_token),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return cursor.rowcount > 0
 
     def claim(
         self, job_id: str, tenant_id: str, claim_token: str, lease_seconds: float, now: datetime | None = None
@@ -265,16 +309,22 @@ class SqliteJobStore:
             conn.close()
         return row[0]
 
-    def delete_for_claim(self, tenant_id: str, claim_id: str) -> int:
-        """Deletes every job row for this (tenant, claim). Returns the count
-        deleted. Called only after ``active_jobs_for_claim`` confirms nothing
-        is in flight."""
+    def delete_for_claim(
+        self, tenant_id: str, claim_id: str, *, finished_by: datetime | None = None, keep_files: Sequence[str] = (),
+    ) -> int:
+        """Deletes the job rows of this (tenant, claim) and returns the count.
+
+        With ``finished_by``, a row stays when its job is still running, was
+        created after that time, or is for one of ``keep_files``: a claim purge
+        must not remove the record of an upload that arrived while it ran."""
+        query, params = "DELETE FROM ingestion_jobs WHERE tenant_id = ? AND claim_id IS ?", [tenant_id, claim_id]
+        if finished_by is not None:
+            query += (f" AND created_at <= ? AND status IN ({','.join('?' * len(_TERMINAL_STATUSES))})"
+                      " AND filename NOT IN (SELECT value FROM json_each(?))")
+            params += [finished_by.isoformat(), *_TERMINAL_STATUSES, json.dumps(list(keep_files))]
         conn = self._connect()
         try:
-            cursor = conn.execute(
-                "DELETE FROM ingestion_jobs WHERE tenant_id = ? AND claim_id IS ?",
-                (tenant_id, claim_id),
-            )
+            cursor = conn.execute(query, params)
             conn.commit()
         finally:
             conn.close()

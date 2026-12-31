@@ -328,12 +328,8 @@ function setupDragAndDrop() {
         }, false);
     });
 
-    uploadZone.addEventListener('drop', (e) => {
-        const dt = e.dataTransfer;
-        const files = dt.files;
-        if (files.length > 0) {
-            handleFileUpload(files[0]);
-        }
+    uploadZone.addEventListener('drop', async (e) => {
+        for (const file of Array.from(e.dataTransfer.files)) await handleFileUpload(file);
     });
 }
 
@@ -342,11 +338,35 @@ function setupBrowseButton() {
         fileInput.click();
     });
     
-    fileInput.addEventListener('change', (e) => {
-        if (e.target.files.length > 0) {
-            handleFileUpload(e.target.files[0]);
-        }
+    fileInput.addEventListener('change', async (e) => {
+        for (const file of takeFiles(e.target)) await handleFileUpload(file);
     });
+}
+
+// The files picked in an input, which is then cleared: a browser reports no change
+// when the same file is picked again. Clearing it empties `input.files`, so they are copied.
+function takeFiles(input) {
+    const files = Array.from(input.files || []);
+    input.value = '';
+    return files;
+}
+
+let uploadHideTimer = null;
+let latestUpload = 0;
+
+// Moves the bar for the upload that started last; an older one must not overwrite it.
+function showUploadProgress(upload, percent, status) {
+    if (upload !== latestUpload) return;
+    uploadProgressFill.style.width = `${percent}%`;
+    if (status) uploadProgressStatus.innerText = status;
+}
+
+// Leaves the finished bar up for a moment. The bar belongs to the upload that started last.
+function hideUploadProgressSoon(upload) {
+    if (upload !== latestUpload) return;
+    uploadHideTimer = setTimeout(() => {
+        uploadProgressContainer.style.display = 'none';
+    }, 1500);
 }
 
 async function handleFileUpload(file) {
@@ -357,16 +377,17 @@ async function handleFileUpload(file) {
     }
 
     // Reset upload UI
+    const upload = ++latestUpload;
+    clearTimeout(uploadHideTimer);
     uploadProgressContainer.style.display = 'block';
-    uploadProgressFill.style.width = '0%';
-    uploadProgressStatus.innerText = 'Extracting and parsing text...';
+    showUploadProgress(upload, 0, 'Extracting and parsing text...');
     
     // Simulate UI progress
     let prog = 0;
     const interval = setInterval(() => {
         if (prog < 90) {
             prog += 10;
-            uploadProgressFill.style.width = `${prog}%`;
+            showUploadProgress(upload, prog);
         }
     }, 200);
 
@@ -395,16 +416,13 @@ async function handleFileUpload(file) {
         // GET /api/jobs/{id} so the progress bar reflects real pipeline state
         // (queued -> parsing -> embedding -> indexed) instead of a simulation.
         if (result.job_id && result.status && result.status !== 'indexed') {
-            await pollIngestionJob(result.job_id, file.name);
-            setTimeout(() => {
-                uploadProgressContainer.style.display = 'none';
-            }, 1500);
+            await pollIngestionJob(result.job_id, file.name, null, upload);
+            hideUploadProgressSoon(upload);
             await fetchDocuments();
             return;
         }
         
-        uploadProgressFill.style.width = '100%';
-        uploadProgressStatus.innerText = 'Indexing complete!';
+        showUploadProgress(upload, 100, 'Indexing complete!');
         
         if (result.steps) {
             logSystemEvent(`Document parsed successfully in ${result.steps.parsing_ms}ms`, 'success');
@@ -412,15 +430,12 @@ async function handleFileUpload(file) {
             logSystemEvent(`Ingestion complete for ${file.name}. Total time: ${result.total_time_ms}ms`, 'success');
         }
         
-        setTimeout(() => {
-            uploadProgressContainer.style.display = 'none';
-        }, 1500);
-
+        hideUploadProgressSoon(upload);
         await fetchDocuments();
         
     } catch (error) {
         clearInterval(interval);
-        uploadProgressContainer.style.display = 'none';
+        if (upload === latestUpload) uploadProgressContainer.style.display = 'none';
         logSystemEvent(`Ingestion failed for ${file.name}: ${error.message}`, 'error');
         alert(`Failed to ingest document: ${error.message}`);
     }
@@ -567,13 +582,17 @@ chatForm.addEventListener('submit', async (e) => {
     logSystemEvent(`Processing query: "${query}"`);
     logSystemEvent(`Target LLM: ${currentEngine.toUpperCase()}`);
 
+    // Fixed at send time: the user can switch claim or engine while this runs,
+    // and the request (and any fallback) must stay the one that was asked.
+    const request = { query, claimId: activeCase ? activeCase.id : null, engine: currentEngine };
+
     // Simulated mode has no token stream to relay (the backend collapses it
     // to a single "final" SSE event anyway -- see run_query_stream), so it
     // isn't worth the extra round trip; every other engine streams.
-    if (currentEngine === 'simulated') {
-        await sendJsonQuery(query);
+    if (request.engine === 'simulated') {
+        await sendJsonQuery(request);
     } else {
-        await sendStreamingQuery(query);
+        await sendStreamingQuery(request);
     }
 });
 
@@ -605,7 +624,7 @@ function logChatPipeline(query, result) {
 // JSON /api/chat path (Phase 4-era, unchanged behavior): used for the
 // simulated engine, and as the streaming path's fallback when the SSE
 // connection can't be established or fails before any tokens arrive.
-async function sendJsonQuery(query) {
+async function sendJsonQuery({ query, claimId, engine }) {
     const loadingMessageId = addLoadingBubble();
     try {
         const response = await apiFetch('/api/chat', {
@@ -613,8 +632,8 @@ async function sendJsonQuery(query) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 query: query,
-                engine: currentEngine,
-                claim_id: activeCase ? activeCase.id : null
+                engine: engine,
+                claim_id: claimId
             })
         });
 
@@ -627,13 +646,13 @@ async function sendJsonQuery(query) {
 
         // Remove loading bubble and append result
         removeLoadingBubble(loadingMessageId);
-        addMessageBubble('assistant', result.answer, result.sources, result.engine);
+        noteAskedClaim(addMessageBubble('assistant', result.answer, result.sources, result.engine), claimId);
         logChatPipeline(query, result);
 
     } catch (error) {
         console.error('Error during chat query:', error);
         removeLoadingBubble(loadingMessageId);
-        addMessageBubble('assistant', `⚠️ **Error processing query:** ${error.message}. Please verify the backend and chosen LLM server status.`);
+        noteAskedClaim(addMessageBubble('assistant', `⚠️ **Error processing query:** ${error.message}. Please verify the backend and chosen LLM server status.`), claimId);
         logSystemEvent(`RAG Query pipeline error: ${error.message}`, 'error');
     }
 }
@@ -644,29 +663,43 @@ async function sendJsonQuery(query) {
 // buffering the SSE response) or if the stream errors before any tokens
 // were received -- either way the user still gets an answer, just without
 // the incremental render.
-async function sendStreamingQuery(query) {
+async function sendStreamingQuery(request) {
+    const { query, claimId, engine } = request;
     const loadingMessageId = addLoadingBubble();
+    const controller = new AbortController();
     let streamingId = null;
     let accumulated = '';
     let gotBytes = false;
     let finished = false;
 
-    const fallbackTimer = setTimeout(() => {
-        if (gotBytes || finished) return;
+    // Every way this request can end goes through here, once.
+    const settle = () => {
         finished = true;
-        stopStreaming();
-        setStreamingActive(false);
-        logSystemEvent('No streaming response after 5s; falling back to standard request', 'system');
+        clearTimeout(fallbackTimer);
+        activeStreams.delete(controller);
+        setStreamingActive(activeStreams.size > 0);
+    };
+    const fallBack = (message, type) => {
         removeLoadingBubble(loadingMessageId);
-        sendJsonQuery(query);
+        logSystemEvent(message, type);
+        sendJsonQuery(request);
+    };
+
+    const fallbackTimer = setTimeout(() => {
+        if (gotBytes || finished || controller.signal.aborted) return;
+        settle();
+        controller.abort();
+        fallBack('No streaming response after 5s; falling back to standard request', 'system');
     }, 5000);
 
+    activeStreams.add(controller);
     setStreamingActive(true);
 
     await streamChat(
         query,
-        activeCase ? activeCase.id : null,
-        currentEngine,
+        claimId,
+        engine,
+        controller.signal,
         (deltaText) => {
             if (finished) return;
             if (!gotBytes) {
@@ -677,54 +710,58 @@ async function sendStreamingQuery(query) {
             }
             accumulated += deltaText;
             updateStreamingBubble(streamingId, accumulated);
+            noteAskedClaim(document.getElementById(streamingId), claimId);
         },
         (result) => {
             if (finished) return;
-            finished = true;
-            clearTimeout(fallbackTimer);
-            setStreamingActive(false);
+            settle();
             if (streamingId) {
                 finalizeStreamingBubble(streamingId, result);
+                // The server stopped part way. It did check the text it sends here.
+                if (result.status === 'error') markIncomplete(streamingId, 'Incomplete answer: it ended early.');
+                noteAskedClaim(document.getElementById(streamingId), claimId);
             } else {
                 // Final arrived with no preceding chunk events (e.g. an
                 // immediate refusal with no supporting documents) -- render
                 // it the same way the JSON path does.
                 removeLoadingBubble(loadingMessageId);
-                addMessageBubble('assistant', result.answer, result.sources, result.engine);
+                noteAskedClaim(addMessageBubble('assistant', result.answer, result.sources, result.engine), claimId);
             }
             logChatPipeline(query, result);
         },
         (error) => {
             if (finished) return;
-            finished = true;
-            clearTimeout(fallbackTimer);
-            setStreamingActive(false);
+            settle();
             console.error('Error during streaming chat query:', error);
             if (!gotBytes) {
                 // Nothing rendered yet -- fall back to the JSON endpoint
                 // rather than showing an empty/broken bubble.
-                removeLoadingBubble(loadingMessageId);
-                logSystemEvent(`Streaming failed (${error.message}); falling back to standard request`, 'error');
-                sendJsonQuery(query);
+                fallBack(`Streaming failed (${error.message}); falling back to standard request`, 'error');
                 return;
             }
-            if (streamingId) {
-                updateStreamingBubble(streamingId, accumulated + `\n\n⚠️ **Stream error:** ${error.message}`);
-            }
+            updateStreamingBubble(streamingId, accumulated + `\n\n⚠️ **Stream error:** ${error.message}`);
+            markIncomplete(streamingId);
+            noteAskedClaim(document.getElementById(streamingId), claimId);
             logSystemEvent(`RAG Query pipeline error: ${error.message}`, 'error');
         }
     );
 
-    // If nothing above ran (e.g. the user hit Stop: the reader was
-    // cancelled, so streamChat's read loop exited normally with neither
-    // onFinal nor onError firing), tidy up here.
-    if (!finished) {
-        finished = true;
-        clearTimeout(fallbackTimer);
-        setStreamingActive(false);
-        removeLoadingBubble(loadingMessageId);
-        logSystemEvent('Streaming stopped by user', 'system');
+    if (finished) return;
+
+    // No final event and no error: the user hit Stop, or the stream was cut short.
+    const stopped = controller.signal.aborted;
+    settle();
+    if (!stopped && !gotBytes) {
+        fallBack('Stream ended with no answer; falling back to standard request', 'error');
+        return;
     }
+    removeLoadingBubble(loadingMessageId);
+    if (streamingId) {
+        markIncomplete(streamingId);
+        noteAskedClaim(document.getElementById(streamingId), claimId);
+    }
+    if (stopped) logSystemEvent('Streaming stopped by user', 'system');
+    else logSystemEvent('Stream ended before the answer was complete', 'error');
 }
 
 // Toggles Stop-button visibility while a stream is in flight.
@@ -732,11 +769,33 @@ function setStreamingActive(active) {
     if (stopBtn) stopBtn.style.display = active ? 'inline-block' : 'none';
 }
 
+// An answer cut off before its final event never got the server's checks on
+// the whole text, so it must not look like a finished one.
+function markIncomplete(id, text = 'Incomplete answer: it ended early and was not checked.') {
+    const msgDiv = document.getElementById(id);
+    if (!msgDiv) return;
+    const note = document.createElement('div');
+    note.className = 'incomplete-notice';
+    note.textContent = text;
+    msgDiv.querySelector('.message-bubble').appendChild(note);
+}
+
+// Chat history stays when the user switches claim, so an answer shown after a
+// switch says which claim it was asked about, or that it was asked with no claim open.
+function noteAskedClaim(msgDiv, claimId) {
+    if (!msgDiv || (activeCase?.id || null) === (claimId || null) || msgDiv.dataset.askedClaim) return;
+    msgDiv.dataset.askedClaim = claimId || 'none';
+    const tag = document.createElement('span');
+    tag.className = 'asked-claim';
+    tag.textContent = claimId ? `Asked about claim ${claimId}` : 'Asked with no claim open';
+    msgDiv.querySelector('.message-label').appendChild(tag);
+}
+
 // Creates an empty assistant bubble to render streamed token deltas into,
 // mirroring addMessageBubble's markup so the finished bubble (after
 // finalizeStreamingBubble runs) looks identical to the non-streaming path.
 function addStreamingBubble() {
-    const id = 'stream-' + Date.now();
+    const id = 'stream-' + (++bubbleCount);
     const msgDiv = document.createElement('div');
     msgDiv.className = 'message assistant';
     msgDiv.id = id;
@@ -795,11 +854,12 @@ function finalizeStreamingBubble(id, result) {
 // to stream from -- reuse it here for the credential attach + 401 handling
 // instead of duplicating that logic, and layer on the non-ok -> throw
 // behavior streamChat needs before it starts reading the body.
-async function apiFetchStream(path, body) {
+async function apiFetchStream(path, body, signal) {
     const resp = await apiFetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal,
     });
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
@@ -808,8 +868,12 @@ async function apiFetchStream(path, body) {
     return resp;
 }
 
-// Reader for the in-flight chat stream, so stopStreaming() can cancel it.
-let chatStreamReader = null;
+// One AbortController per chat stream in flight: Stop aborts them all, and a
+// request's own fallback timer aborts only its own.
+const activeStreams = new Set();
+
+// Bubble ids come from a counter: two can be made in the same millisecond.
+let bubbleCount = 0;
 
 // Reads the POST /api/chat/stream SSE body (Task 5): calls onChunk(text)
 // for each token-delta frame (`data: {"text": "..."}`) and onFinal(event)
@@ -820,12 +884,10 @@ let chatStreamReader = null;
 // is surfaced there too (see agentic_router.run_query_stream: every
 // server-side failure mode, including a mid-stream LLM error, is still
 // surfaced as a "final" event, never a bare error frame).
-async function streamChat(query, claimId, engine, onChunk, onFinal, onError) {
-    let reader;
+async function streamChat(query, claimId, engine, signal, onChunk, onFinal, onError) {
     try {
-        const resp = await apiFetchStream('/api/chat/stream', { query, engine, claim_id: claimId || null });
-        reader = resp.body.getReader();
-        chatStreamReader = reader;
+        const resp = await apiFetchStream('/api/chat/stream', { query, engine, claim_id: claimId || null }, signal);
+        const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
@@ -845,19 +907,15 @@ async function streamChat(query, claimId, engine, onChunk, onFinal, onError) {
             }
         }
     } catch (e) {
-        onError(e);
-    } finally {
-        if (chatStreamReader === reader) chatStreamReader = null;
+        // An abort is this page's own doing (Stop or the timer), not a failure.
+        if (!signal.aborted) onError(e);
     }
 }
 
-// Bound to the Stop button: cancels the in-flight stream's reader, which
-// ends the fetch body read (the for-loop above sees `done` and returns) --
-// there is no separate AbortController to manage.
+// Bound to the Stop button. Aborting rejects the pending fetch or read, and
+// the request then tidies up in sendStreamingQuery.
 function stopStreaming() {
-    if (chatStreamReader) {
-        chatStreamReader.cancel().catch(() => {});
-    }
+    activeStreams.forEach(controller => controller.abort());
 }
 
 function addMessageBubble(role, content, sources = [], engine = '') {
@@ -893,10 +951,11 @@ function addMessageBubble(role, content, sources = [], engine = '') {
 
     chatMessages.appendChild(msgDiv);
     scrollChatToBottom();
+    return msgDiv;
 }
 
 function addLoadingBubble() {
-    const id = 'loading-' + Date.now();
+    const id = 'loading-' + (++bubbleCount);
     const msgDiv = document.createElement('div');
     msgDiv.className = 'message assistant';
     msgDiv.id = id;
@@ -1473,11 +1532,12 @@ function setupClaimUpload() {
     });
     
     claimFileInput.addEventListener('change', async (e) => {
-        const files = e.target.files;
-        if (!files || files.length === 0 || !activeCase) return;
+        const files = takeFiles(e.target);
+        if (files.length === 0 || !activeCase) return;
         
+        const claimId = activeCase.id; // the claim shown when the files were picked
         for (let i = 0; i < files.length; i++) {
-            await uploadClaimFile(files[i], activeCase.id);
+            await uploadClaimFile(files[i], claimId);
         }
     });
     
@@ -1495,11 +1555,13 @@ function setupClaimUpload() {
         e.preventDefault();
         claimUploadZone.classList.remove('dragover');
         
-        const files = e.dataTransfer.files;
-        if (!files || files.length === 0 || !activeCase) return;
+        // A copy: the browser may empty the list once this event is over.
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length === 0 || !activeCase) return;
         
+        const claimId = activeCase.id; // the claim shown when the files were picked
         for (let i = 0; i < files.length; i++) {
-            await uploadClaimFile(files[i], activeCase.id);
+            await uploadClaimFile(files[i], claimId);
         }
     });
 }
@@ -1544,8 +1606,8 @@ async function uploadClaimFile(file, claimId) {
 }
 
 // Polls GET /api/jobs/{id} until the ingestion job reaches a terminal state,
-// driving the upload progress bar from the real job record (Phase 3.2).
-async function pollIngestionJob(jobId, filename, claimId = null) {
+// driving the bar of guideline upload `upload` from the real job record (Phase 3.2).
+async function pollIngestionJob(jobId, filename, claimId = null, upload = null) {
     const progressByStatus = { queued: 10, parsing: 30, embedding: 70, indexed: 100, deleted: 100 };
     const labelByStatus = {
         queued: 'Queued for async ingestion...',
@@ -1565,18 +1627,13 @@ async function pollIngestionJob(jobId, filename, claimId = null) {
         const job = await response.json();
         
         const progress = progressByStatus[job.status] ?? 10;
-        uploadProgressFill.style.width = `${progress}%`;
-        uploadProgressStatus.innerText = labelByStatus[job.status] || job.status;
+        showUploadProgress(upload, progress, labelByStatus[job.status] || job.status);
         
         if (job.status === 'indexed') {
-            uploadProgressFill.style.width = '100%';
-            uploadProgressStatus.innerText = 'Indexing complete!';
             logSystemEvent(`Ingestion complete for '${filename}'${scopeNote} (job ${jobId})`, 'success');
             return;
         }
         if (job.status === 'deleted') {
-            uploadProgressFill.style.width = '100%';
-            uploadProgressStatus.innerText = 'Delete complete!';
             logSystemEvent(`Deletion complete for '${filename}'${scopeNote} (job ${jobId})`, 'success');
             return;
         }

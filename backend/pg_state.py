@@ -31,7 +31,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from backend.audit import AuditSink
 from backend.ingestion import IngestionJob, IngestionStatus
@@ -187,6 +187,17 @@ class PostgresJobStore:
             ).fetchone()
         return _row_to_job(row) if row else None
 
+    def find_latest_by_dedupe_prefix(self, tenant_id: str, prefix: str) -> IngestionJob | None:
+        """See SqliteJobStore.find_latest_by_dedupe_prefix."""
+        with self._pool.transaction() as conn:
+            row = conn.execute(
+                f"SELECT {self._COLUMNS} FROM ingestion_jobs "
+                "WHERE tenant_id = %s AND left(idempotency_key, %s) = %s "
+                "AND strpos(substr(idempotency_key, %s), ':') = 0 ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, len(prefix), prefix, len(prefix) + 1),
+            ).fetchone()
+        return _row_to_job(row) if row else None
+
     # -- writes ----------------------------------------------------------- #
 
     def create(self, job: IngestionJob) -> IngestionJob:
@@ -240,6 +251,26 @@ class PostgresJobStore:
                 raise KeyError(job_id)
         return self.get(job_id, tenant_id)
 
+    def fail_if_unclaimed(
+        self, job_id: str, tenant_id: str, error_code: str, error_message: str, lease_seconds: float,
+        claim_token: str | None = None, now: datetime | None = None,
+    ) -> bool:
+        """See SqliteJobStore.fail_if_unclaimed. The row lock serialises it with claim()."""
+        now = now or _utcnow()
+        cutoff = now - timedelta(seconds=lease_seconds)
+        with self._pool.transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE ingestion_jobs
+                SET status = %s, progress = 0, error_code = %s, error_message = %s, updated_at = %s
+                WHERE job_id = %s AND tenant_id = %s AND status = %s
+                  AND (claimed_at IS NULL OR claimed_at < %s OR claim_token = %s)
+                """,
+                (IngestionStatus.failed.value, error_code, error_message, now, job_id, tenant_id,
+                 IngestionStatus.queued.value, cutoff, claim_token),
+            )
+            return cursor.rowcount > 0
+
     def claim(
         self, job_id: str, tenant_id: str, claim_token: str, lease_seconds: float, now: datetime | None = None
     ) -> str:
@@ -286,13 +317,16 @@ class PostgresJobStore:
             ).fetchone()
         return row["n"]
 
-    def delete_for_claim(self, tenant_id: str, claim_id: str) -> int:
+    def delete_for_claim(
+        self, tenant_id: str, claim_id: str, *, finished_by: datetime | None = None, keep_files: Sequence[str] = (),
+    ) -> int:
+        query = "DELETE FROM ingestion_jobs WHERE tenant_id = %s AND claim_id IS NOT DISTINCT FROM %s"
+        params = [tenant_id, claim_id]
+        if finished_by is not None:
+            query += " AND created_at <= %s AND status = ANY(%s::text[]) AND filename <> ALL(%s::text[])"
+            params += [finished_by, list(_TERMINAL_STATUSES), list(keep_files)]
         with self._pool.transaction() as conn:
-            cursor = conn.execute(
-                "DELETE FROM ingestion_jobs WHERE tenant_id = %s AND claim_id IS NOT DISTINCT FROM %s",
-                (tenant_id, claim_id),
-            )
-            return cursor.rowcount
+            return conn.execute(query, params).rowcount
 
     def scrub_document(self, tenant_id: str, claim_id: str | None, filename: str) -> int:
         with self._pool.transaction() as conn:

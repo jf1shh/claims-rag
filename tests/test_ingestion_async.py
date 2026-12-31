@@ -225,6 +225,7 @@ def test_given_submit_delete_then_queued_delete_job_and_message(tmp_path):
         "tenant_id": "tenant-a",
         "filename": "labor.txt",
         "claim_id": None,
+        "storage_key": None,
     }
 
 

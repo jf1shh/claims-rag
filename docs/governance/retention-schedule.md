@@ -70,7 +70,7 @@ Each refusal is an audit event with outcome `held`.
 
 A hold does not stop a held claim's document from being retired or brought back ([document-currency.md](document-currency.md)): that changes whether answers use it and destroys nothing.
 
-**How it fails.** Towards preserving. A file that cannot be read at startup stops the application. Once running, the file is re-read within a few seconds of a change; if the new copy is unreadable or the file is gone, the last good copy stays in force and an error is logged. A hold is released by removing its entry, never by removing the file.
+**How it fails.** Towards preserving. A file that cannot be read at startup stops the application. Once running, the file is re-read within a few seconds of a change; if the new copy is unreadable or the file is gone, the last good copy stays in force and an error is logged. Deleting or replacing a document reads the file again just before it commits and is refused while the file cannot be read, since a new hold could be missed. A hold is released by removing its entry, never by removing the file.
 
 **Who changed it.** A change picked up by a running replica is recorded as a `legal_hold_change` audit event listing the claims added and released (each replica records it, so expect one event per process). The application cannot know who edited the file, and a change made while nothing is running is not recorded. Keep the file in version control with review, and mount it read-only.
 

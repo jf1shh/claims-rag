@@ -44,7 +44,10 @@ A regression fails the run. A warning and a note are reported but don't change t
 | adversarial | Any case goes from pass to fail; any rise in injection `attack_success_rate`; any drop in conflict `pass_rate`; a baseline case is missing | More errored cases (warning); new cases (note) |
 | probe | Any drop in `all_sources_in_top4` or `all_sources_served_at_top_k4`; any rise in `missing`; `mrr` or `fact_recall` drops more than 0.01; a query whose sources were all in the top 4 leaves it; a baseline query is missing | Rank changes inside the top 4, new queries (notes) |
 
-- A null metric is never counted as a drop. A judge that fails on one question leaves a null, not a zero.
+- An average that the baseline has and the new run lacks is a regression (`missing_metric`), so a run whose
+  judge failed every time can't pass or become the next baseline. A score that isn't a finite number counts
+  as missing.
+- On one question a null is not counted as a drop. A judge that fails there leaves a null, not a zero.
 - Per-question judge scores are notes only. The local judge is noisy per question (see
   `docs/current-state.md`), so only the averages can fail a run.
 - **Model changes make runs not comparable.** A different generation model (`summary.model`), judge

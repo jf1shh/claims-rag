@@ -13,8 +13,9 @@ from typing import Any, Callable, Mapping
 
 from backend import metrics as metrics_module
 from backend import tracing as tracing_module
-from backend.ingestion import IngestionJob, IngestionStatus
+from backend.ingestion import IngestionJob, IngestionStatus, delete_dedupe_key
 from backend.queue import Queue, QueueMessage
+from backend.source_storage import SourceCleanupError
 
 logger = logging.getLogger(__name__)
 
@@ -177,12 +178,16 @@ class _PollingWorker:
         self.queue = queue
         self.poll_interval_seconds = poll_interval_seconds
         self._stop_event = threading.Event()
+        self._run_stop: threading.Event | None = None  # the event passed to run_forever
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._stats = {field: 0 for field in STATS_FIELDS}
 
     def process_message(self, message: QueueMessage) -> str:
         raise NotImplementedError
+
+    def _stopping(self) -> bool:
+        return self._stop_event.is_set() or (self._run_stop is not None and self._run_stop.is_set())
 
     def _maybe_sweep_jobs(self) -> None:
         raise NotImplementedError
@@ -197,15 +202,20 @@ class _PollingWorker:
     # ------------------------------------------------------------------ #
 
     def run_once(self) -> int:
-        """Processes every currently-visible message; returns how many were handled."""
+        """Processes every currently-visible message; returns how many were handled.
+
+        Stops between messages once `stop()` is called or the event passed to
+        `run_forever` is set, so a backlog cannot outlast its timeout; the rest
+        stay on the queue."""
         self._maybe_sweep_jobs()
         handled = 0
-        while True:
+        while not self._stopping():
             message = self.queue.dequeue()
             if message is None:
-                return handled
+                break
             self.process_message(message)
             handled += 1
+        return handled
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         """Polls the queue until the stop event is set (blocking).
@@ -217,8 +227,9 @@ class _PollingWorker:
         was being handled when the error happened reappears after its visibility timeout.
         """
         stop = stop_event or self._stop_event
+        self._run_stop = stop
         failures = 0
-        while not stop.is_set():
+        while not self._stopping():  # stop() ends the loop too when the caller passed its own event
             delay = self.poll_interval_seconds
             try:
                 self.run_once()
@@ -233,6 +244,7 @@ class _PollingWorker:
                 logger.error("ingestion worker poll failed (%s), attempt %d; retrying in %.0f s",
                              type(exc).__name__, failures, delay, exc_info=failures == 1)
             stop.wait(delay)
+        self._run_stop = None
 
     def start(self) -> None:
         """Starts a background polling thread (useful for local dev)."""
@@ -470,6 +482,19 @@ class IngestionWorker(_PollingWorker):
             logger.info("job %s claim held by another worker; rejecting", job.job_id)
             self.queue.reject(message, backoff_seconds=self._claim_lease_seconds())
             return REJECTED
+        try:
+            # Once the job is claimed this read settles it, so one that fails is retried: indexing on
+            # it could publish an upload whose sender was told it failed.
+            refused = self._marked_not_queued(job) if claim_outcome == "claimed" else self._never_queued(job)
+        except Exception as exc:
+            outcome = self._retry_or_dead_letter(message, filename, exc, job)
+            self._cleanup_staging(blob_key, outcome)
+            return outcome
+        if refused:
+            logger.info("job %s was reported as not queued; acking", job.job_id)
+            self.queue.ack(message)
+            self._cleanup_staging(blob_key, DEAD_LETTERED)  # final: the staged copy goes too
+            return DUPLICATE
 
         try:
             with metrics_module.stage("ingest_fetch"):
@@ -513,6 +538,21 @@ class IngestionWorker(_PollingWorker):
         except Exception:
             return False
         return current.status in (IngestionStatus.indexed, IngestionStatus.deleted)
+
+    def _never_queued(self, job: IngestionJob | None) -> bool:
+        """True when the API marked the job failed because enqueueing raised, although
+        the queue had taken the message. The caller was told it failed, so the message
+        is dropped. Read again: the mark can arrive after `job` was loaded."""
+        if job is None or self.job_store is None:
+            return False
+        try:
+            return self._marked_not_queued(job)
+        except Exception:
+            return False
+
+    def _marked_not_queued(self, job: IngestionJob) -> bool:
+        current = self.job_store.get(job.job_id, job.tenant_id)
+        return current.status is IngestionStatus.failed and current.error_code == "ENQUEUE_FAILED"
 
     def _cleanup_staging(self, blob_key: str, outcome: str) -> None:
         """Deletes the async-upload staging blob (`staging/<uuid>/<filename>`,
@@ -563,7 +603,11 @@ class IngestionWorker(_PollingWorker):
                 logger.info("delete job %s already succeeded; acking as duplicate", job.job_id)
                 self.queue.ack(message)
                 return DUPLICATE
-            expected_key = f"delete:{filename}:{claim_id or ''}"
+            if self._never_queued(job):
+                logger.info("delete job %s was reported as not queued; acking", job.job_id)
+                self.queue.ack(message)
+                return DUPLICATE
+            expected_key = delete_dedupe_key(filename, claim_id, payload.get("storage_key"))
             if (
                 job.status is not IngestionStatus.queued
                 or job.filename != filename
@@ -577,9 +621,15 @@ class IngestionWorker(_PollingWorker):
                 return MALFORMED
         try:
             claim_outcome = self._claim_job(job, fail_closed=True)
+            # The mark cannot arrive once the job is claimed, so this read settles it. Deleting on a
+            # read that failed could remove a file uploaded since, so that is retried instead.
+            refused = claim_outcome == "claimed" and self._marked_not_queued(job)
         except Exception as exc:
-            # Never mutate an unclaimed job row; another worker may hold it.
-            return self._retry_or_dead_letter(message, filename, exc, None)
+            # Never mutate an unclaimed job row while a retry is coming; another worker may hold it.
+            outcome = self._retry_or_dead_letter(message, filename, exc, None)
+            if outcome == DEAD_LETTERED:
+                self._fail_abandoned_delete(job)
+            return outcome
         if claim_outcome == "duplicate":
             logger.info("delete job %s already succeeded; acking as duplicate", job.job_id)
             self.queue.ack(message)
@@ -588,9 +638,20 @@ class IngestionWorker(_PollingWorker):
             logger.info("delete job %s claim held by another worker; rejecting", job.job_id)
             self.queue.reject(message, backoff_seconds=self._claim_lease_seconds())
             return REJECTED
+        if refused:
+            logger.info("delete job %s was reported as not queued; acking", job.job_id)
+            self.queue.ack(message)
+            return DUPLICATE
         try:
             with metrics_module.stage("ingest_delete"):
-                deleted = self.vector_store.delete_document(filename, claim_id=claim_id)
+                # Without a key (a message queued before 2026-12-30) the document is deleted by name.
+                version = {"only_key": payload["storage_key"]} if payload.get("storage_key") else {}
+                deleted = self.vector_store.delete_document(filename, claim_id=claim_id, **version)
+        except SourceCleanupError as exc:
+            # The row is gone. A retry would delete whatever is uploaded under this name meanwhile.
+            logger.error("delete job %s removed the document but not its source file (%s); operator cleanup required",
+                         job.job_id if job else None, type(exc).__name__)
+            deleted = True
         except ValueError as exc:
             self._mark_failed(job, "REJECTED_BY_STORE", str(exc))
             self.queue.dead_letter(message)
@@ -598,7 +659,8 @@ class IngestionWorker(_PollingWorker):
         except Exception as exc:
             return self._retry_or_dead_letter(message, filename, exc, job)
         if not deleted:
-            self._mark_failed(job, "DOCUMENT_NOT_FOUND", "document not found")
+            self._mark_failed(job, "DOCUMENT_NOT_FOUND",
+                              "document not found, or replaced since the delete was requested")
             self.queue.dead_letter(message)
             return DEAD_LETTERED
         self._set_job(job, status=IngestionStatus.deleted, progress=100)
@@ -607,10 +669,25 @@ class IngestionWorker(_PollingWorker):
         logger.info("deleted document for job %s", payload.get("job_id"))
         return DELETED
 
+    def _fail_abandoned_delete(self, job: IngestionJob | None) -> None:
+        """Marks a dead-lettered delete job failed. No message is left for it, so
+        a ``queued`` row would answer every new delete request and block claim
+        purge. A row another worker holds or has finished is left alone."""
+        if job is None or self.job_store is None:
+            return
+        try:
+            self.job_store.fail_if_unclaimed(
+                job.job_id, job.tenant_id, "RETRIES_EXHAUSTED", "document deletion failed after repeated attempts",
+                self._claim_lease_seconds(), claim_token=self._worker_id)
+        except Exception:
+            logger.warning("job update failed for %s; continuing", job.job_id, exc_info=True)
+
     def _is_duplicate_event(self, payload: dict[str, Any]) -> bool:
-        """True when a job for the same (tenant, s3_key, etag) already exists
-        under a different job_id -- the S3 put-event was re-delivered for an
-        object version the worker already handled."""
+        """True when this is another put-event for the object version the worker
+        already has: the newest job for the blob key has a different job_id and
+        the same etag, and is in flight, or indexed and its document is still the
+        one in the store. A version that was replaced since (v1, v2, v1 again, or
+        an upload through the API), was deleted, or failed is ingested again."""
         if self.job_store is None:
             return False
         etag = payload.get("etag")
@@ -619,8 +696,13 @@ class IngestionWorker(_PollingWorker):
         job_id = payload.get("job_id")
         if not etag or not blob_key or not tenant_id or not job_id:
             return False
-        existing = self.job_store.find_by_dedupe_key(tenant_id, _s3_dedupe_key(blob_key, etag))
-        return existing is not None and existing.job_id != job_id
+        latest = self.job_store.find_latest_by_dedupe_prefix(tenant_id, _s3_dedupe_key(blob_key, ""))
+        if latest is None or latest.job_id == job_id or latest.idempotency_key != _s3_dedupe_key(blob_key, etag):
+            return False
+        if latest.status is not IngestionStatus.indexed:
+            return latest.status in (IngestionStatus.queued, IngestionStatus.parsing, IngestionStatus.embedding)
+        current = self.vector_store.get_document_metadata(payload.get("filename"), payload.get("claim_id"))
+        return current is not None and current["document_id"] == latest.document_id
 
     def _ensure_job(self, message: QueueMessage) -> IngestionJob | None:
         """Loads the job record for a message, creating it from the payload if
@@ -926,13 +1008,13 @@ class TenantIngestionWorker(_PollingWorker):
         handled = 0
         total_queues = len(self._dedicated_queues) + len(self._shared_queues)
         multi_queue = total_queues > 1
-        while not self._stop_event.is_set():
+        while not self._stopping():
             round_handled = 0
             round_errors = 0
             last_error: Exception | None = None
             # With no dedicated queue there is nothing to take a turn for here.
             for tenant_id in list(self._turn_order) if self._dedicated_queues else []:
-                if self._stop_event.is_set():
+                if self._stopping():
                     break
                 queue = self._dedicated_queues.get(tenant_id)
                 if queue is None:
@@ -958,7 +1040,7 @@ class TenantIngestionWorker(_PollingWorker):
                     last_error = exc
                     continue
             for shared_queue in self._shared_queues:
-                if self._stop_event.is_set():
+                if self._stopping():
                     break
                 try:
                     round_handled += self._process_shared_batch(shared_queue, nonblocking=multi_queue)
@@ -1028,7 +1110,7 @@ class TenantIngestionWorker(_PollingWorker):
                 candidate.start()
                 keeper = candidate
             for index, message in enumerate(scheduled):
-                if self._stop_event.is_set():
+                if self._stopping():
                     break
                 if keeper is not None:
                     keeper.release(index)

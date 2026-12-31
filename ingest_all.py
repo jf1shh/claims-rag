@@ -15,6 +15,32 @@ from backend.rag_engine import (
 def ingest_all():
     print("=== Local RAG Batch Ingestion Script ===")
 
+    # Everything that can stop the run is checked before the existing records are cleared.
+    for setting in ("LEGAL_HOLDS_FILE", "TENANTS_FILE"):  # a tenant's holds file is named in TENANTS_FILE
+        if (os.environ.get(setting) or "").strip():
+            sys.exit(f"Refusing to run: this script clears every document, and {setting} is set. "
+                     "It is for the demo corpus only.")
+    folder_path = os.path.join(os.path.abspath(os.path.dirname(__file__)), "sample_guidelines")
+    if not os.path.isdir(folder_path):
+        sys.exit(f"Error: Folder '{folder_path}' not found. Nothing was changed.")
+    files = [f for f in os.listdir(folder_path) if f.split('.')[-1].lower() in ["pdf", "docx", "xlsx", "xls", "txt"]
+             and not os.path.isdir(os.path.join(folder_path, f))]  # a broken link is kept, and stops the run below
+    if not files:
+        sys.exit(f"Error: No PDF, DOCX, XLSX or TXT file in '{folder_path}'. Nothing was changed.")
+    texts, sizes, unreadable = {}, {}, []
+    for filename in files:
+        file_path = os.path.join(folder_path, filename)
+        try:
+            texts[filename] = DocumentParser.parse(file_path, filename.split('.')[-1].lower())
+            sizes[filename] = os.path.getsize(file_path)
+            if not texts[filename].strip():
+                raise ValueError("no text in it")
+        except Exception as e:
+            print(f"   ❌ Error reading '{filename}': {str(e)}")
+            unreadable.append(filename)
+    if unreadable:  # its indexed copy would be cleared and not come back
+        sys.exit(f"Error: {len(unreadable)} file(s) in '{folder_path}' could not be read. Nothing was changed.")
+
     # 1. Initialize Engines
     print("Initializing engines...")
     vector_store = SQLiteVectorStore()
@@ -44,36 +70,19 @@ def ingest_all():
     vector_store._init_db()
     print("Database cleared and schema initialized.")
 
-    folder_path = "sample_guidelines"
-    if not os.path.exists(folder_path):
-        print(f"Error: Folder '{folder_path}' not found.")
-        return
-
-    files = [f for f in os.listdir(folder_path) if f.split('.')[-1].lower() in ["pdf", "docx", "xlsx", "xls", "txt"]]
-    print(f"Found {len(files)} files to index inside '{folder_path}'.\n")
+    print(f"Found {len(texts)} files to index inside '{folder_path}'.\n")
 
     total_start = time.time()
 
-    for idx, filename in enumerate(files):
+    for idx, (filename, text) in enumerate(texts.items()):
         file_path = os.path.join(folder_path, filename)
         file_ext = filename.split('.')[-1].lower()
-        file_size = os.path.getsize(file_path)
-        print(f"[{idx+1}/{len(files)}] Processing {filename} ({file_size / 1024:.1f} KB)...")
+        file_size = sizes[filename]
+        print(f"[{idx+1}/{len(texts)}] Processing {filename} ({file_size / 1024:.1f} KB)...")
 
         start = time.time()
 
         try:
-            # Parse text
-            if file_ext == "txt":
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    text = f.read()
-            else:
-                text = DocumentParser.parse(file_path, file_ext)
-
-            if not text.strip():
-                print(f"   ⚠️ Warning: Document '{filename}' is empty, skipping.")
-                continue
-
             # Save to SQLite Vector Store. file_path must be passed so the real
             # generated binary gets copied into stored_documents/ -- without
             # it, add_document() falls back to writing the extracted text as

@@ -5,14 +5,17 @@ the matching logic, not the `gh` call, is what's worth covering here; fetch_run_
 shells out to `gh` and is intentionally left to manual/CI verification.
 """
 
+import io
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.check_flake import classify, extract_failed_nodeids, load_registry  # noqa: E402
+from scripts.check_flake import classify, extract_failed_nodeids, load_registry, main  # noqa: E402
 
 REGISTRY_PATH = ROOT / "tests" / "known_flakes.json"
 
@@ -139,3 +142,27 @@ def test_given_registry_file_when_loaded_then_both_ingestion_load_flakes_are_pre
 
     assert SQLITE_FLAKE_NODEID in nodeids
     assert POSTGRES_FLAKE_NODEID in nodeids
+
+
+@pytest.mark.parametrize("log", [
+    "scripts/x.py:1:1: F401 unused import\nFound 1 error.\n",
+    "",
+])
+def test_given_a_log_with_nothing_recognised_when_run_then_exit_is_nonzero(monkeypatch, capsys, log):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(log))
+
+    assert main(["-"]) == 1
+    assert "Nothing was recognised" in capsys.readouterr().out
+
+
+def test_given_only_a_known_flake_when_run_then_exit_is_zero(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(REAL_SQLITE_FLAKE_LOG))
+
+    assert main(["-"]) == 0
+
+
+def test_given_only_a_collection_error_when_run_then_it_is_a_novel_failure(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("ERROR tests/test_api_status.py - ImportError: cannot import name 'x'\n"))
+
+    assert main(["-"]) == 1
+    assert "NOVEL FAILURE: tests/test_api_status.py" in capsys.readouterr().out

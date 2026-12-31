@@ -5,7 +5,9 @@ copies each document's metadata, parent chunks, child chunks, and embeddings fro
 the SQLite store into `documents`/`parent_chunks`/`child_chunks` under the
 configured tenant, preserving the original embeddings (it does NOT re-embed --
 that keeps the corpus stable across the cutover). Upserts are idempotent:
-re-running replaces an already-migrated (tenant, claim, filename) scope.
+re-running replaces an already-migrated (tenant, claim, filename) scope. A document under
+legal hold (LEGAL_HOLDS_FILE, or the tenant's own file in TENANTS_FILE) is never replaced: the
+run aborts and writes nothing.
 
 Run after `alembic upgrade head`:
 
@@ -31,15 +33,37 @@ REPO_ROOT = Path(__file__).resolve().parent
 import numpy as np  # noqa: E402
 
 
+_CARRIED_COLUMNS = ("storage_key", "document_version", "effective_from", "effective_to", "superseded_by",
+                    "embedding_model")
+
+
+def _holds_file(tenant_id: str):
+    """The holds file the application uses for this tenant."""
+    if not (os.environ.get("TENANTS_FILE") or "").strip():
+        return os.environ.get("LEGAL_HOLDS_FILE")
+    from config import Settings
+
+    return Settings.from_env().for_tenant(tenant_id).legal_holds_file
+
+
 def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) -> int:
     import psycopg
     from pgvector.psycopg import register_vector
 
+    from backend.legal_hold import LegalHoldError, LegalHolds
+
+    # Read first: a holds file that cannot be read stops the run before anything is written.
+    holds = LegalHolds(_holds_file(tenant_id))
+
     src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
 
+    # Which source file a document points at, when it is in force and which model embedded it.
+    # A database last opened by an old version may lack some of these columns.
+    present = {row["name"] for row in src.execute("PRAGMA table_info(documents)")}
+    carried = ", ".join(name if name in present else f"NULL AS {name}" for name in _CARRIED_COLUMNS)
     docs = src.execute(
-        "SELECT id, filename, file_type, file_size, uploaded_at, claim_id FROM documents"
+        f"SELECT id, filename, file_type, file_size, uploaded_at, claim_id, {carried} FROM documents"  # nosec B608
     ).fetchall()
     parents = {
         doc_id: src.execute(
@@ -63,24 +87,39 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
     conn.execute("SELECT set_config(%s, %s, false)", ("app.tenant_id", tenant_id))
 
     doc_count = parent_count = child_count = 0
-    new_doc_ids = set()
+    new_doc_ids, replaced_claims = set(), set()
+
+    def refuse_held(claim_id):
+        try:
+            holds.ensure_not_held(claim_id, "replacing it", fresh=True)
+        except LegalHoldError as exc:
+            conn.rollback()
+            raise SystemExit(f"a document in Postgres would be replaced (claim {claim_id!r}) and {exc}; "
+                             "aborting without commit") from None
+
     try:
         for d in docs:
             # Idempotent scope overwrite: drop any prior (tenant, claim, filename).
-            conn.execute(
+            replaced = conn.execute(
                 """
                 DELETE FROM documents
                 WHERE tenant_id = %s AND filename = %s AND claim_id IS NOT DISTINCT FROM %s
+                RETURNING id
                 """,
                 (tenant_id, d["filename"], d["claim_id"]),
-            )
+            ).fetchone()
+            if replaced:
+                refuse_held(d["claim_id"])
+                replaced_claims.add(d["claim_id"])
             new_doc_id = conn.execute(
                 """
-                INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+                INSERT INTO documents (tenant_id, filename, file_type, file_size, uploaded_at, claim_id,
+                                       storage_key, document_version, effective_from, effective_to,
+                                       superseded_by, embedding_model)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::date, %s::date, %s, %s) RETURNING id
                 """,
                 (tenant_id, d["filename"], d["file_type"], d["file_size"],
-                 d["uploaded_at"], d["claim_id"]),
+                 d["uploaded_at"], d["claim_id"], *(d[name] or None for name in _CARRIED_COLUMNS)),
             ).fetchone()[0]
             new_doc_ids.add(new_doc_id)
             doc_count += 1
@@ -112,6 +151,8 @@ def _migrate(dsn: str, tenant_id: str, db_path: str, embedding_dimensions: int) 
                     )
                     child_count += 1
 
+        for claim_id in replaced_claims:  # a hold can arrive while the other documents are copied
+            refuse_held(claim_id)
         conn.commit()
     except Exception:
         conn.rollback()

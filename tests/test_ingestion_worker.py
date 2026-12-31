@@ -369,6 +369,86 @@ def test_given_job_claim_error_during_delete_then_fails_closed(harness, tmp_path
     assert job_store.get("job_del_err", "tenant-a").status is IngestionStatus.queued
 
 
+def test_given_a_delete_whose_claim_keeps_failing_then_the_dead_lettered_job_is_failed(harness, tmp_path):
+    queue, _, store = harness
+    job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    worker = _worker(harness, job_store=job_store, max_retries=1)
+    store.add_document("labor.txt", "txt", 100, LABOR_TEXT, _FakeEmbedder())
+    _create_delete_job(job_store, "labor.txt")
+    job_store.claim = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down"))
+
+    queue.enqueue(_delete_message("labor.txt"))
+    assert worker.process_message(queue.dequeue()) == REJECTED
+    assert job_store.get("job_del1", "tenant-a").status is IngestionStatus.queued  # a retry is coming
+    assert worker.process_message(queue.dequeue()) == DEAD_LETTERED
+
+    job = job_store.get("job_del1", "tenant-a")
+    assert job.status is IngestionStatus.failed and job.error_code == "RETRIES_EXHAUSTED"
+
+
+# ---------------------------------------------------------------------------
+# S3 put-event dedupe and stopping
+# ---------------------------------------------------------------------------
+
+def _s3_put(harness, worker, text, etag, job_id, name="labor.txt"):
+    """One object version lands in the bucket and its put-event is processed."""
+    queue, blob, _ = harness
+    key = f"inbound/global/{name}"
+    blob.put(key, text.encode(), "text/plain")
+    queue.enqueue(_job_message(name, key, job_id=job_id, etag=etag))
+    return worker.process_message(queue.dequeue())
+
+
+def test_given_an_object_put_back_to_an_earlier_version_then_it_is_reindexed(harness, tmp_path):
+    _, _, store = harness
+    worker = _worker(harness, job_store=SqliteJobStore(str(tmp_path / "jobs.db")))
+    assert _s3_put(harness, worker, LABOR_TEXT, "v1", "job_a") == INDEXED
+    assert _s3_put(harness, worker, "Second version of the schedule.", "v2", "job_b") == INDEXED
+
+    assert _s3_put(harness, worker, LABOR_TEXT, "v1", "job_c") == INDEXED
+
+    assert store.get_document_content("labor.txt") == LABOR_TEXT
+    # The event for the version that is now current is still a duplicate when delivered again.
+    assert _s3_put(harness, worker, LABOR_TEXT, "v1", "job_d") == DUPLICATE
+
+
+def test_given_an_ingest_that_failed_when_the_object_is_put_again_then_it_is_not_skipped(harness, tmp_path):
+    _, _, store = harness
+    job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
+    failing = _worker(harness, _FailingEmbedder(), job_store=job_store, max_retries=1)
+    assert _s3_put(harness, failing, LABOR_TEXT, "v1", "job_a") == REJECTED
+    assert failing.process_message(harness[0].dequeue()) == DEAD_LETTERED
+
+    assert _s3_put(harness, _worker(harness, job_store=job_store), LABOR_TEXT, "v1", "job_b") == INDEXED
+
+    assert len(store.get_all_documents()) == 1
+
+
+def test_given_another_object_whose_key_extends_this_one_then_it_does_not_hide_the_version(harness, tmp_path):
+    worker = _worker(harness, job_store=SqliteJobStore(str(tmp_path / "jobs.db")))
+    assert _s3_put(harness, worker, LABOR_TEXT, "v1", "job_a", name="a.txt") == INDEXED
+    assert _s3_put(harness, worker, "Another file.", "v9", "job_b", name="a.txt:b.txt") == INDEXED
+
+    assert _s3_put(harness, worker, LABOR_TEXT, "v1", "job_c", name="a.txt") == DUPLICATE
+
+
+def test_given_a_backlog_when_the_worker_is_stopped_then_it_stops_between_messages(harness):
+    queue, blob, _ = harness
+    for index in range(3):
+        blob.put(f"global/doc{index}.txt", LABOR_TEXT.encode(), "text/plain")
+        queue.enqueue(_job_message(f"doc{index}.txt", f"global/doc{index}.txt", job_id=f"job_{index}"))
+
+    class _StopsTheWorker(_FakeEmbedder):
+        def embed_chunks(self, chunks):
+            worker.stop()
+            return super().embed_chunks(chunks)
+
+    worker = _worker(harness, _StopsTheWorker())
+
+    assert worker.run_once() == 1
+    assert queue.pending_count == 2
+
+
 def test_given_delete_message_when_processed_then_document_removed_and_job_deleted(harness, tmp_path):
     queue, blob, store = harness
     job_store = SqliteJobStore(str(tmp_path / "jobs.db"))
@@ -909,3 +989,29 @@ def test_given_repeated_failed_polls_then_the_wait_grows_and_is_capped(harness):
     assert waits[:5] == [2.0, 4.0, 8.0, 16.0, 30.0]
     assert set(waits[5:]) == {ingestion_worker._MAX_POLL_BACKOFF_SECONDS}
     assert worker.stats()["poll_failures"] == 8
+
+
+@pytest.mark.parametrize("indexed_before, outcome", [(True, DUPLICATE), (False, DEAD_LETTERED)])
+def test_given_a_staged_object_gone_from_s3_then_it_is_missing_and_not_retried(tmp_path, indexed_before, outcome):
+    """S3 reports a missing object with a ClientError. Read as an outage, it was retried to
+    RETRIES_EXHAUSTED instead of failing at once as BLOB_NOT_FOUND."""
+    import boto3
+    from moto import mock_aws
+
+    from backend.blob_store import S3DocumentBlobStore
+
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="docs")
+        blob = S3DocumentBlobStore(bucket="docs", tenant_id="tenant-a")
+        queue = InProcessQueue()
+        store = SQLiteVectorStore(db_path=str(tmp_path / "test.db"), storage_dir=str(tmp_path / "d"), blob_store=blob)
+        jobs = SqliteJobStore(tmp_path / "jobs.db")
+        worker = _worker((queue, blob, store), job_store=jobs)
+        if indexed_before:
+            blob.put("staging/u1/labor.txt", LABOR_TEXT.encode(), "text/plain")
+            queue.enqueue(_job_message("labor.txt", "staging/u1/labor.txt"))
+            assert worker.process_message(queue.dequeue()) == INDEXED
+        queue.enqueue(_job_message("labor.txt", "staging/u1/labor.txt"))
+
+        assert worker.process_message(queue.dequeue()) == outcome
+        assert jobs.get("job_1", "tenant-a").error_code == (None if indexed_before else "BLOB_NOT_FOUND")

@@ -84,6 +84,7 @@ def main(argv=None) -> int:
             print(f"Conflict: {exc}", file=sys.stderr)
             return 2
 
+        cleanup = {"source_cleanup": "failed"} if result.cleanup_failed else {}
         deps.audit_sink.record(
             {
                 "event": "claim_purge",
@@ -91,9 +92,10 @@ def main(argv=None) -> int:
                 "tenant_id": settings.tenant_id,
                 "subject": f"cli:{getpass.getuser()}",
                 "claim_id": args.claim_id,
-                "outcome": "purged",
+                "outcome": "held" if result.held else "partial" if result.changed else "purged",
                 "document_count": result.documents_deleted,
                 "job_count": result.jobs_deleted,
+                **cleanup,
             }
         )
         print(
@@ -107,7 +109,16 @@ def main(argv=None) -> int:
             else:
                 deps.vector_store.compact()
                 print("Compacted the vector store.")
-        return 0
+        if result.cleanup_failed:
+            print(f"{result.cleanup_failed} source file(s) could not be removed; an operator must clean them up.",
+                  file=sys.stderr)
+        if result.held:
+            print("Stopped part way: a legal hold was placed while the purge ran. The rest is kept.", file=sys.stderr)
+            return 3
+        if result.changed:
+            print("A document was added while the purge ran and was kept. Run the purge again to delete it.",
+                  file=sys.stderr)
+        return 1 if result.cleanup_failed or result.changed else 0
     finally:
         deps.queue.close()
 

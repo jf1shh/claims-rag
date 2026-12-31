@@ -188,7 +188,9 @@ class TestStatus:
         scene = {**BASE_SCENE, "single_vehicle": False,
                  "photos": [{"angle": "x", "date": "2026-01-01"}]}
         result = _result(scene=scene, reported="2026-06-01", policy={"effective": "2026-01-01"},
-                         other_claims=[{"claim_id": "#OTHER", "photos": [{"angle": "y", "date": "2099-01-01"}]}])
+                         other_claims=[{"claim_id": "#OTHER", "photos": [{"angle": "y", "date": "2099-01-01"}]}],
+                         estimate=[{"op": "Replace Rear Bumper Cover", "cat": "Body", "rate": "$60/hr",
+                                    "qty": "5.0 hrs", "total": "$300"}])
         assert result["status"] == "no_indicator"
 
     def test_incomplete_when_none_present_but_some_missing(self):

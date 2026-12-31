@@ -951,3 +951,19 @@ def test_mcp_ask_uses_query_and_skips_conflict_on_provenance_withhold(tmp_path):
         assert asked["structured"]["answer"]["status"] == "grounded"
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("status, outcome", [("error", "failed"), ("success", "completed")])
+def test_given_a_chat_result_when_asked_over_mcp_then_the_audit_outcome_follows_its_status(tmp_path, status, outcome):
+    class _Router:
+        def run_query(self, **kwargs):
+            return {"status": status, "answer": "The labor cap is in the guideline.", "sources": [],
+                    "claim_dossier": None, "engine": "simulated", "pipeline_logs": []}
+
+    service, settings = _build_service(tmp_path, router=_Router())
+    try:
+        service.ask("What is the labor cap?", engine="simulated")
+        events = [json.loads(ln) for ln in settings.audit_log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        assert [ev.get("outcome") for ev in events if ev["event"] == "chat"] == [outcome]
+    finally:
+        service.close()

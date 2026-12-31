@@ -501,3 +501,29 @@ def test_given_a_new_judge_then_the_drift_monitor_calls_the_runs_not_comparable(
     assert drift_compare(baseline, new_judge, "golden")["status"] == "not_comparable"
     allowed = drift_compare(baseline, new_judge, "golden", allow_model_change=True)
     assert allowed["status"] == "ok" and allowed["warnings"][0]["metric"] == "judge_model"
+
+
+@pytest.mark.parametrize("kept", [0, 4])
+def test_given_a_run_that_lost_its_scores_then_the_comparison_does_not_pass(tmp_path, kept):
+    scores = [0.9] * 6
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    old.write_text(json.dumps(_run(scores)), encoding="utf-8")
+    new.write_text(json.dumps(_run(scores[:kept] + [None] * (6 - kept))), encoding="utf-8")
+
+    assert compare_runs.main([str(old), str(new), "--md", str(tmp_path / "report.md")]) == 1
+    assert f"correctness: the old run scored 6 question(s), the new run only {kept} of them" in (
+        tmp_path / "report.md").read_text(encoding="utf-8")
+    # A metric neither run scored is not a loss.
+    assert compare_runs.main([str(new), str(new)]) == 0
+
+
+@pytest.mark.parametrize("engine", ["simulated (agentic)", "unavailable"])
+def test_given_the_app_answered_without_the_live_model_then_the_row_is_an_error_not_an_answer(engine):
+    def chat(query, claim_id):
+        return {"answer": "Canned text.", "sources": [{"content": "c"}], "engine": engine}
+
+    answers = run_eval.collect_answers(QUESTIONS, generator_model=GENERATOR, search_fn=_search, chat_fn=chat,
+                                       log=lambda *_: None)
+
+    for row in answers["rows"]:
+        assert row["answer"] is None and row["answer_contexts"] == [] and engine in row["chat_error"]

@@ -88,10 +88,10 @@ class S3EventIngestBridge:
         key = ((record.get("s3") or {}).get("object") or {}).get("key")
         if not key:
             return None
-        # S3 event keys are URL-encoded when they contain special characters.
-        from urllib.parse import unquote
+        # S3 event keys are form-encoded: a space arrives as "+", a literal "+" as "%2B".
+        from urllib.parse import unquote_plus
 
-        return unquote(key)
+        return unquote_plus(key)
 
     def _tenant_scope_key(self, physical_key: str) -> tuple[str, str, str] | None:
         """Parses `{tenant}/inbound/{scope}/{filename}`; filename must be a

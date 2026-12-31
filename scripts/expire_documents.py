@@ -14,6 +14,7 @@ A claim is left alone, and reported, when:
 
   held            it is under legal hold (LEGAL_HOLDS_FILE), or every delete is frozen
   busy            it has an upload or delete still in progress
+  changed         its documents changed between the plan and the purge
   status          --require-status was given and the claims system reports another status
   status_unknown  --require-status was given and the claims system does not know the claim
   undated         its upload date cannot be read
@@ -25,7 +26,8 @@ Each claim removed is recorded as a `claim_purge` audit event with `reason: "ret
 removal goes through the same purge the admin API uses, so the indexed text, the embeddings, the
 stored source file (every version, on a versioned bucket) and the job rows all go.
 
-Prints JSON. Exit code 0: the run finished. 1: at least one claim could not be removed.
+Prints JSON. Exit code 0: the run finished. 1: at least one claim could not be removed, or a
+removed claim left a source file that an operator must clean up (`source_cleanup: failed`).
 2: the run could not start.
 """
 import argparse
@@ -100,9 +102,20 @@ def apply(decisions: list[dict], *, vector_store, job_store, legal_holds, audit_
         if decision["decision"] != "expire":
             continue
         claim_id = decision["claim_id"]
+        # A plan over many claims takes a while; a document uploaded since then keeps the claim.
+        # The versions to delete are noted before that check, so an upload that finishes after it
+        # is not among them.
+        # A document already gone has no key, and is left out: no key would mean "delete whatever is there".
         try:
+            planned = vector_store.claim_blob_keys(claim_id)
+            current = next((row for row in vector_store.claim_document_summary() if row["claim_id"] == claim_id), None)
+            # The count too: a document copied in with its old date does not change the newest one.
+            if (current is None or current["newest_uploaded_at"] != decision["newest_uploaded_at"]
+                    or current["documents"] != decision.get("documents", current["documents"])):
+                decision["decision"] = "changed"
+                continue
             result = purge_claim(vector_store=vector_store, job_store=job_store, tenant_id=tenant_id,
-                                 claim_id=claim_id, legal_holds=legal_holds)
+                                 claim_id=claim_id, legal_holds=legal_holds, planned=planned)
         except LegalHoldError:
             decision["decision"] = "held"  # placed between the plan and the purge
             continue
@@ -112,13 +125,20 @@ def apply(decisions: list[dict], *, vector_store, job_store, legal_holds, audit_
         except Exception as exc:  # noqa: BLE001 - one claim's failure must not stop the others
             decision["decision"], decision["error"] = "error", type(exc).__name__
             continue
+        if result.changed and not result.documents_deleted:
+            decision["decision"] = "changed"
+            continue
+        outcome = "held" if result.held else "partial" if result.changed else "purged"
+        cleanup = {"source_cleanup": "failed"} if result.cleanup_failed else {}
+        decision.update(cleanup)
         audit_sink.record({
             "event": "claim_purge", "request_id": f"cli_{uuid.uuid4().hex}", "tenant_id": tenant_id,
-            "subject": subject, "claim_id": claim_id, "outcome": "purged", "reason": "retention",
-            "retention_days": older_than_days, "newest_uploaded_at": decision["newest_uploaded_at"],
-            "document_count": result.documents_deleted, "job_count": result.jobs_deleted,
+            "subject": subject, "claim_id": claim_id, "outcome": outcome,
+            "reason": "retention", "retention_days": older_than_days,
+            "newest_uploaded_at": decision["newest_uploaded_at"],
+            "document_count": result.documents_deleted, "job_count": result.jobs_deleted, **cleanup,
         })
-        decision["decision"] = "expired"
+        decision["decision"] = {"held": "held", "partial": "changed", "purged": "expired"}[outcome]
         decision["documents_deleted"], decision["jobs_deleted"] = result.documents_deleted, result.jobs_deleted
     return decisions
 
@@ -161,13 +181,14 @@ def main(argv=None) -> int:
         if args.apply:
             decisions = apply(decisions, audit_sink=deps.audit_sink, subject=f"cli:{getpass.getuser()}", **common)
         acted = [d for d in decisions if d["decision"] != "keep"]
+        failed = any(d["decision"] == "error" or "source_cleanup" in d for d in decisions)
         print(json.dumps({
-            "ok": not any(d["decision"] == "error" for d in decisions),
+            "ok": not failed,
             "applied": args.apply, "tenant_id": settings.tenant_id, "older_than_days": args.older_than_days,
             "require_status": sorted({s.strip().lower() for s in args.require_status}),
             "claims_with_documents": len(decisions), "summary": _summary(decisions), "claims": acted,
         }, indent=2, sort_keys=True))
-        return 1 if any(d["decision"] == "error" for d in decisions) else 0
+        return 1 if failed else 0
     finally:
         if deps.claims_source is not None:
             deps.claims_source.close()

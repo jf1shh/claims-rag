@@ -266,6 +266,8 @@ def test_given_same_filename_in_another_scope_when_adding_document_then_only_own
 
         def execute(self, sql, params=None):
             stripped = sql.strip()
+            if stripped.startswith("SELECT pg_advisory_xact_lock"):
+                return _FakeCursor([])
             if stripped.startswith("DELETE FROM documents"):
                 self.delete_params.append(params)
                 return _FakeCursor([])

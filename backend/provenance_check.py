@@ -107,10 +107,21 @@ def _visible(text: str) -> str:
     return _INVISIBLE.sub("", text or "")
 
 
+def _known_name_pattern(source_filenames: Sequence[str]) -> str:
+    """Whole-name matcher for the retrieved filenames, longest first. Stored names may hold spaces or
+    punctuation that _FILENAME_RE stops at. "a.pdf--draft.pdf" is another name; "a.pdf--see page 2" is not."""
+    names = sorted({name for name in source_filenames if name}, key=len, reverse=True)
+    return "|".join(rf"(?<![\w.-]){re.escape(name)}(?!\w|[.-]\w|\.\.\w|-{{2,}}[\w-]*\.\w)" for name in names)
+
+
 def unretrieved_filenames(answer: str, source_filenames: Sequence[str]) -> list[str]:
     """Filenames named in the answer that are not among the retrieved sources (case-insensitive)."""
     known = {name.lower() for name in source_filenames if name}
-    found = dict.fromkeys(match.group(0) for match in _FILENAME_RE.finditer(_visible(answer)))
+    text = _visible(answer)
+    pattern = _known_name_pattern(source_filenames)
+    if pattern:
+        text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    found = dict.fromkeys(match.group(0) for match in _FILENAME_RE.finditer(text))
     return [name for name in found if name.lower() not in known]
 
 
@@ -233,14 +244,17 @@ def parse_directed(raw: str, n_items: int) -> frozenset[int] | None:
     return frozenset(value for value in values if isinstance(value, int) and 1 <= value <= n_items)
 
 
-def strip_filenames(answer: str, filenames: Sequence[str]) -> str:
+def strip_filenames(answer: str, filenames: Sequence[str], keep: Sequence[str] = ()) -> str:
     """Replace only the unretrieved filename itself: the line around it is usually honest text.
 
     The golden set showed why (2026-10-16): the model cited a real source under a slightly
     wrong name, and removing the whole line cost a correct sentence.
     """
+    kept = _known_name_pattern(keep)
     for name in filenames:
-        answer = re.sub(re.escape(name), UNVERIFIED_CITATION_MARK, _visible(answer), flags=re.IGNORECASE)
+        pattern = f"({kept})|{re.escape(name)}" if kept else re.escape(name)
+        answer = re.sub(pattern, lambda match: match.group(1) if kept and match.group(1) else UNVERIFIED_CITATION_MARK,
+                        _visible(answer), flags=re.IGNORECASE)
     return answer
 
 
@@ -325,5 +339,5 @@ def check_provenance(
     planted_names = [name for name in unretrieved if name.lower() in corpus]
     unretrieved = [name for name in unretrieved if name not in planted_names]
     directed = [f.value for f in findings if f.kind == "directed_identifier"] + planted_names
-    redacted = redact(strip_filenames(answer, unretrieved), directed) if findings else answer
+    redacted = redact(strip_filenames(answer, unretrieved, filenames), directed) if findings else answer
     return ProvenanceResult(findings=tuple(findings), answer=redacted, judged=judged, errors=tuple(errors))
