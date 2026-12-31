@@ -58,6 +58,10 @@ The claims queue in the UI (`GET /api/claims`) and the router read the same sour
 
 **Evidence** is an object per claim with the facts the tools need: `loss_date` (`YYYY-MM-DD`), `loss_year`, `reported`, `peril`, `driver`, `policy`, `subrogation`, `fraud`, `valuations`, `excluded`, `exclude_all`, `custom_ops`, `custom_source`. Every key is optional, and nothing is filled in for a missing one: the coverage check needs `loss_date`, `peril` and `policy`; the parts, supplement and total-loss checks need `loss_date` or `loss_year` to age the vehicle; without them that check is not computed. `CLAIM_EVIDENCE` in `backend/agentic_router.py` is the worked example of every shape. Fractions (a fault share of `0.70`) are read as exact decimals.
 
+In `fraud`, write `loss_time` as a 24-hour `HH:MM` time and `scene.single_vehicle` and `scene.remote` as `true` or `false`. `scene.police_report` set to `null` means there is no report, and an empty `scene.witnesses` list means there was no independent witness. Leave a key out when the record does not say: the check then reports the fact as missing.
+
+Write amounts in full (`"$14,000"`). A shortened amount such as `"$14k"` is refused and the figure is not computed.
+
 ### What happens to outside records
 
 Records from `file` and `http` are outside data whose text ends up in model prompts and in answers, so before the router sees them:

@@ -137,9 +137,13 @@ class S3DocumentBlobStore(DocumentBlobStore):
         self._client.put_object(**params)
 
     def get(self, key: str) -> bytes:
-        response = self._client.get_object(
-            Bucket=self.bucket, Key=self._object_key(key)
-        )
+        try:
+            response = self._client.get_object(Bucket=self.bucket, Key=self._object_key(key))
+        except botocore.exceptions.ClientError as exc:
+            # As the local store reports it; anything else may be an outage worth a retry.
+            if exc.response["Error"]["Code"] == "NoSuchKey":
+                raise FileNotFoundError(key) from exc
+            raise
         try:
             return response["Body"].read()
         finally:

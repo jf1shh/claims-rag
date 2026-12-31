@@ -266,9 +266,12 @@ class OpenAICompatibleClient(ChatClient):
             stage,
         )
         try:
-            return choice["message"]["content"]
+            content = choice["message"]["content"]
         except (KeyError, TypeError) as exc:
             raise ChatClientError("LLM response missing content") from exc
+        if not isinstance(content, str):  # "content": null
+            raise ChatClientError("LLM response missing content")
+        return content
 
     def yes_probability(self, messages, *, model, stage="answerability_check"):
         choice = self._first_choice(
@@ -309,19 +312,32 @@ class OpenAICompatibleClient(ChatClient):
                 stream=True,
             )
             resp.raise_for_status()
-            for line in resp.iter_lines(decode_unicode=True):
+            finished = False  # some servers send a finish_reason and no [DONE]
+            for line in resp.iter_lines():
                 if self._clock() >= bound:
                     raise LLMDeadlineExceeded("LLM stream exceeded the allotted time")
+                # SSE is UTF-8. Decoding here keeps requests from guessing ISO-8859-1 when the server
+                # sends no charset.
+                if isinstance(line, bytes):
+                    line = line.decode("utf-8", errors="replace")
                 if not line or not line.startswith("data:"):
                     continue
                 data = line[len("data:"):].strip()
                 if data == "[DONE]":
                     return
-                chunk = json.loads(data)
-                delta = chunk["choices"][0]["delta"]
-                content = delta.get("content")
+                choices = json.loads(data)["choices"]
+                if not choices:  # a usage event
+                    continue
+                choice = choices[0]
+                # Only the last event may come without a delta.
+                delta = choice.get("delta") if choice.get("finish_reason") else choice["delta"]
+                content = (delta or {}).get("content")
                 if content:
                     yield content
+                if choice.get("finish_reason"):
+                    finished = True
+            if not finished:
+                raise ChatClientError("LLM stream ended before it was complete")
         except ChatClientError:
             raise
         except Exception as exc:

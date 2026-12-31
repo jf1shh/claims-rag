@@ -122,8 +122,11 @@ def parse_bounded(path, kind, max_bytes, max_chars, timeout,
     check_container(path, max_bytes, max_chars)
     if kind == 'txt':
         # Plain text needs only bounded decoding, not a complex file parser.
-        with Path(path).open(encoding='utf-8', errors='ignore') as source:
-            return check_text(source.read(max_chars + 1), max_chars)
+        from backend.rag_engine import clean_text, text_encoding
+        with Path(path).open('rb') as source:
+            encoding = text_encoding(source.read(4))
+        with Path(path).open(encoding=encoding, errors='ignore') as source:
+            return clean_text(check_text(source.read(max_chars + 1), max_chars))
     with tempfile.TemporaryDirectory(prefix='claims-parse-') as folder:
         output = Path(folder) / 'text.txt'
         # Minimal environment: the parser subprocess has no business seeing

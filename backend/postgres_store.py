@@ -43,6 +43,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
+from backend.legal_hold import refuse_deleting_held, refuse_replacing_held
 from backend.metrics import stage, timed
 
 logger = logging.getLogger(__name__)
@@ -297,7 +298,7 @@ class PostgresVectorStore:
         transaction then fails, the just-staged blob is deleted since nothing
         references it.
         """
-        from backend.rag_engine import TextChunker, engine_model_id, safe_filename
+        from backend.rag_engine import PARENT_CHUNK_OVERLAP, TextChunker, engine_model_id, safe_filename
         from backend.source_storage import discard_staged, stage_source
 
         filename = safe_filename(filename)
@@ -306,7 +307,7 @@ class PostgresVectorStore:
 
         # 1. Generate parent/child chunks and embeddings up front, with no
         # connection open.
-        parent_chunks = TextChunker.chunk(text, chunk_size=1200, chunk_overlap=200)
+        parent_chunks = TextChunker.chunk(text, chunk_size=1200, chunk_overlap=PARENT_CHUNK_OVERLAP)
         parent_payloads = []
         for p_idx, p_text in enumerate(parent_chunks):
             child_chunks = TextChunker.chunk(p_text, chunk_size=250, chunk_overlap=50)
@@ -335,6 +336,13 @@ class PostgresVectorStore:
             # (tenant_id, claim_id, filename) NULLS NOT DISTINCT unique index
             # already makes a cross-scope collision impossible, so this is a
             # plain scoped delete-then-insert, not a guard.
+            # One writer per (tenant, claim, filename) at a time. Without the lock two uploads
+            # of the same name each miss the other's uncommitted row, and the second fails on
+            # the unique index.
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (json.dumps(["document", self.tenant_id, claim_id, filename]),),
+            )
             replaced = conn.execute(
                 """
                 DELETE FROM documents
@@ -344,6 +352,8 @@ class PostgresVectorStore:
                 """,
                 (self.tenant_id, filename, claim_id),
             ).fetchone()
+            if replaced:
+                refuse_replacing_held(self, filename, claim_id)  # raises; the delete rolls back
             replaced_storage_key = replaced[0] if replaced else None
             # A re-upload replaces the content, not the decision about when the document is in
             # force: a retired document stays retired until someone clears its dates.
@@ -496,26 +506,51 @@ class PostgresVectorStore:
             conn.close()
         return count
 
-    def delete_document(self, filename, claim_id=None) -> bool:
+    def delete_document(self, filename, claim_id=None, only_key=None) -> bool:
         """Removes the document in the given scope (claim_id, filename) within
         this tenant, and (cascade) its chunks/embeddings/FTS rows. False if no
         such document exists. The physical file is removed only after the
-        delete commits."""
-        from backend.rag_engine import safe_filename
+        delete commits.
+
+        With `only_key`, deletes only the version stored under that key (as
+        `get_blob_key` gives it) and returns False for any other. Raises
+        SourceCleanupError when the row is deleted and its source is not."""
+        from backend.rag_engine import _blob_key, safe_filename
 
         filename = safe_filename(filename)
-        source_key = self.get_blob_key(filename, claim_id)
         conn = self._connect()
         try:
-            cur = conn.execute(
+            # The source to remove is the one the deleted row names: a key looked up before the
+            # delete may belong to a version an upload has since replaced.
+            deleted = conn.execute(
                 """
                 DELETE FROM documents
                 WHERE tenant_id = %s AND filename = %s AND claim_id IS NOT DISTINCT FROM %s
-                RETURNING id
+                RETURNING storage_key
                 """,
                 (self.tenant_id, filename, claim_id),
-            )
-            deleted = cur.rowcount > 0
+            ).fetchone()
+            storage_key = deleted[0] if deleted else None
+            if deleted is None or (only_key is not None and (storage_key or _blob_key(claim_id, filename)) != only_key):
+                conn.rollback()
+                return False
+            # As the download path reads it: without a blob store a legacy row (no storage key) is
+            # the plain storage_dir/<filename>, which another scope's legacy row may still use.
+            if storage_key is None and self.blob_store is not None:
+                storage_key = _blob_key(claim_id, filename)
+            elif storage_key is None:
+                # Two deletes at once would each still see the other's row and both leave the file.
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (json.dumps(["legacy-source", self.tenant_id, filename]),),
+                )
+                if conn.execute(
+                    "SELECT 1 FROM documents WHERE tenant_id = %s AND filename = %s AND storage_key IS NULL LIMIT 1",
+                    (self.tenant_id, filename),
+                ).fetchone() is None:
+                    storage_key = filename
+            # Last, because both the delete and the lock above can wait. Raises; the delete rolls back.
+            refuse_deleting_held(self, claim_id)
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -523,10 +558,15 @@ class PostgresVectorStore:
         finally:
             conn.close()
 
-        if deleted and source_key:
-            from backend.source_storage import source_store
-            source_store(self).delete(source_key)
-        return deleted
+        if storage_key is None:
+            return True
+        from backend.source_storage import SourceCleanupError, source_store
+        try:
+            source_store(self).delete(storage_key)
+        except Exception as exc:
+            raise SourceCleanupError(f"the document is deleted but its source could not be removed "
+                                     f"({type(exc).__name__})") from exc
+        return True
 
     def get_all_documents(self):
         """Global (claim_id IS NULL) documents in this tenant, newest first."""
@@ -582,9 +622,13 @@ class PostgresVectorStore:
 
         return [document_row(*r) for r in rows]
 
-    def get_claim_chunks(self, claim_id):
-        """Every parent chunk of this tenant's claim-scoped documents, unranked
-        (score=1.0 sentinel) -- the guaranteed claim-dossier context fix."""
+    def get_claim_chunks(self, claim_id, as_of=None):
+        """Every parent chunk of this tenant's claim-scoped documents in force on `as_of`
+        (today by default), unranked (score=1.0 sentinel) -- the guaranteed claim-dossier
+        context fix."""
+        from backend.rag_engine import clean_iso_date, today_iso
+
+        as_of = clean_iso_date(as_of, "as_of") or today_iso()
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -593,9 +637,11 @@ class PostgresVectorStore:
                 FROM parent_chunks p
                 JOIN documents d ON p.document_id = d.id
                 WHERE d.tenant_id = %s AND d.claim_id = %s
+                  AND (d.effective_from IS NULL OR d.effective_from <= %s::date)
+                  AND (d.effective_to IS NULL OR d.effective_to > %s::date)
                 ORDER BY d.filename, p.chunk_index
                 """,
-                (self.tenant_id, claim_id),
+                (self.tenant_id, claim_id, as_of, as_of),
             ).fetchall()
         finally:
             conn.close()
@@ -622,7 +668,9 @@ class PostgresVectorStore:
             ).fetchall()
         finally:
             conn.close()
-        return "\n\n".join(r[0] for r in rows)
+        from backend.rag_engine import join_overlapping_chunks
+
+        return join_overlapping_chunks(r[0] for r in rows)
 
     def get_document_metadata(self, filename, claim_id=None):
         from backend.rag_engine import safe_filename

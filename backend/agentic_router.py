@@ -885,6 +885,19 @@ class AgenticRAGRouter:
             **tools,
         }
 
+    @staticmethod
+    def _served_sources(top_matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [
+            {
+                **m,
+                "filename": m["filename"],
+                "file_type": m.get("file_type", "txt"),
+                "content": m["content"],
+                "score": round(m.get("score", 0.0), 3),
+            }
+            for m in top_matches
+        ]
+
     def run_query_stream(
         self,
         *,
@@ -947,9 +960,19 @@ class AgenticRAGRouter:
             if not getattr(caps, "simulation_mode", True):
                 yield {"type": "final", **self._unavailable(logs)}
                 return
-            res = self.run_query(query_text, claim_id, engine, embedding_engine,
-                                  vector_store, reranking_engine)
-            yield _final(res.get("answer"), res.get("sources") or [], res.get("engine"), "simulated")
+            try:
+                res = self.run_query(query_text, claim_id, engine, embedding_engine,
+                                      vector_store, reranking_engine)
+                final = _final(res.get("answer"), res.get("sources") or [], res.get("engine"), "simulated",
+                               claim_dossier=res.get("claim_dossier"))
+            except Exception as exc:  # noqa: BLE001 -- same error event as the live path, so the stream still ends
+                logs.append(f"❌ [Pipeline Error] The simulated answer failed: {type(exc).__name__}.")
+                final = _final(
+                    "An internal error occurred while processing this request. Please try again, or contact "
+                    "support if the issue persists.",
+                    [], "simulated", "error",
+                )
+            yield final
             return
 
         # Same engine allowlist as run_query -- see the SSRF comment there for
@@ -1029,6 +1052,7 @@ class AgenticRAGRouter:
                     yield _final(
                         sim_result.get("answer"), sim_result.get("sources") or [],
                         sim_result.get("engine"), "simulated",
+                        claim_dossier=sim_result.get("claim_dossier"),
                     )
                     return
                 # Some tokens already streamed to the client -- there's no
@@ -1038,14 +1062,13 @@ class AgenticRAGRouter:
                 ttf = round((first_token_at - start_time) * 1000, 1) if first_token_at is not None else None
                 yield _final(
                     "".join(chunks),
-                    [
-                        {"filename": fn, "content": "", "file_type": "txt", "score": 0.0}
-                        for fn in filenames
-                    ],
+                    # The same evidence as a finished answer, so the guard, provenance and figure checks apply.
+                    self._served_sources(top_matches),
                     "lm-studio (agentic)",
                     "error",
                     ttf_ms=ttf,
                     tool_section=tool_section,
+                    claim_dossier=(self._get_claim_context_markdown(claim_id) if claim_id else "") or None,
                 )
                 return
 
@@ -1055,16 +1078,7 @@ class AgenticRAGRouter:
             ttf = round((first_token_at - start_time) * 1000, 1) if first_token_at is not None else None
             yield _final(
                 "".join(chunks),
-                [
-                    {
-                        **m,
-                    "filename": m["filename"],
-                        "file_type": m.get("file_type", "txt"),
-                        "content": m["content"],
-                        "score": round(m.get("score", 0.0), 3),
-                    }
-                    for m in top_matches
-                ],
+                self._served_sources(top_matches),
                 "lm-studio (agentic)",
                 ttf_ms=ttf,
                 tool_section=tool_section,
@@ -1577,9 +1591,27 @@ class AgenticRAGRouter:
 
     @staticmethod
     def _amount_after(text: str, word: str):
-        """'ACV of $14,000' -> Decimal('14000'); None when the query does not state it."""
-        match = re.search(rf"{word}\b[^$\d]{{0,20}}\$?([\d,]+(?:\.\d+)?)", text, re.IGNORECASE)
-        return Decimal(match.group(1).replace(",", "")) if match else None
+        """'ACV of $14,000' -> Decimal('14000'). Only an amount written right after the word counts
+        ($14,000, 14,000, $14k or 14000, optionally after of/is/:/=). None otherwise, so the caller
+        asks for it instead of reading some other number in the query as the amount. A range or a
+        broken digit group ("$14 500") is not one amount either."""
+        pattern = (
+            rf"\b{word}\b\)?(?:\s+(?:value|estimate|bid|offer))?"
+            r"(?:\s+(?:of|is|was|at)\b|\s*[:=])?(?:\s+(?:about|approximately|around))?\s*"
+            r"(?P<dollar>\$\s?)?(?P<number>\d{1,3}(?:,\d{3})+|\d+)(?P<cents>\.\d{1,2})?(?P<k>k)?"
+            r"(?![\w%-]|[.,]\d|\s*(?:thousand|grand|million|k)\b"
+            r"|,?\s+\d{3}(?!\d|%|[a-jln-z]\b)"  # "330i" is a car, "500USD" is not
+            r"|\s*(?:-|\u2013|\u2014|to\b|or\b)\s*(?:\$\s?\d|\d{1,3},\d{3}|\d{3,}|\d+(?:\.\d+)?\s?k\b))"
+        )
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            number = match["number"]
+            # A bare short number or a year ("ACV 2020 BMW") is not a clear amount.
+            if not (match["dollar"] or match["k"] or "," in number) and (
+                    len(number) < 3 or re.fullmatch(r"(?:19|20)\d\d", number)):
+                continue
+            amount = Decimal(number.replace(",", "") + (match["cents"] or ""))
+            return amount * 1000 if match["k"] else amount
+        return None
 
     def _run_simulated_agent(
         self,

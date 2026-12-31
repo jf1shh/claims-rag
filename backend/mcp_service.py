@@ -524,7 +524,6 @@ class ClaimsRAGMcpService:
         mode = self.settings.provenance_check
         if (
             mode == "off"
-            or result.get("status") == "error"
             or (result.get("guard") or {}).get("action") in {"withheld", "declined"}
             or "simulated" in str(result.get("engine", ""))
         ):
@@ -669,6 +668,7 @@ class ClaimsRAGMcpService:
             claim_id=claim_id,
             engine=resolved_engine,
             sources=[source.get("filename") for source in result.get("sources", [])],
+            outcome="failed" if result.get("status") == "error" else "completed",
             **self._model_audit_fields(),
             **self._guard_audit_fields(result),
         )

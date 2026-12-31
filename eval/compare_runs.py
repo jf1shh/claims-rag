@@ -10,7 +10,8 @@ and after, then
 
     .venv/bin/python eval/compare_runs.py OLD.json NEW.json [--md report.md] [--min-move 0.2]
 
-Exit code: 0 no metric is lower, 1 at least one metric is lower, 2 the runs cannot be
+Exit code: 0 no metric is lower, 1 at least one metric is lower or lost its scores (the old
+run scored it and the new run has none, or too few for a verdict), 2 the runs cannot be
 compared (a different judge; pass --allow-judge-change to compare anyway).
 
 This complements eval/drift_monitor.py, which checks a run against an accepted baseline
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -34,16 +36,22 @@ def _judge(summary: dict):
     return summary.get("judge_model") or summary.get("model")
 
 
+def _finite_rows(run: dict) -> list[dict]:
+    """The run's rows with NaN and infinite scores read as missing."""
+    return [{key: None if isinstance(value, float) and not math.isfinite(value) else value
+             for key, value in row.items()} for row in run.get("results") or []]
+
+
 def compare(old: dict, new: dict, *, min_move: float = 0.2, allow_judge_change: bool = False) -> dict:
     old_summary, new_summary = old.get("summary") or {}, new.get("summary") or {}
-    old_rows, new_rows = old.get("results") or [], new.get("results") or []
+    old_rows, new_rows = _finite_rows(old), _finite_rows(new)
     old_ids, new_ids = {row.get("id") for row in old_rows}, {row.get("id") for row in new_rows}
     report = {
         "comparable": True,
         "old": {"generator_model": old_summary.get("model"), "judge_model": _judge(old_summary), "n": len(old_rows)},
         "new": {"generator_model": new_summary.get("model"), "judge_model": _judge(new_summary), "n": len(new_rows)},
         "only_in_old": sorted(old_ids - new_ids), "only_in_new": sorted(new_ids - old_ids),
-        "notes": [], "metrics": {}, "moved": [],
+        "notes": [], "metrics": {}, "moved": [], "unscored": [],
     }
     if _judge(old_summary) != _judge(new_summary):
         report["notes"].append(f"the judge changed ({_judge(old_summary)} to {_judge(new_summary)}): score "
@@ -61,6 +69,13 @@ def compare(old: dict, new: dict, *, min_move: float = 0.2, allow_judge_change: 
     for metric in METRICS:
         pairs = eval_stats.paired(old_rows, new_rows, metric)
         report["metrics"][metric] = eval_stats.paired_difference(pairs)
+        # Scores that went missing must not read as "no change".
+        scored_before = sum(bool(eval_stats.numbers([row.get(metric)])) for row in old_rows if row.get("id") in new_ids)
+        lost_verdict = scored_before >= 5 and report["metrics"][metric]["verdict"] == "too_few"
+        if scored_before and (not pairs or lost_verdict):
+            report["unscored"].append(metric)
+            report["notes"].append(f"{metric}: the old run scored {scored_before} shared question(s), "
+                                   f"the new run only {len(pairs)} of them")
         for question, before, after in pairs:
             if abs(after - before) >= min_move:
                 report["moved"].append({"id": question, "metric": metric, "old": round(before, 3),
@@ -118,7 +133,7 @@ def main(argv=None) -> int:
         Path(args.json).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if not report["comparable"]:
         return 2
-    return 1 if report["lower"] else 0
+    return 1 if report["lower"] or report["unscored"] else 0
 
 
 if __name__ == "__main__":

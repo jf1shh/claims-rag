@@ -12,7 +12,8 @@ def _source(matches, name):
     return texts.pop() if len(texts) == 1 else ""
 
 
-# Both the existing index and new uploads use pandas' fixed-width Excel output.
+# Documents indexed before 2026-12-30 hold pandas' fixed-width Excel output, later ones hold cells
+# separated by " | ". Both read the same once the separators are dropped.
 # Require the full schema and every row, so a missing cell cannot shift a value.
 _COLUMNS = ("Policy Plan", "Coverage Category", "Coverage Limit ($)", "Standard Deductible ($)",
             "Towing & Roadside Assistance", "Rental Reimbursement ($/Day)")
@@ -22,7 +23,7 @@ _ROW = re.compile(r"(\w+ Auto \(Plan [A-Z]\)) (Comprehensive Perils|Collision Da
 
 
 def _policy_rows(text):
-    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    lines = [" ".join(line.replace(" | ", " ").split()) for line in text.splitlines() if line.strip()]
     if len(lines) < 3 or not lines[0].startswith("--- Sheet:") or lines[1] != " ".join(_COLUMNS):
         return []
     rows = []

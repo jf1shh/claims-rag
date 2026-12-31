@@ -152,6 +152,40 @@ def test_given_same_dedupe_key_twice_then_newest_job_is_found(make_pool, tenant)
 
 
 @needs_postgres
+def test_given_a_key_prefix_then_the_newest_job_of_that_exact_prefix_is_returned(make_pool, tenant):
+    store = PostgresJobStore(make_pool(tenant))
+    now = datetime.now(timezone.utc)
+    for job_id, key, age in (
+        ("job_old", "s3:inbound/global/a_1.txt:e1", 3),
+        ("job_new", "s3:inbound/global/a_1.txt:e2", 2),
+        ("job_longer_name", "s3:inbound/global/a_1.txt:x:e3", 1),
+        ("job_wildcard", "s3:inbound/global/ab1.txt:e4", 0),
+    ):
+        store.create(_job(tenant, job_id=job_id, idempotency_key=key, created_at=now - timedelta(hours=age)))
+    assert store.find_latest_by_dedupe_prefix(tenant, "s3:inbound/global/a_1.txt:").job_id == "job_new"
+    assert store.find_latest_by_dedupe_prefix(tenant, "s3:inbound/global/missing:") is None
+
+
+@needs_postgres
+def test_given_job_states_when_failing_only_if_unclaimed_then_only_a_free_queued_job_changes(make_pool, tenant):
+    store = PostgresJobStore(make_pool(tenant))
+    for job_id in ("job_free", "job_live", "job_lapsed", "job_own"):
+        store.create(_job(tenant, job_id=job_id))
+    store.create(_job(tenant, job_id="job_done", status=IngestionStatus.indexed))
+    store.claim("job_live", tenant, "other", 120)
+    store.claim("job_lapsed", tenant, "other", 120, now=datetime.now(timezone.utc) - timedelta(hours=1))
+    store.claim("job_own", tenant, "me", 120)
+
+    changed = [store.fail_if_unclaimed(job_id, tenant, "CODE", "why", 120, claim_token="me")
+               for job_id in ("job_free", "job_live", "job_lapsed", "job_own", "job_done")]
+
+    assert changed == [True, False, True, True, False]
+    assert store.fail_if_unclaimed("job_live", tenant, "CODE", "why", 120) is False  # no token of its own
+    assert store.get("job_live", tenant).status is IngestionStatus.queued
+    assert store.get("job_free", tenant).error_code == "CODE"
+
+
+@needs_postgres
 def test_given_update_then_fields_change_and_unknown_fields_are_rejected(make_pool, tenant):
     store = PostgresJobStore(make_pool(tenant))
     job = store.create(_job(tenant))
@@ -220,7 +254,11 @@ def test_given_claim_purge_helpers_then_counts_scrub_and_delete_are_scoped(make_
     assert scrubbed.checksum is None
     assert store.get("c2_done", tenant).filename == "a.pdf"
 
-    assert store.delete_for_claim(tenant, "#2026-1") == 2
+    # A purge keeps what is still running and the jobs of files that are still there.
+    now = datetime.now(timezone.utc)
+    assert store.delete_for_claim(tenant, "#2026-1", finished_by=now, keep_files=["a.pdf"]) == 0
+    assert store.delete_for_claim(tenant, "#2026-1", finished_by=now) == 1
+    assert store.delete_for_claim(tenant, "#2026-1") == 1
     assert store.count_for_claim(tenant, "#2026-1") == 0
     assert store.count_for_claim(tenant, "#2026-2") == 1
 

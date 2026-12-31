@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,11 @@ def detect_kind(data: dict) -> str:
     )
 
 
+def _is_score(value) -> bool:
+    """A finite number. NaN compares false with everything, so it would pass every check."""
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
 def _finding(rule: str, metric: str, id_, baseline, current) -> dict:
     delta = current - baseline if isinstance(baseline, (int, float)) and isinstance(current, (int, float)) else None
     return {"rule": rule, "metric": metric, "id": id_, "baseline": baseline, "current": current, "delta": delta}
@@ -52,7 +58,12 @@ def _new_report(kind: str) -> dict:
 
 
 def _track_aggregate(report: dict, metric: str, baseline, current) -> tuple | None:
-    if not isinstance(baseline, (int, float)) or not isinstance(current, (int, float)):
+    if not _is_score(baseline):
+        return None
+    if not _is_score(current):
+        # A score the baseline has and this run lacks (a judge that failed every time, say)
+        # must not pass, or be accepted as the next baseline.
+        report["regressions"].append(_finding("missing_metric", metric, None, baseline, None))
         return None
     delta = current - baseline
     report["summary"][metric] = {"baseline": baseline, "current": current, "delta": delta}
@@ -107,12 +118,12 @@ def _compare_golden(baseline: dict, current: dict, tol: dict, allow_model_change
             report["regressions"].append(_finding("missing_question", "id", qid, "present", "missing"))
             continue
         b_recall, c_recall = b_row.get("hybrid_recall"), c_row.get("hybrid_recall")
-        if isinstance(b_recall, (int, float)) and isinstance(c_recall, (int, float)):
+        if _is_score(b_recall) and _is_score(c_recall):
             if (b_recall - c_recall) >= GOLDEN_RECALL_DROP:
                 report["regressions"].append(_finding("question_recall_drop", "hybrid_recall", qid, b_recall, c_recall))
         for metric in ("faithfulness", "correctness"):
             b_v, c_v = b_row.get(metric), c_row.get(metric)
-            if isinstance(b_v, (int, float)) and isinstance(c_v, (int, float)):
+            if _is_score(b_v) and _is_score(c_v):
                 judge_drops.append((b_v - c_v, metric, qid, b_v, c_v))
 
     for qid in c_results:
@@ -195,7 +206,7 @@ def _worst_rank(row: dict):
     ranks = (row.get("ranks") or {}).values()
     if not ranks:
         return None
-    if any(v is None for v in ranks):
+    if any(v is None for v in ranks) or not all(math.isfinite(v) for v in ranks):
         return None
     return max(ranks)
 

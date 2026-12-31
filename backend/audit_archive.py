@@ -202,6 +202,19 @@ def verify_history(archives: list[Path]) -> dict[str, Any]:
     return {**summary, "ok": True, "events_archived": previous["events_archived"], "head_hash": previous["head_hash"]}
 
 
+def hash_in_archives(archives: list[Path], position: int) -> str | None:
+    """Hash of the tenant's `position`-th event (1-based) as the archive holding it records it, or
+    None when none of these archives holds it. Verify the archives first (`verify_history`)."""
+    for archive in map(Path, archives):
+        manifest = load_manifest(manifest_path(archive))
+        if manifest["events_before"] < position <= manifest["events_archived"]:
+            with gzip.open(archive, "rt", encoding="utf-8") as lines:
+                for count, line in enumerate(lines, start=manifest["events_before"] + 1):
+                    if count == position:
+                        return json.loads(line)["hash"]
+    return None
+
+
 def plan_prune(pool: PgStatePool, archive: Path, *, min_age_days: int, now: datetime | None = None) -> dict[str, Any]:
     """Everything prune checks, without deleting. Raises AuditArchiveError when prune would refuse."""
     archive = Path(archive)

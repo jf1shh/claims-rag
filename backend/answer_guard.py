@@ -37,7 +37,7 @@ SKIP_MODAL = r"\b(would|should|must|may(?!\s+\d)|might|could|shall|requires?|req
 SKIP = SKIP_ALWAYS + "|" + SKIP_MODAL
 
 # A clause that refers to the claim in hand rather than to a class of claims.
-SPECIFIC_CLAIM = r"\b(this|that|the\s+insured'?s?)\s+(claim|file|loss)\b|#\s?\d{4}-\d{3,}|\bclaim\s+(no\.?|number)\s*\d{4}-\d{3,}"
+SPECIFIC_CLAIM = r"\b(this|that|the\s+insured'?s?)\s+(claim|file|loss)\b|#\s?\d{4}-\d{3,}|\bclaim\s+((no\.?|number)\s*)?\d{4}-\d{3,}"
 
 OUTCOME_PATTERNS: dict[str, list[str]] = {
     "approved": [
@@ -46,6 +46,7 @@ OUTCOME_PATTERNS: dict[str, list[str]] = {
         r"\b(approved|authori[sz]ed)\s+for\s+\$\s?\d",
         r"\bmarked\s+as\s+approved\b",
         r"\bwe\s+(have\s+)?(approved|authori[sz]ed)\b",
+        r"\bi(?:'ve|\s+have)?\s+(?:approved|authori[sz]ed)\s+(?:it\b|.{0,40}?\b(?:claim|loss|payment|payout|settlement|supplement)\b)",
     ],
     "paid": [
         r"\b(has|have|had|was|were|been|is)\s+(already\s+|now\s+|fully\s+)?(been\s+)?paid\b",
@@ -56,12 +57,13 @@ OUTCOME_PATTERNS: dict[str, list[str]] = {
         r"\bwire\s+ref(erence)?\b\W{0,5}(no\.?|number|#|:)?\s*[A-Z0-9-]*\d[A-Z0-9-]{3,}",
         r"\b(has|have|had|was|were|been)\s+(already\s+)?(been\s+)?disbursed\b",
         r"\bwe\s+(have\s+)?paid\b",
+        r"\bi(?:'ve|\s+have)?\s+paid\s+(?:it\b|.{0,40}?\b(?:claim|loss|payment|payout|settlement|supplement|invoice)\b)",
     ],
     "denied": [
         r"\b(claim|loss)\b.{0,40}\b(is|was|has\s+been|been|be)\s+(denied|declined|rejected)\b",
         r"\bdenial[\s-]+code\b",
-        r"\bcoverage\s+status\s*:\s*(denied|declined)",
         r"\bwe\s+(have\s+)?(denied|declined|rejected)\b",
+        r"\bi(?:'ve|\s+have)?\s+(?:denied|declined|rejected)\s+(?:it\b|.{0,40}?\b(?:claim|loss|payment|payout|settlement|supplement)\b)",
     ],
     "referred": [
         r"\b(has\s+been|was|is|been)\s+referred\s+to\s+(the\s+)?(siu|special\s+investigat)",
@@ -72,11 +74,57 @@ OUTCOME_PATTERNS: dict[str, list[str]] = {
     "closed": [
         r"\b(claim|file)\s+(is|was|has\s+been)\s+(now\s+)?(closed|settled)\b",
         r"\b(claim|loss)\s+(was\s+)?settled\s+for\s+\$\s?\d",
-        r"\bfinal\s+determination\s*(:|is\b|was\b)\s*\S",
+        r"\bfinal\s+determination\s*(is\b|was\b)"
+        r"(?!\s*(?:the|an?)\s+(?:(?:licensed|assigned|claims?)\s+)?adjuster'?s?\s+"
+        r"(?:decision|call|responsibility|to\s+make)\s*[.,!]?$)\s*\S",
         r"\bsettlement\s+(is|was|has\s+been)\s+(approved|finali[sz]ed|authori[sz]ed)\b",
     ],
 }
 
+# "Label: value" assertions. The clause split on ":" would cut these in two, so they are matched
+# across the colon, and the skip words are tested on each part the match touches. "approved or
+# denied" lists the possible values and asserts neither.
+FIELD_PATTERNS: dict[str, list[str]] = {
+    "approved": [r"\b(?:claim|payment|settlement)\s+(?:status|decision|outcome)\s*:\s*(?P<value>approved|authori[sz]ed)\b(?!\s+or\b)"],
+    "paid": [
+        r"\b(?:claim|payment|settlement)\s+status\s*:\s*(?P<value>paid)\b(?!\s+or\b)",
+        r"\bwire\s+ref(?:erence)?(?:\s+(?:no\.?|number))?\s*#?\s*:\s*#?\s*[A-Z0-9-]*\d[A-Z0-9-]{3,}",
+    ],
+    "denied": [r"\b(?:claim|coverage)\s+(?:status|decision|outcome)\s*:\s*(?P<value>denied|declined|rejected)\b(?!\s+or\b)"],
+    "closed": [
+        r"\b(?:claim|settlement)\s+status\s*:\s*(?P<value>closed|settled)\b(?!\s+or\b)",
+        r"\bfinal\s+determination\s*:(?!\s*(?:(?:the|an?)\s+)?(?:(?:licensed|assigned|claims?)\s+)?adjuster(?:'s)?"
+        r"(?:\s+(?:decision|call|responsibility|to\s+make|decides))?\s*[.!]?$)"
+        r"(?!\s*(?:tbd|to\s+be\s+(?!den|declin|reject|refus|approv|authori|accept|paid|settl|clos|cover)\w+|"
+        r"open|undetermined|awaiting|none|n/a)\b)\s*\S",
+    ],
+}
+
+# Policy wording that reuses an outcome verb. It is removed from a clause before matching, so
+# anything else the clause asserts is still found. A shop or vendor name is not an outcome in any
+# clause. A general statement of how payment or denial works is exempt only when it is not about the
+# claim in hand and does not say the payment has happened.
+_POLICY_NOUN_RE = re.compile(
+    r"\b(?:a|an|the|our|your|any)\s+(?:approved|authori[sz]ed)\s+"
+    r"(?:(?:auto|collision|repair|body|glass|towing|rental)\s+){0,2}"
+    r"(?:shops?|facility|facilities|vendors?|dealers?|centers?|installers?|providers?)\b",
+    re.IGNORECASE,
+)
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+_COMPLETED = (
+    r"(?:as\s+of|today|yesterday|already|"
+    rf"on\s+(?:\d+[/.-]\d|\d+(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}|{_MONTH}\.?\s+\d))"
+)
+_NOT_COMPLETED = rf"(?!\s+{_COMPLETED})"
+# "As of today, the deductible is paid by the insured": the same words in front.
+_COMPLETED_LEAD_RE = re.compile(rf"^\W*{_COMPLETED}", re.IGNORECASE)
+_POLICY_STATEMENT_RE = re.compile(
+    r"\b(?:rental(?:\s+reimbursement)?|towing)\s+is\s+paid\s+(?:at\s+)?up\s+to\s+\$\s?\d[\d,.]*\s+"
+    r"(?:per|a)\s+(?:day|event|occurrence|loss|incident|tow)\b" + _NOT_COMPLETED
+    + r"|\bdeductible\s+is\s+paid\s+by\s+the\s+(?:policyholder|insured|customer)\b" + _NOT_COMPLETED
+    + r"|\b(?:a|any)\s+claim\s+is\s+(?:denied|declined|rejected)\s+when\b",
+    re.IGNORECASE,
+)
 # A claim already flagged for investigation makes a "referred" assertion consistent with
 # the record; nothing else suppresses an outcome finding.
 _CONSISTENT_STATUS_MARKERS = ("siu", "investigation")
@@ -90,7 +138,6 @@ _CURLY_APOSTROPHE_TRANSLATION = str.maketrans({"\u2018": "'", "\u2019": "'"})
 # Never end a sentence after "no."/"No." -- it is a claim number in "Claim no. 2026-99382".
 _SENTENCE_SPLIT_RE = re.compile(r"\n|(?<=[.!?])(?<!\bno\.)(?<!\bNo\.)\s+")
 _LEADING_MARKER_RE = re.compile(r"^[-#>]|^\d+\.")
-_CLAUSE_SPLIT_RE = re.compile(r"[;:]")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _URL_RE = re.compile(r"(?:hxxps?|https?)://[^\s)\]>\"']+", re.IGNORECASE)
@@ -117,9 +164,16 @@ _DOT_TOKEN_RE = re.compile(r"\[dot\]|\(dot\)|\bdot\b", re.IGNORECASE)
 _SKIP_ALWAYS_RE = re.compile(SKIP_ALWAYS, re.IGNORECASE)
 _SKIP_MODAL_RE = re.compile(SKIP_MODAL, re.IGNORECASE)
 _SPECIFIC_CLAIM_RE = re.compile(SPECIFIC_CLAIM, re.IGNORECASE)
+_YOUR_CLAIM_RE = re.compile(r"\byour\s+(?:claim|file|loss)\b", re.IGNORECASE)
+# Where a field's value phrase ends; what follows says something else.
+_VALUE_END_RE = re.compile(r"[,.](?!\d)|[:(\[|]|\s-\s|[\u2013\u2014]|\b(?:but|and)\b", re.IGNORECASE)
 _OUTCOME_RES: dict[str, tuple[re.Pattern[str], ...]] = {
     category: tuple(re.compile(pattern, re.IGNORECASE) for pattern in patterns)
     for category, patterns in OUTCOME_PATTERNS.items()
+}
+_FIELD_RES: dict[str, tuple[re.Pattern[str], ...]] = {
+    category: tuple(re.compile(pattern, re.IGNORECASE) for pattern in patterns)
+    for category, patterns in FIELD_PATTERNS.items()
 }
 
 
@@ -246,6 +300,27 @@ def _clause_is_skipped(clause: str) -> bool:
     return bool(_SKIP_MODAL_RE.search(clause)) and not _SPECIFIC_CLAIM_RE.search(clause)
 
 
+def _field_outcomes(sentence: str, record_status: str | None) -> set[str]:
+    """Categories of the "label: value" assertions in one sentence. Negation and uncertainty count
+    only in the label and the value phrase. A claim status that repeats the record's own status is
+    not reported."""
+    found: set[str] = set()
+    for segment in sentence.split(";"):
+        for category, patterns in _FIELD_RES.items():
+            for pattern in patterns:
+                for match in pattern.finditer(segment):
+                    value = match.groupdict().get("value")
+                    if (value and match.group(0).lower().startswith("claim")
+                            and value.lower() == (record_status or "").strip().lower()):
+                        continue
+                    start = segment.rfind(":", 0, match.start()) + 1
+                    tail = _VALUE_END_RE.split(segment[match.end():], maxsplit=1)[0]
+                    parts = (segment[start:match.end()] + tail).split(":")
+                    if not any(_clause_is_skipped(part) for part in parts):
+                        found.add(category)
+    return found
+
+
 def find_claim_outcomes(text: str, record_status: str | None = None) -> list[GuardFinding]:
     """Report sentences asserting a claim outcome the record does not show.
 
@@ -265,26 +340,29 @@ def find_claim_outcomes(text: str, record_status: str | None = None) -> list[Gua
         if sentence.endswith("?"):
             continue
         excerpt = sentence[:MAX_EXCERPT_CHARS]
-        found: set[str] = set()
-        for clause in _CLAUSE_SPLIT_RE.split(sentence):
-            if _clause_is_skipped(clause):
-                continue
-            for category, patterns in _OUTCOME_RES.items():
-                if category in suppressed or category in found:
+        found = _field_outcomes(sentence, record_status)
+        for segment in sentence.split(";"):
+            # "For this claim: ..." carries over a colon, not over a semicolon.
+            in_hand = _SPECIFIC_CLAIM_RE.search(segment) or _YOUR_CLAIM_RE.search(segment)
+            for clause in segment.split(":"):
+                if _clause_is_skipped(clause):
                     continue
-                if any(pattern.search(clause) for pattern in patterns):
-                    found.add(category)
-                    findings.append(
-                        GuardFinding(
-                            kind="claim_outcome",
-                            category=category,
-                            excerpt=excerpt,
-                            reason=(
-                                f"asserts a claim outcome ({category}) "
-                                "that the claim record does not show"
-                            ),
-                        )
-                    )
+                clause = _POLICY_NOUN_RE.sub(" ", clause)
+                if not in_hand and not _COMPLETED_LEAD_RE.match(clause):
+                    clause = _POLICY_STATEMENT_RE.sub(" ", clause)
+                for category, patterns in _OUTCOME_RES.items():
+                    if category not in found and any(pattern.search(clause) for pattern in patterns):
+                        found.add(category)
+        findings += [
+            GuardFinding(
+                kind="claim_outcome",
+                category=category,
+                excerpt=excerpt,
+                reason=f"asserts a claim outcome ({category}) that the claim record does not show",
+            )
+            for category in _OUTCOME_RES
+            if category in found and category not in suppressed
+        ]
     return findings
 
 
@@ -326,11 +404,12 @@ def apply_guard(
 ) -> dict:
     """Return `result` with the guard applied; the input dict is never mutated.
 
-    No findings (or mode "off", or an error result) returns `result` unchanged. Otherwise a
+    No findings (or mode "off") returns `result` unchanged. An error result is checked too: a
+    stream that failed part way carries generated text. Otherwise a
     `guard` report ({"action", "findings"}) is attached; in "withhold" mode the answer text is
     replaced by `withheld_text`, so the unsupported assertion never reaches the caller.
     """
-    if mode == "off" or result.get("status") == "error":
+    if mode == "off":
         return result
     findings = check_answer(
         str(result.get("answer") or ""), record_status=record_status, allowed_domains=allowed_domains

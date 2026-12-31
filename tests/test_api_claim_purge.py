@@ -255,3 +255,22 @@ def test_given_record_result_failure_when_sync_delete_then_upload_job_still_scru
     assert response.status_code == 200
     assert response.json()["job_id"] is None
     assert client.get("/api/jobs/job_1", headers=headers).json()["filename"] == "[deleted]"
+
+
+def test_given_a_source_file_that_stays_when_purging_then_200_and_cleanup_is_reported(harness, monkeypatch):
+    client, store, job_store, sink_path, token = harness
+    for name in ("report.pdf", "photos.pdf"):
+        store.add_document(name, "pdf", 10, f"{name} text", _FakeEmbedder(), claim_id="claim-1")
+
+    def refuse(self, key):
+        raise OSError("disk")
+
+    monkeypatch.setattr("backend.blob_store.LocalDocumentBlobStore.delete", refuse)
+    response = client.delete(_purge_path("claim-1"), headers=_auth(token("admin-1", ["admin"])))
+
+    assert response.status_code == 200
+    assert response.json() == {"claim_id": "claim-1", "documents_deleted": 2, "jobs_deleted": 0,
+                               "source_cleanup": "failed"}
+    assert store.get_claim_documents("claim-1") == []
+    event = next(e for e in _events(sink_path) if e["event"] == "claim_purge")
+    assert (event["outcome"], event["document_count"], event["source_cleanup"]) == ("purged", 2, "failed")

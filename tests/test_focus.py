@@ -100,3 +100,18 @@ def test_later_edits_recall_failures_outside_static_imports(tmp_path):
     files = focus.snapshot(tmp_path)
     state = {"snapshot": files, "links": {"backend/logic.py": ["tests/test_dynamic.py"]}}
     assert set(focus.select(tmp_path, {**files, "backend/logic.py": "edit"}, state, False)) == set(names[1:3])
+
+
+def test_edits_to_deployment_docs_and_workflow_files_run_the_tests(tmp_path):
+    names = ["Dockerfile", "docker-compose.yml", "README.md", "alembic.ini", ".env.example",
+             "deploy/k8s/app.yaml", "deploy/entrypoint.sh", "docs/operations/guide.md",
+             ".github/workflows/ci.yml", "tests/test_a.py"]
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+    files = focus.snapshot(tmp_path)
+
+    assert set(files) == set(names)
+    for name in names[:-1]:
+        assert focus.select(tmp_path, {**files, name: "edit"}, {"snapshot": files}, False) == ["tests/test_a.py"], name

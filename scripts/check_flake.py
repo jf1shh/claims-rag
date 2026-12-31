@@ -15,15 +15,15 @@ Usage:
         or in tests). Pass "-" explicitly, or omit the run-id entirely when stdin
         is not a tty.
 
-Exit code: 0 if every FAILED test line either matched a known flake or had no
-registry entry to compare against failure text for (best-effort: see "Matching"
-below); non-zero if any FAILED test is a *novel* failure -- a registered nodeid
-whose failure text does NOT match its known signature, or an unregistered nodeid
-with no matching entry at all. This makes it usable as a CI gate decision helper:
-a non-zero exit means a human should look at this run.
+Exit code: 0 if there is at least one FAILED test line and every one matched a
+known flake; non-zero if any FAILED test is a *novel* failure -- a registered
+nodeid whose failure text does NOT match its known signature, or an unregistered
+nodeid with no matching entry at all -- or if the log has no FAILED test line to
+recognise (a collection error, a lint step, a timeout). This makes it usable as a
+CI gate decision helper: a non-zero exit means a human should look at this run.
 
-Matching: a pytest log's "FAILED <nodeid> - ..." summary lines are extracted to find
-which tests failed. For each, the full log text is checked against every known_flakes.json
+Matching: a pytest log's "FAILED <nodeid> - ..." and "ERROR <nodeid> - ..." summary lines are
+extracted to find which tests failed; one with no readable nodeid counts as novel. For each, the full log text is checked against every known_flakes.json
 entry whose nodeid matches; if the entry's `signature` (a regex) is found anywhere in the
 log text, that failure is reported as a known flake. A failed nodeid with no matching
 registry entry, or whose failure text doesn't match the registered signature, is reported
@@ -45,11 +45,15 @@ if str(ROOT) not in sys.path:
 
 DEFAULT_REGISTRY = ROOT / "tests" / "known_flakes.json"
 
-# Matches pytest's "short test summary info" lines: "FAILED <nodeid> - <reason>".
-# Not anchored to line start: a raw `pytest` run has no prefix, but `gh run view
+# Matches pytest's "short test summary info" lines: "FAILED <nodeid> - <reason>", and the
+# same for ERROR. Not anchored to line start: a raw `pytest` run has no prefix, but `gh run view
 # --log-failed` prepends a "<job> <step> <timestamp> " prefix to every line, and
-# that prefix's own length/shape varies by job name and step.
-FAILED_LINE_RE = re.compile(r"FAILED\s+(\S+::\S+)\s+-")
+# that prefix's own length/shape varies by job name and step. One space and a .py path: a
+# captured log record ("ERROR    logger:file.py:12 ...") is not a summary line. A path with
+# spaces counts when it starts with a folder and what follows it is what pytest writes there.
+SUMMARY_LINE_RE = re.compile(r"\b(?:FAILED|ERROR) ([^\s:]+\.py\b.*|[^\s:/]+/[^:]*?\.py(?:::| - |\s*$).*)")
+# A parametrized id may hold spaces inside its brackets.
+NODEID_RE = re.compile(r"([^\s:][^:]*::[^\s\[]+(?:\[.*?\])?)(?=\s+-|\s*$)")
 
 
 def load_registry(path: Path) -> list[dict]:
@@ -72,14 +76,21 @@ def fetch_run_log(run_id: str) -> str:
 
 
 def extract_failed_nodeids(log_text: str) -> list[str]:
-    """Pull pytest nodeids out of 'FAILED <nodeid> - ...' summary lines.
+    """Pull pytest nodeids out of 'FAILED <nodeid> - ...' and 'ERROR <nodeid> - ...' summary lines.
+
+    A summary line with no readable nodeid (a collection error, say) is returned whole: nothing
+    in the registry matches it, so it counts as novel.
 
     Deduplicates while preserving first-seen order (a log can repeat the summary
     line, e.g. once inline during the run and once in "short test summary info").
     """
     seen: dict[str, None] = {}
-    for match in FAILED_LINE_RE.finditer(log_text):
-        seen.setdefault(match.group(1), None)
+    for line in log_text.splitlines():
+        match = SUMMARY_LINE_RE.search(line)
+        if match:
+            rest = match.group(1).rstrip()
+            nodeid = NODEID_RE.match(rest)
+            seen.setdefault(nodeid.group(1) if nodeid else rest, None)
     return list(seen)
 
 
@@ -148,8 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     result = classify(log_text, registry)
 
     if result["total_failed"] == 0:
-        print("No FAILED test lines found in the log.")
-        return 0
+        print("No FAILED test lines found in the log. Nothing was recognised; read the log itself.")
+        return 1
 
     for item in result["known"]:
         print(f"KNOWN FLAKE: {item['nodeid']}\n  {item['reason']}")

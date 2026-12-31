@@ -6,6 +6,20 @@
 
 The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
 
+### December 30, 2026: bug audit across the application
+
+An audit of the backend, page, scripts and evaluation tools, made on branch `fix/deep-bug-audit`.
+
+- Deletes and holds: replacing or deleting a document re-reads the holds file inside the write transaction, so a hold that arrives late still stops it. A delete removes the source file of the version it deleted. A purge keeps documents and job rows added while it runs and reports `changed`; a hold that stops it part way is reported as `held`, with the count already deleted. `pg_migrate.py` checks holds before it replaces a Postgres document, using the tenant's own holds file with `TENANTS_FILE`.
+- Reading files: Word forms, nested tables and merged cells keep their text, UTF-16 text files read correctly, and Excel sheets are stored as `cell | cell` rows without rounding policy numbers. A document's text is rebuilt without dropping repeated rows.
+- Jobs: a delete whose job was reported as not queued does not run later. A failed enqueue marks the job failed.
+- Answers: a partial answer goes through the same checks as a full one, and a stream that ends early is an error. Claim calculations ask for an unclear amount or a missing fact.
+- Page: several files can be picked at once for guidelines and claims, an answer stays with the claim it was asked about, and a cut-off answer says so.
+- Operations: `check_flake.py`, `compare_runs.py`, `drift_monitor.py`, `verify_audit_chain.py` and `restore_drill.py` no longer pass on missing or unreadable results.
+- Checked: `ruff check .`, `pytest tests/ -q` 2,642 passed (206 skipped, 1 xfailed), foundation gates (0 blocking), parity runner (1.0), adversarial fixture validation, a browser check on scratch data, and three review passes by Codex. The fixes made after the third pass were tested but not reviewed again.
+- Not checked on the development machine: a real Postgres server (CI's `postgres` job covers it on the pull request). A golden evaluation with a live model has not been run.
+- After deploying: re-upload Word and Excel files that were indexed earlier to get the corrected text.
+
 ### December 26, 2026: Fair per-tenant ingestion queue scheduling
 
 Added round-robin tenant scheduling and optional per-tenant SQS queues to multi-tenant ingestion (`TENANTS_FILE`), strictly CPU-only:
@@ -430,6 +444,15 @@ As of September 6, the authoritative state is [portfolio-hardening.md](portfolio
 ---
 
 ## What's Next
+
+> 2026-12-30: open items left by the bug audit:
+>
+> - A delete job can stay `queued` when its last delivery cannot claim it while another worker's claim is still live. It then blocks new deletes of that file and a purge of the claim.
+> - If the database fails in the middle of a claim purge, the documents already deleted are not in the audit log. Running the purge again finishes the work and records only the rest.
+> - `eval/build_expert_review_packet.py` and `eval/build_fairness_probe.py` accept fallback text as an answer, and `eval_stats.numbers` accepts NaN.
+> - `reembed` cannot repair a store that holds vectors of two lengths.
+> - The restore drill's `--restored-dsn` is not checked against the live database name.
+> - `scripts/verify_audit_chain.py` reopens an archive after verifying it, so a file changed in between is not noticed.
 
 > **2026-10-16: the active roadmap is [docs/roadmap-focus.md](roadmap-focus.md)** (claims workflows for the insurance-AI job search). The platform items below are paused, not dropped. **2026-12-04: resumed** — see the 2026-12-04 section at the top for the order.
 >

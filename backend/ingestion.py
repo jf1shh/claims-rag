@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -8,6 +9,12 @@ from threading import Lock
 from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict
+
+
+logger = logging.getLogger(__name__)
+
+# A job that could not be queued was created moments ago, so any claim on it is live.
+_ENQUEUE_CLAIM_LEASE_SECONDS = 3600.0
 
 
 class IngestionStatus(str, Enum):
@@ -90,7 +97,10 @@ class IngestionService:
         claim_id: str | None = None,
         idempotency_key: str | None = None,
         blob_key: str | None = None,
+        on_duplicate: Callable[[], None] | None = None,
     ) -> IngestionJob:
+        """``on_duplicate`` is called when an earlier job is returned: nothing will
+        read ``blob_key``, so a caller that staged it can delete it."""
         now = datetime.now(timezone.utc)
         checksum = hashlib.sha256(content).hexdigest()
         dedupe_key = idempotency_key or f"checksum:{checksum}:{filename}:{claim_id or ''}"
@@ -109,6 +119,8 @@ class IngestionService:
                 IngestionStatus.parsing,
                 IngestionStatus.embedding,
             ):
+                if on_duplicate is not None:
+                    on_duplicate()
                 return existing
 
         job = IngestionJob(
@@ -130,17 +142,15 @@ class IngestionService:
 
         if self._queue is not None:
             # Async: hand the work to the worker and return the queued job.
-            self._queue.enqueue(_with_trace_context(
-                {
-                    "job_id": job.job_id,
-                    "tenant_id": tenant_id,
-                    "filename": filename,
-                    "claim_id": claim_id,
-                    "blob_key": blob_key or _blob_key(claim_id, filename),
-                    "checksum": job.checksum,
-                    "etag": job.checksum,
-                }
-            ))
+            self._enqueue(job, {
+                "job_id": job.job_id,
+                "tenant_id": tenant_id,
+                "filename": filename,
+                "claim_id": claim_id,
+                "blob_key": blob_key or _blob_key(claim_id, filename),
+                "checksum": job.checksum,
+                "etag": job.checksum,
+            })
             return job
 
         # Sync (legacy): index inline so callers get a completed job back.
@@ -230,15 +240,13 @@ class IngestionService:
         self._store_job(key, job)
         if self._queue is None:
             raise ValueError("submit_delete requires an ingestion queue (async mode)")
-        self._queue.enqueue(_with_trace_context(
-            {
-                "job_id": job.job_id,
-                "action": "delete",
-                "tenant_id": tenant_id,
-                "filename": filename,
-                "claim_id": claim_id,
-            }
-        ))
+        self._enqueue(job, {
+            "job_id": job.job_id,
+            "action": "delete",
+            "tenant_id": tenant_id,
+            "filename": filename,
+            "claim_id": claim_id,
+        })
         return job
 
     # ------------------------------------------------------------------ #
@@ -287,6 +295,34 @@ class IngestionService:
             return self._job_store.find_by_dedupe_key(key[0], key[1])
         with self._lock:
             return self._jobs.get(key)
+
+    def _enqueue(self, job: IngestionJob, payload: dict[str, Any]) -> None:
+        """Queues the message for an already stored job. If that fails the job is
+        marked failed and the error re-raised: left ``queued``, it would answer
+        every retry without ever sending a message, and block claim purge.
+
+        The queue may have accepted the message all the same. A worker that has
+        claimed the job keeps it, and the error then carries ``blob_in_use``."""
+        try:
+            self._queue.enqueue(_with_trace_context(payload))
+        except Exception as error:
+            try:
+                if self._job_store is None:
+                    self.update(
+                        job.job_id,
+                        job.tenant_id,
+                        status=IngestionStatus.failed,
+                        error_code="ENQUEUE_FAILED",
+                        error_message="the job could not be queued",
+                    )
+                elif not self._job_store.fail_if_unclaimed(
+                    job.job_id, job.tenant_id, "ENQUEUE_FAILED", "the job could not be queued",
+                    _ENQUEUE_CLAIM_LEASE_SECONDS,
+                ):
+                    error.blob_in_use = True
+            except Exception as exc:  # noqa: BLE001 -- report the queue error, not this one
+                logger.error("could not mark unqueued job %s failed (%s)", job.job_id, type(exc).__name__)
+            raise
 
     def _persist(self, job: IngestionJob) -> None:
         if self._job_store is not None:

@@ -115,21 +115,24 @@ class LegalHolds:
         self._everything, self._holds = _parse(document)
         self._stamp = (stat.st_mtime_ns, stat.st_size)
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, now_due: bool = False) -> None:
         if self._path is None:
             return
         with self._lock:
             now = self._clock()
-            if now < self._next_check:
+            if now < self._next_check and not now_due:
                 return
             self._next_check = now + self._recheck_seconds
             try:
                 stat = self._path.stat()
-                if (stat.st_mtime_ns, stat.st_size) == self._stamp:
+                unchanged = (stat.st_mtime_ns, stat.st_size) == self._stamp
+                if unchanged and not now_due:
                     return
                 before, before_everything = set(self._holds), self._everything
                 self._load()
-                logger.info("legal holds reloaded: %d claim(s) held, hold_everything=%s", len(self._holds), self._everything)
+                if not unchanged:
+                    logger.info("legal holds reloaded: %d claim(s) held, hold_everything=%s",
+                                len(self._holds), self._everything)
             except (OSError, LegalHoldFileError) as exc:
                 # Fail towards preserving: an unreadable or missing file never releases a hold.
                 logger.error("legal holds file could not be reloaded (%s); the holds already in force stay in force", exc)
@@ -159,10 +162,31 @@ class LegalHolds:
         self._refresh()
         return self._everything
 
-    def ensure_not_held(self, claim_id: str | None, action: str) -> None:
+    def ensure_not_held(self, claim_id: str | None, action: str, *, fresh: bool = False) -> None:
+        """`fresh` reads the file now, whatever the recheck interval and the file's timestamp say."""
+        if fresh:
+            self._refresh(now_due=True)
         if self.is_held(claim_id):
             scope = f"claim {claim_id!r}" if claim_id is not None and claim_id in self._holds else "this tenant"
             raise LegalHoldError(f"{scope} is under legal hold; {action} refused")
+
+
+def refuse_replacing_held(store, filename, claim_id) -> None:
+    """Raises LegalHoldError when `store` is guarded and the claim is under a hold. Both stores
+    call it inside the write transaction of `add_document`, once a document to replace is found:
+    the check in `guard_store` runs before the embedding, and a hold or another upload can arrive
+    in those seconds."""
+    holds = getattr(store, "_legal_holds", None)
+    if holds is not None:
+        holds.ensure_not_held(claim_id, f"replacing {filename!r}", fresh=True)
+
+
+def refuse_deleting_held(store, claim_id) -> None:
+    """The same backstop for `delete_document`: both stores call it inside the write transaction,
+    because a delete can wait for the write lock long enough for a hold to arrive."""
+    holds = getattr(store, "_legal_holds", None)
+    if holds is not None:
+        holds.ensure_not_held(claim_id, "delete", fresh=True)
 
 
 def guard_store(store, holds: LegalHolds):
@@ -178,9 +202,9 @@ def guard_store(store, holds: LegalHolds):
     store._legal_holds = holds
     delete_document, add_document = store.delete_document, store.add_document
 
-    def guarded_delete(filename, claim_id=None):
+    def guarded_delete(filename, claim_id=None, **conditions):
         store._legal_holds.ensure_not_held(claim_id, "delete")
-        return delete_document(filename, claim_id)
+        return delete_document(filename, claim_id, **conditions)
 
     def guarded_add(filename, file_type, file_size, text, embedding_engine, claim_id=None, file_path=None):
         if store._legal_holds.is_held(claim_id) and store.get_document_metadata(filename, claim_id) is not None:

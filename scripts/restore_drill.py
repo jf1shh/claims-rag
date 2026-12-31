@@ -49,7 +49,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -60,8 +59,11 @@ TOP_K = 10
 
 
 def _with_database(dsn: str, database: str) -> str:
-    parts = urlsplit(dsn)
-    return urlunsplit(parts._replace(path=f"/{database}"))
+    """The same server and options, another database. Editing the URI path is not enough: a
+    `?dbname=` option overrides it, and the drill would compare the source with itself."""
+    from psycopg.conninfo import make_conninfo
+
+    return make_conninfo(dsn, dbname=database)
 
 
 def _tool(name: str) -> list[str]:
@@ -74,12 +76,25 @@ def _tool(name: str) -> list[str]:
     return shlex.split(os.environ.get(f"{name.upper()}_COMMAND") or name)
 
 
+def _dsn_parameters(dsn: str) -> dict:
+    """The DSN as libpq reads it: percent-encoding decoded, query options included."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    return conninfo_to_dict(dsn)
+
+
+# What a client tool gets from the DSN through its environment.
+_DSN_ENVIRONMENT = {"password": "PGPASSWORD", "sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT",
+                    "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY", "sslcrl": "PGSSLCRL"}
+
+
 def _run(command: list[str], *, password_dsn: str, stdin=None, stdout=None) -> str:
-    """Runs a Postgres client tool. The password goes through PGPASSWORD, not the command line."""
-    parts = urlsplit(password_dsn)
+    """Runs a Postgres client tool. The password goes through PGPASSWORD, not the command line,
+    and the DSN's TLS settings go with it, so the tool verifies the server as psycopg does."""
+    parameters = _dsn_parameters(password_dsn)
     environment = dict(os.environ)
-    if parts.password:
-        environment["PGPASSWORD"] = parts.password
+    environment.update({variable: str(parameters[name])
+                        for name, variable in _DSN_ENVIRONMENT.items() if parameters.get(name)})
     completed = subprocess.run(  # noqa: S603
         command, env=environment, stdin=stdin, stdout=stdout if stdout is not None else subprocess.PIPE,
         stderr=subprocess.PIPE, check=False)
@@ -117,10 +132,10 @@ def _require_matching_tools(server_dsn: str) -> None:
 
 
 def _connection_args(dsn: str) -> list[str]:
-    parts = urlsplit(dsn)
-    args = ["--host", parts.hostname or "localhost", "--port", str(parts.port or 5432)]
-    if parts.username:
-        args += ["--username", parts.username]
+    parameters = _dsn_parameters(dsn)
+    args = ["--host", str(parameters.get("host") or "localhost"), "--port", str(parameters.get("port") or 5432)]
+    if parameters.get("user"):
+        args += ["--username", str(parameters["user"])]
     return args
 
 
@@ -366,7 +381,7 @@ def run(source_dsn: str, *, admin_dsn: str | None = None, dump_file: str | None 
             step = time.monotonic()
             with open(dump_file, "wb") as out:
                 _run([*_tool("pg_dump"), "--format=custom", f"--snapshot={snapshot}",
-                      *_connection_args(source_dsn), urlsplit(source_dsn).path.lstrip("/")],
+                      *_connection_args(source_dsn), str(_dsn_parameters(source_dsn).get("dbname", ""))],
                      password_dsn=source_dsn, stdout=out)
             timings["dump_seconds"] = round(time.monotonic() - step, 2)
         dump_bytes = Path(dump_file).stat().st_size
@@ -381,6 +396,9 @@ def run(source_dsn: str, *, admin_dsn: str | None = None, dump_file: str | None 
             timings["restore_seconds"] = round(time.monotonic() - step, 2)
             step = time.monotonic()
             with psycopg.connect(restored_dsn, autocommit=True) as restored:
+                # compare() writes (a rolled-back UPDATE), so never on any database but this one.
+                if restored.execute("SELECT current_database()").fetchone()[0] != scratch_db:
+                    raise RuntimeError("the connection did not reach the scratch database; nothing was compared")
                 result = compare(source, restored, allow_older=allow_older)
             timings["verify_seconds"] = round(time.monotonic() - step, 2)
         finally:

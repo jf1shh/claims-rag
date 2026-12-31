@@ -15,6 +15,18 @@ from backend.rag_engine import (
 def ingest_all():
     print("=== Local RAG Batch Ingestion Script ===")
 
+    # Everything that can stop the run is checked before the existing records are cleared.
+    if os.environ.get("LEGAL_HOLDS_FILE"):
+        sys.exit("Refusing to run: this script clears every document, and LEGAL_HOLDS_FILE is set. "
+                 "It is for the demo corpus only.")
+    folder_path = os.path.join(os.path.abspath(os.path.dirname(__file__)), "sample_guidelines")
+    if not os.path.isdir(folder_path):
+        sys.exit(f"Error: Folder '{folder_path}' not found. Nothing was changed.")
+    files = [f for f in os.listdir(folder_path) if f.split('.')[-1].lower() in ["pdf", "docx", "xlsx", "xls", "txt"]
+             and os.path.isfile(os.path.join(folder_path, f))]
+    if not files:
+        sys.exit(f"Error: No PDF, DOCX, XLSX or TXT file in '{folder_path}'. Nothing was changed.")
+
     # 1. Initialize Engines
     print("Initializing engines...")
     vector_store = SQLiteVectorStore()
@@ -44,12 +56,6 @@ def ingest_all():
     vector_store._init_db()
     print("Database cleared and schema initialized.")
 
-    folder_path = "sample_guidelines"
-    if not os.path.exists(folder_path):
-        print(f"Error: Folder '{folder_path}' not found.")
-        return
-
-    files = [f for f in os.listdir(folder_path) if f.split('.')[-1].lower() in ["pdf", "docx", "xlsx", "xls", "txt"]]
     print(f"Found {len(files)} files to index inside '{folder_path}'.\n")
 
     total_start = time.time()
@@ -63,12 +69,7 @@ def ingest_all():
         start = time.time()
 
         try:
-            # Parse text
-            if file_ext == "txt":
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    text = f.read()
-            else:
-                text = DocumentParser.parse(file_path, file_ext)
+            text = DocumentParser.parse(file_path, file_ext)
 
             if not text.strip():
                 print(f"   ⚠️ Warning: Document '{filename}' is empty, skipping.")

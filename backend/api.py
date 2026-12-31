@@ -29,12 +29,16 @@ from backend import metrics as metrics_module
 from backend import tracing as tracing_module
 from backend.logging_setup import request_id_var
 from backend.ingestion import IngestionStatus
+from backend.claim_purge import validate_claim_id
+from backend.source_storage import SourceCleanupError
 from config import REPO_ROOT
 
 
 _request_log = logging.getLogger("claimsrag.request")
 _QUIET_ROUTES = frozenset({"/health/live", "/health/ready", "/metrics"})
 _NO_LEGAL_HOLDS = LegalHolds()
+# A file name may be 255 bytes on disk, and the blob store's temporary file adds 10.
+_MAX_FILENAME_BYTES = 240
 
 # What belongs to one tenant. Route code reads these through `scope_of(principal)`, never from
 # the runtime, which would be TENANT_ID's whoever is asking (tests/test_multi_tenant.py checks).
@@ -390,7 +394,7 @@ def register_routes(app, runtime):
         source directed the assistant to reproduce, and withholds the answer when nothing
         substantive survives. Any failure leaves the answer unchanged."""
         mode = runtime.settings.provenance_check
-        if (mode == "off" or result.get("status") == "error"
+        if (mode == "off"
                 or (result.get("guard") or {}).get("action") in {"withheld", "declined"}
                 or "simulated" in str(result.get("engine", ""))):
             return result
@@ -435,6 +439,11 @@ def register_routes(app, runtime):
         except Exception as exc:  # noqa: BLE001 -- a check failure must not lose the computed section
             logging.getLogger(__name__).warning("figure check failed: %s", type(exc).__name__)
             return {**result, "answer": str(result.get("answer") or "") + "\n\n---\n\n" + section}
+
+    def chat_outcome(result):
+        """The audited outcome of a chat that returned: an error answer counts as failed
+        (ClaimsRAGChatFailing reads `failed` and `timeout`)."""
+        return "failed" if result.get("status") == "error" else "completed"
 
     def model_audit_fields():
         """Which model versions served this deployment's answers, for the chat audit event:
@@ -708,12 +717,20 @@ def register_routes(app, runtime):
         except ClaimPurgeConflict:
             _audit(request, principal, "claim_purge", outcome="conflict", claim_id=claim_id)
             raise HTTPException(status_code=409, detail="Claim has ingestion jobs in progress.") from None
-        _audit(request, principal, "claim_purge", outcome="purged", claim_id=claim_id,
-               document_count=result.documents_deleted, job_count=result.jobs_deleted)
+        cleanup = {"source_cleanup": "failed"} if result.cleanup_failed else {}
+        _audit(request, principal, "claim_purge", claim_id=claim_id,
+               outcome="held" if result.held else "partial" if result.changed else "purged",
+               document_count=result.documents_deleted, job_count=result.jobs_deleted, **cleanup)
+        if result.held:
+            raise HTTPException(status_code=409, detail=(
+                f"A legal hold was placed while the purge ran. {result.documents_deleted} document(s) were already "
+                "deleted; the rest are kept."))
         return {
             "claim_id": claim_id,
             "documents_deleted": result.documents_deleted,
             "jobs_deleted": result.jobs_deleted,
+            **({"changed": True} if result.changed else {}),
+            **cleanup,
         }
 
 
@@ -775,6 +792,16 @@ def register_routes(app, runtime):
         except ValueError:
             _audit(request, principal, "upload", outcome="failed", filename=file.filename, reason="invalid filename")
             raise HTTPException(status_code=400, detail="Invalid filename.") from None
+        if len(filename.encode("utf-8", "replace")) > _MAX_FILENAME_BYTES:
+            _audit(request, principal, "upload", outcome="failed", filename=filename, reason="filename too long")
+            raise HTTPException(status_code=400, detail="Filename is too long.")
+        if claim_id is not None:
+            # The rule claim listing and purge apply: an id they refuse must not take documents.
+            try:
+                validate_claim_id(claim_id)
+            except ValueError:
+                _audit(request, principal, "upload", outcome="failed", filename=filename, reason="invalid claim id")
+                raise HTTPException(status_code=400, detail="Invalid claim id.") from None
         file_ext = filename.split(".")[-1].lower()
         if file_ext not in ["pdf", "docx", "xlsx", "txt"]:
             _audit(request, principal, "upload", outcome="failed", filename=filename, reason="unsupported format")
@@ -889,6 +916,9 @@ def register_routes(app, runtime):
             # be re-wrapped by the generic handler into a 500.
             _audit(request, principal, "upload", outcome="failed", filename=filename, reason=str(exc.detail))
             raise
+        except LegalHoldError:  # placed while the file was read and embedded
+            _audit(request, principal, "upload", outcome="held", filename=filename, claim_id=claim_id)
+            raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL) from None
         except ValueError as e:
             # safe_filename() rejections are client errors, not server failures.
             _audit(request, principal, "upload", outcome="failed", filename=filename, reason=str(e))
@@ -1023,7 +1053,18 @@ def register_routes(app, runtime):
                 },
             )
 
-        deleted = scope_of(principal).vector_store.delete_document(filename, req.claim_id)
+        cleanup_failed = False
+        try:
+            deleted = scope_of(principal).vector_store.delete_document(filename, req.claim_id)
+        except LegalHoldError:  # placed since the check above
+            _audit(request, principal, "delete", outcome="held", filename=filename, claim_id=req.claim_id)
+            raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL) from None
+        except SourceCleanupError as exc:
+            # The row is committed as deleted: saying otherwise would invite a retry that
+            # deletes a version uploaded meanwhile.
+            logging.getLogger(__name__).error(
+                "source file left after delete (%s); operator cleanup required", type(exc).__name__)
+            deleted = cleanup_failed = True
         if not deleted:
             _audit(request, principal, "delete", outcome="not_found", filename=filename, claim_id=req.claim_id)
             raise HTTPException(status_code=404, detail="Document not found.")
@@ -1052,9 +1093,13 @@ def register_routes(app, runtime):
         except Exception as exc:  # noqa: BLE001 -- the delete is already committed
             logging.getLogger(__name__).warning("job scrub failed after delete: %s", type(exc).__name__)
         _audit(request, principal, "delete", outcome="deleted", filename=filename, claim_id=req.claim_id,
-               job_id=job.job_id if job else None, job_record="ok" if job else "failed")
+               job_id=job.job_id if job else None, job_record="ok" if job else "failed",
+               **({"source_cleanup": "failed"} if cleanup_failed else {}))
+        message = f"Successfully deleted '{filename}'."
+        if cleanup_failed:
+            message += " Its stored source file could not be removed; an operator must clean it up."
         return {
-            "message": f"Successfully deleted '{filename}'.",
+            "message": message,
             "job_id": job.job_id if job else None,
             "status": job.status.value if job else IngestionStatus.deleted.value,
         }
@@ -1105,6 +1150,7 @@ def register_routes(app, runtime):
                 engine=req.engine,
                 answer=result.get("answer"),
                 sources=[source.get("filename") for source in result.get("sources", [])],
+                outcome=chat_outcome(result),
                 **model_audit_fields(),
                 **guard_audit_fields(result),
             )
@@ -1112,6 +1158,10 @@ def register_routes(app, runtime):
         except LLMDeadlineExceeded:
             _audit(request, principal, "chat", outcome="timeout", query=req.query, claim_id=req.claim_id, engine=req.engine)
             raise HTTPException(status_code=504, detail="The answer took too long; try again.") from None
+        except Exception:
+            # Every started chat leaves an audit record, as the stream endpoint's does.
+            _audit(request, principal, "chat", outcome="failed", query=req.query, claim_id=req.claim_id, engine=req.engine)
+            raise
         finally:
             _release_slot(slot, _chat_gate, "chat")
 
@@ -1163,7 +1213,7 @@ def register_routes(app, runtime):
                        sources=[s.get("filename") for s in ((final_event or {}).get("sources") or [])],
                        status=(final_event or {}).get("status"),
                        **model_audit_fields(),
-                       outcome="completed" if final_event is not None else "aborted",
+                       outcome=chat_outcome(final_event) if final_event is not None else "aborted",
                        **guard_audit_fields(final_event or {}))
             finally:
                 _release_slot(slot, _chat_gate, "chat")
@@ -1214,13 +1264,28 @@ def register_routes(app, runtime):
         filename = safe_filename(filename)
         staging_key = f"staging/{uuid.uuid4().hex}/{filename}"
         scope_of(principal)._async_blob_store.put(staging_key, content, _content_type(file_ext))
-        job = scope_of(principal).ingestion_service.submit(
-            tenant_id=principal.tenant_id,
-            filename=filename,
-            content=content,
-            claim_id=claim_id,
-            blob_key=staging_key,
-        )
+
+        def discard_staged_upload():
+            """Deletes the staged copy when no queued job will read it."""
+            try:
+                scope_of(principal)._async_blob_store.delete(staging_key)
+            except Exception as exc:  # noqa: BLE001 -- never replaces the upload's own answer
+                logging.getLogger(__name__).warning(
+                    "staging cleanup failed (%s); operator cleanup required", type(exc).__name__)
+
+        try:
+            job = scope_of(principal).ingestion_service.submit(
+                tenant_id=principal.tenant_id,
+                filename=filename,
+                content=content,
+                claim_id=claim_id,
+                blob_key=staging_key,
+                on_duplicate=discard_staged_upload,
+            )
+        except Exception as exc:
+            if not getattr(exc, "blob_in_use", False):  # a worker already holds the job
+                discard_staged_upload()
+            raise
         return JSONResponse(
             status_code=202,
             content={

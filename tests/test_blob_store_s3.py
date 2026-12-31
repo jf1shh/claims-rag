@@ -40,7 +40,7 @@ def test_given_existing_blob_when_deleted_then_get_raises(s3):
     client, store = s3
     store.put("report.txt", b"x", "text/plain")
     store.delete("report.txt")
-    with pytest.raises(botocore.exceptions.ClientError):
+    with pytest.raises(FileNotFoundError):
         store.get("report.txt")
     # Delete is idempotent for a missing object (mirrors the local adapter).
     store.delete("report.txt")
@@ -92,6 +92,13 @@ def test_given_traversal_key_when_written_then_rejected(s3):
         store.put("tenant-a/../tenant-b/leak.txt", b"x", "text/plain")
 
 
+def test_given_a_missing_bucket_when_read_then_it_is_not_reported_as_a_missing_file(s3):
+    client, store = s3
+    client.delete_bucket(Bucket=BUCKET)
+    with pytest.raises(botocore.exceptions.ClientError):
+        store.get("report.txt")
+
+
 def test_given_empty_bucket_name_then_store_is_rejected():
     with pytest.raises(ValueError):
         S3DocumentBlobStore(bucket="", tenant_id="tenant-a")
@@ -106,7 +113,7 @@ def test_given_versioned_bucket_when_deleted_then_all_versions_are_gone(s3):
     store.put("report.txt", b"new", "text/plain")
     store.delete("report.txt")
 
-    with pytest.raises(botocore.exceptions.ClientError):
+    with pytest.raises(FileNotFoundError):
         store.get("report.txt")
     versions = client.list_object_versions(
         Bucket=BUCKET, Prefix="tenant-a/report.txt"
@@ -127,7 +134,7 @@ def test_given_versioned_bucket_when_deleted_then_similarly_named_key_is_untouch
     store.delete("a/b.pdf")
 
     assert store.get("a/b.pdf.bak") == b"unrelated"
-    with pytest.raises(botocore.exceptions.ClientError):
+    with pytest.raises(FileNotFoundError):
         store.get("a/b.pdf")
 
 
@@ -177,7 +184,7 @@ def test_given_access_denied_on_version_listing_when_deleted_then_falls_back_to_
     with caplog.at_level(logging.WARNING):
         store.delete("report.txt")
 
-    with pytest.raises(botocore.exceptions.ClientError):
+    with pytest.raises(FileNotFoundError):
         store.get("report.txt")
     assert "AccessDenied" in caplog.text
     assert "report.txt" not in caplog.text

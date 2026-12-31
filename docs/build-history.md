@@ -1834,3 +1834,20 @@ Implemented fair per-tenant scheduling on shared ingestion queues and optional d
 - **Backend & config** (authored by Claude `sonnet`, hardened through cross-family deep bug audit with Codex `medium` and Claude `sonnet`): added `Queue.dequeue_batch`, `dequeue_nowait`, `dequeue_batch_nowait`, and `release` in `backend/queue.py` (with `RecursionError`-safe JSON parsing and partial-batch preservation on `SQSQueue`), added `_BatchVisibilityKeeper` (per-message locks, monotonic renewal deadlines, bounded `join`, safe stop-before-release) and round-robin `TenantIngestionWorker` scheduling with per-queue error isolation in `backend/ingestion_worker.py`, added `WORKER_FAIR_BATCH_SIZE` (1..10) in `config.py`, added `sqs_queue_url` / `sqs_dlq_url` validation (including DLQ/primary overlap and `QUEUE_PROVIDER=sqs` checks) in `backend/tenant_registry.py`, wired deduplicated queue construction and cleanup in `app_factory.py`, and updated `.env.example` and `docs/operations/multi-tenant.md`.
 - **Tests**: added 24 tests in `tests/test_fair_ingestion.py` (authored with Gemini `flash` + audit regression cases).
 - **Verification**: offline CPU-only `ruff check .` clean, `pytest tests/ -q` 2,293 passed (197 skipped, 1 xfailed), `run_foundation_gates.py --mode gate` passed (0 blocking), `eval/parity_runner.py` passed (1.0000); merged in [PR #136](https://github.com/jf1shh/claims-rag/pull/136) (`0d0aae7`) with all 9 GitHub CI checks green (including `tests/postgres` and two-tenant Compose E2E). Not tested against a live AWS SQS account.
+
+## 2026-12-30 — Bug audit across the application
+
+Audited the storage, ingestion, API, answer, page, evaluation and operations code on branch `fix/deep-bug-audit` (from `bf45b83`). The summary is in [current-state.md](current-state.md). Tests are in `tests/test_storage_audit_fixes.py`, `tests/test_audit_fixes_api.py`, `tests/test_audit_fixes_answers.py` and `tests/test_audit_fixes_frontend.py`. Codex reviewed the work three times. Each later pass covered only the fixes from the pass before it.
+
+### Debugging History
+
+- **A replacement check that only SQLite could run.** The first version of the hold check inside `add_document` called a method the Postgres store did not have, so every Postgres replacement would have raised `AttributeError`. No local test caught it because the Postgres tests skip without a server. Both stores now call one function in `backend/legal_hold.py`, and scripted connections test the order of the Postgres statements.
+- **Checking a hold inside the transaction was not enough.** `LegalHolds` caches the file for five seconds, and the tests used an interval of zero, which hid it. The check inside a transaction now reads the file every time. In the Postgres delete it is the last step, because the delete and the legacy-file lock can both wait.
+- **A time cutoff does not separate old job rows from new ones.** To keep the job of an upload that arrives during a purge, the first fix deleted only rows created before the purge started. An upload takes its timestamp before it stores its job, and uploading the same bytes again returns the old job, so both lost their rows. `delete_for_claim` now keeps rows that are still running or belong to a file that is still there.
+- **A dropped guideline upload.** Browser testing showed that picking several guideline files uploaded only the first. The unit tests had covered the claim picker only.
+- **Widening a pattern caused new false alarms.** Accepting any `on <number>` as a date flagged "On 12-month policies, the deductible is paid by the insured", and a fixed list of "to be ..." phrases flagged "to be provided by the adjuster". The guard now needs a real date, and flags "to be" only before an outcome verb. Stored answers give the same counts as before the audit: 6 of 167 adversarial texts, 0 of 293 golden texts.
+
+### Session Log
+
+- `ruff check .` clean, `pytest tests/ -q` 2,642 passed (206 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
+- Not run: real Postgres and the golden evaluation with a live model.
