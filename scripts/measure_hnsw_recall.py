@@ -72,6 +72,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.legal_hold import guard_with_own_records  # noqa: E402
 from backend.postgres_store import PostgresVectorStore  # noqa: E402
 
 DIMENSIONS = 384
@@ -115,7 +116,7 @@ def seed(dsn: str, count: int, tenants: list[str], embedder: ClusteredEmbedder, 
     """Inserts `count` one-chunk documents round-robin across `tenants`
     through `add_document`, so the HNSW index is built the way production
     builds it. Returns documents per second."""
-    stores = [PostgresVectorStore(dsn=dsn, tenant_id=tenant) for tenant in tenants]
+    stores = [guard_with_own_records(PostgresVectorStore(dsn=dsn, tenant_id=tenant)) for tenant in tenants]
     started = time.perf_counter()
     try:
         for index in range(count):

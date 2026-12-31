@@ -259,7 +259,7 @@ def test_given_the_image_then_it_contains_the_backup_tools_the_ci_drill_runs():
     workflow = (STACK.parents[1] / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py", "scripts/collect_source_garbage.py",
                    "scripts/archive_audit_log.py", "scripts/purge_claim.py", "scripts/expire_documents.py",
-                   "scripts/for_each_tenant.py"):
+                   "scripts/for_each_tenant.py", "scripts/legal_holds.py"):
         assert script in dockerfile, f"{script} is not copied into the image"
     for script in ("scripts/restore_drill.py", "scripts/reconcile_storage.py"):
         # Directly, or once per tenant.

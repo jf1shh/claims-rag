@@ -36,6 +36,7 @@ from backend.blob_store import LocalDocumentBlobStore  # noqa: E402
 from backend.ingestion import IngestionService  # noqa: E402
 from backend.ingestion_worker import IngestionWorker  # noqa: E402
 from backend.job_store import SqliteJobStore  # noqa: E402
+from backend.legal_hold import guard_with_own_records  # noqa: E402
 from backend.queue import InProcessQueue  # noqa: E402
 from backend.rag_engine import SQLiteVectorStore  # noqa: E402
 from backend.postgres_store import PostgresVectorStore  # noqa: E402
@@ -97,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(tmp)
         blob = LocalDocumentBlobStore(root / "blobs")
         if args.backend == "postgres":
-            store = PostgresVectorStore(dsn=args.postgres_dsn, tenant_id=tenant_id, blob_store=blob)
+            store = guard_with_own_records(PostgresVectorStore(dsn=args.postgres_dsn, tenant_id=tenant_id, blob_store=blob))
         else:
             store = SQLiteVectorStore(db_path=str(root / "test.db"), storage_dir=str(root / "docs"), blob_store=blob)
         job_store = SqliteJobStore(str(root / "jobs.db"))

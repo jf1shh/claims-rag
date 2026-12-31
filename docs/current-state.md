@@ -6,6 +6,16 @@
 
 The [standing rule for claims language](../CLAUDE.md#standing-rule-for-claims-language) applies to every change. The follow-up compares hourly rates with sample guidelines. The formulas and existing machine-readable status keys stay compatible. Newly generated examples use the revised wording. Older indexed PDFs retain their original text. Use a fresh demo store to see new source wording.
 
+### December 30, 2026: legal holds are checked under a lock
+
+Made on branch `fix/legal-holds-lock`. This closes the gap the bug audit below left open. Design: [the legal holds design](superpowers/specs/2026-12-30-legal-holds-lock-design.md).
+
+- Holds can be recorded in the database with `scripts/legal_holds.py` (Alembic `0008` on Postgres, a `.holds.db` file beside a SQLite store). A hold is accepted when the command exits 0.
+- Every delete, replacement, purge, retention run, source collection, audit prune and `pg_migrate.py` run takes the holds lock from its last check through its commit, so an accepted hold is seen. Protection is per document: a purge stops at the first held one, and documents it had already deleted stay deleted. Source collection and audit prune stop only for a hold on everything.
+- `LEGAL_HOLDS_FILE` keeps working. A hold that is only in the file keeps the small gap until `import-file` records it.
+- Upgrade: `alembic upgrade head`, start the new version everywhere, then `import-file` once for each tenant and check `list`. Until the migration runs, deletes and replacements are refused.
+- The command is now copied into the container image. It was missing until the last check of this work.
+
 ### December 30, 2026: bug audit across the application
 
 An audit of the backend, page, scripts and evaluation tools, made on branch `fix/deep-bug-audit`.
@@ -456,7 +466,6 @@ As of September 6, the authoritative state is [portfolio-hardening.md](portfolio
 > - A streamed answer that the model cut at its token limit (`finish_reason: length`) is shown as a finished one.
 > - `scripts/expire_documents.py` reads the whole claim summary again for each expired claim, so a large backlog is slow.
 > - A late repeat of an S3 event, delivered after the file was replaced through the API, is ingested as a new upload and replaces it. Telling the two apart needs a record of the events already handled.
-> - A legal hold lives in a file and the documents in a database, so a hold placed in the moment between the last check and the commit is missed. `pg_migrate.py` has the longest such gap when it replaces documents of many claims.
 > - `ingest_all.py` checks that every sample can be read before it clears the demo index, but does not build the new index aside: a failure while embedding leaves it incomplete.
 > - Neither `reembed` nor uploading a file again can repair a store that holds vectors of two lengths.
 > - The restore drill's `--restored-dsn` is not checked against the live database name.

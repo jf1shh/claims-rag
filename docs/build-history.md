@@ -1859,3 +1859,23 @@ Audited the storage, ingestion, API, answer, page, evaluation and operations cod
 - `ruff check .` clean, `pytest tests/ -q` 2,679 passed (210 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
 - CI on PR #137: the `postgres` job passed 2,847 tests (1 skipped, 1 xfailed). CodeQL's seven notes on the new code were cleared: `clean_text` and `text_encoding` moved to `backend/document_limits.py`, which ends an import cycle.
 - Not run: the golden evaluation with a live model.
+
+## 2026-12-30 — Legal holds under a lock
+
+Hold records and a holds lock on branch `fix/legal-holds-lock`, from `9cec489`. The summary is in [current-state.md](current-state.md); the tests are in `tests/test_hold_records.py`.
+
+### Debugging History
+
+- **A file has no moment from which a hold counts.** Checking the file once more, or faster, always left a gap before the commit. Holds needed to be rows written under the same lock a delete takes.
+- **A holds table inside the SQLite store could never stop a delete.** The delete holds the store's write lock from the start, so `place` would wait for it. The records are a second file with its own lock.
+- **The command must not open the store.** Building the SQLite store writes to it, so `place` would have waited behind the delete it was meant to stop.
+- **Copying holds after the documents is too late.** `pg_migrate.py` first copied them after its commit. It now copies them before anything and again in the commit that brings the documents.
+- **Deduping imported holds by claim id lost matters.** Two matters on one claim are two records, so `import-file` compares the full text of each entry.
+- **A path resolved twice can name two stores.** A symlink that moved mid-migration paired one store's holds with another's documents. The path is resolved once.
+- **The command was not in the image.** The `Dockerfile` lists scripts one by one and nothing checked the new one. Found while writing the docs; `tests/test_deploy_stack.py` now checks it.
+- **Two parity runs on one database delete each other's tenants.** The second run reported mean recall of 0.32. Run one at a time.
+
+### Session Log
+
+- Codex reviewed the change four times; the findings of the first three were fixed, and the fourth, on the last two fixes, found nothing high or medium.
+- Not run: CI's full-size recall runs, and the golden evaluation with a live model. Retrieval code did not change.

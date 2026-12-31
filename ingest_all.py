@@ -5,6 +5,8 @@ import time
 # Add parent directory to path so we can import from backend
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 
+from backend.hold_records import HoldRecordsUnavailable, records_for
+from backend.legal_hold import guard_with_own_records
 from backend.rag_engine import (
     DocumentParser,
     EmbeddingEngine,
@@ -52,22 +54,28 @@ def ingest_all():
 
     # Clean up DB for fresh start
     print("Clearing existing records for a clean batch index...")
-    conn = vector_store.db_path
     import sqlite3
-    db = sqlite3.connect(conn)
-    c = db.cursor()
+    records = records_for(vector_store)
+    db = sqlite3.connect(vector_store.db_path, timeout=30, isolation_level=None)
     try:
-        c.execute("DROP TABLE IF EXISTS parent_chunks_fts")
-        c.execute("DROP TABLE IF EXISTS child_chunks")
-        c.execute("DROP TABLE IF EXISTS parent_chunks")
-        c.execute("DROP TABLE IF EXISTS documents")
-    except sqlite3.OperationalError:
-        pass # Table might not exist on first initialization
-    db.commit()
-    db.close()
+        records.prepare()
+        db.execute("BEGIN IMMEDIATE")
+        for table in ("parent_chunks_fts", "child_chunks", "parent_chunks", "documents"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        with records.locked() as holds:  # no hold can be accepted between this check and the commit
+            if records.active(holds):
+                sys.exit("Refusing to run: this script clears every document, and there is a legal hold "
+                         "(scripts/legal_holds.py list). Nothing was changed.")
+            db.execute("COMMIT")
+    except HoldRecordsUnavailable as exc:
+        sys.exit(f"Refusing to run: the legal hold records cannot be read ({exc}). Nothing was changed.")
+    finally:
+        db.close()  # rolls back what was not committed
 
     # Re-initialize vector store tables
     vector_store._init_db()
+    # Someone may upload and hold a document while the samples are indexed: it must not be replaced.
+    guard_with_own_records(vector_store)
     print("Database cleared and schema initialized.")
 
     print(f"Found {len(texts)} files to index inside '{folder_path}'.\n")

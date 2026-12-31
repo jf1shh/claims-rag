@@ -297,7 +297,7 @@ def _archive_everything(dsn: str, tenant_id: str, out_dir: Path) -> dict:
     pool = PgStatePool(dsn, tenant_id, max_size=2)
     try:
         manifest = audit_archive.export(pool, datetime.now(timezone.utc) + timedelta(days=1), out_dir)
-        audit_archive.prune(pool, out_dir / manifest["archive_name"], min_age_days=0)
+        audit_archive.prune(pool, out_dir / manifest["archive_name"], min_age_days=0, guard=None)
         return manifest
     finally:
         pool.close()

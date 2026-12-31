@@ -213,7 +213,7 @@ def test_given_a_verified_archive_when_pruned_then_exactly_its_events_leave_and_
 
     assert audit_archive.plan_prune(pool, archive, min_age_days=365, now=NOW)["events"] == 4
     assert _live(pool) == 7  # the plan deletes nothing
-    audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
 
     assert _live(pool) == 3
     chain = sink.verify_chain()
@@ -232,7 +232,7 @@ def test_given_a_prune_then_the_table_is_still_append_only_and_the_checkpoint_ca
     record(2, days_ago=800)
     record(1, days_ago=1)
     archive, _ = _export(pool, tmp_path, 365)
-    audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
 
     for statement in ("UPDATE audit_events SET event = 'x' WHERE tenant_id = %s",
                       "DELETE FROM audit_events WHERE tenant_id = %s",
@@ -250,7 +250,7 @@ def test_given_a_prune_then_the_table_is_still_append_only_and_the_checkpoint_ca
 def test_given_every_event_was_archived_then_the_next_event_chains_from_the_checkpoint(pool, record, tmp_path, tenant):
     record(3, days_ago=800)
     archive, manifest = _export(pool, tmp_path, 365)
-    audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
     assert _live(pool) == 0
 
     record(1, days_ago=0)
@@ -283,9 +283,9 @@ def test_given_events_newer_than_the_minimum_age_then_prune_refuses(pool, record
     archive, _ = _export(pool, tmp_path, 30)
 
     with pytest.raises(AuditArchiveError, match="keeps events newer than 365"):
-        audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+        audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
     assert _live(pool) == 3
-    audit_archive.prune(pool, archive, min_age_days=30, now=NOW)
+    audit_archive.prune(pool, archive, min_age_days=30, now=NOW, guard=None)
     assert _live(pool) == 0
 
 
@@ -295,7 +295,7 @@ def test_given_an_archive_that_does_not_verify_then_prune_deletes_nothing(pool, 
     _rewrite(archive, lambda rows: rows[:-1])
 
     with pytest.raises(AuditArchiveError, match="does not verify"):
-        audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+        audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
     assert _live(pool) == 3
 
 
@@ -303,10 +303,10 @@ def test_given_an_archive_already_pruned_then_a_second_prune_refuses(pool, recor
     record(3, days_ago=800)
     record(2, days_ago=700)
     archive, _ = _export(pool, tmp_path, 750)
-    audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
 
     with pytest.raises(AuditArchiveError, match="does not start where the live log starts"):
-        audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+        audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
     assert _live(pool) == 2
 
 
@@ -316,7 +316,7 @@ def test_given_another_tenants_archive_then_prune_refuses(dsn, pool, record, tmp
     other = PgStatePool(dsn, "archive-someone-else", max_size=1)
     try:
         with pytest.raises(AuditArchiveError, match="another tenant"):
-            audit_archive.prune(other, archive, min_age_days=365, now=NOW)
+            audit_archive.prune(other, archive, min_age_days=365, now=NOW, guard=None)
     finally:
         other.close()
     assert _live(pool) == 2
@@ -338,7 +338,7 @@ def test_given_a_live_log_that_was_edited_then_neither_export_nor_prune_goes_ahe
         _export(pool, tmp_path / "bad", 365)
     assert not list((tmp_path / "bad").glob("*"))
     with pytest.raises(AuditArchiveError, match="does not verify at seq"):
-        audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+        audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
     assert _live(pool) == 3
 
 
@@ -352,9 +352,9 @@ def test_given_two_archives_in_a_row_then_they_verify_as_one_history_and_a_gap_i
     record(2, days_ago=600)
     record(1, days_ago=1)
     first, _ = _export(pool, tmp_path, 800)
-    audit_archive.prune(pool, first, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, first, min_age_days=365, now=NOW, guard=None)
     second, second_manifest = _export(pool, tmp_path, 400)
-    audit_archive.prune(pool, second, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, second, min_age_days=365, now=NOW, guard=None)
 
     history = audit_archive.verify_history([second, first])  # any order
     assert history["ok"] and history["from_first_event"]
@@ -369,7 +369,8 @@ def test_given_two_archives_in_a_row_then_they_verify_as_one_history_and_a_gap_i
 
 
 def _settings(dsn: str, tenant: str) -> Settings:
-    return replace(Settings(), state_store="postgres", postgres_dsn=dsn, tenant_id=tenant)
+    # Vectors in Postgres too, so that the command reads no hold records from a local rag_store.db.
+    return replace(Settings(), state_store="postgres", vector_store="postgres", postgres_dsn=dsn, tenant_id=tenant)
 
 
 def test_given_the_command_line_then_export_verify_and_prune_work_end_to_end(
@@ -428,6 +429,32 @@ def test_given_every_delete_is_frozen_by_a_legal_hold_then_prune_refuses_and_exp
     assert _live(pool) == 3
 
 
+def test_given_a_hold_on_everything_accepted_before_the_prune_commits_then_no_event_is_deleted(
+        dsn, pool, record, tenant, tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    from backend.hold_records import PostgresHoldRecords
+    from scripts import archive_audit_log
+
+    record(3, days_ago=800)
+    archive, _ = _export(pool, tmp_path, 365)
+    monkeypatch.setattr("config.get_settings", lambda: _settings(dsn, tenant))
+    monkeypatch.setattr(pg_state, "_utcnow", lambda: datetime.now(timezone.utc))
+    locked = PostgresHoldRecords.locked
+
+    @contextmanager
+    def place_then_lock(records, connection=None):
+        with records.changing() as change:
+            change.add(claim_id=None, reason="r", placed_by="counsel", recorded_by="operator")
+        with locked(records, connection) as conn:
+            yield conn
+
+    monkeypatch.setattr(PostgresHoldRecords, "locked", place_then_lock)
+    assert archive_audit_log.main(["prune", str(archive), "--yes"]) == 1
+    assert "legal hold" in capsys.readouterr().err
+    assert _live(pool) == 3
+
+
 def test_given_a_missing_archive_then_the_chain_check_says_the_history_is_incomplete(
         dsn, pool, record, tenant, tmp_path, monkeypatch, capsys):
     from scripts import verify_audit_chain
@@ -435,9 +462,9 @@ def test_given_a_missing_archive_then_the_chain_check_says_the_history_is_incomp
     record(2, days_ago=900)
     record(2, days_ago=600)
     first, _ = _export(pool, tmp_path, 800)
-    audit_archive.prune(pool, first, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, first, min_age_days=365, now=NOW, guard=None)
     second, _ = _export(pool, tmp_path, 400)
-    audit_archive.prune(pool, second, min_age_days=365, now=NOW)
+    audit_archive.prune(pool, second, min_age_days=365, now=NOW, guard=None)
     monkeypatch.setattr("config.get_settings", lambda: _settings(dsn, tenant))
 
     assert verify_audit_chain.main([]) == 0  # the live part alone still verifies
@@ -518,7 +545,7 @@ def test_given_the_application_role_owns_the_table_then_it_prunes_its_own_tenant
 
         archive, manifest = _export(mine, tmp_path, 365)
         assert manifest["events"] == 3  # row-level security hid the other tenant's events from the export
-        audit_archive.prune(mine, archive, min_age_days=365, now=NOW)
+        audit_archive.prune(mine, archive, min_age_days=365, now=NOW, guard=None)
 
         assert _live(mine) == 0 and _live(theirs) == 3
         assert PostgresAuditSink(mine).verify_chain()["archived_events"] == 3
@@ -557,7 +584,7 @@ def test_given_a_role_that_does_not_own_the_table_then_prune_fails_and_deletes_n
             archive, _ = _export(pool, tmp_path, 365)
 
             with pytest.raises(psycopg.Error, match="must be owner"):
-                audit_archive.prune(pool, archive, min_age_days=365, now=NOW)
+                audit_archive.prune(pool, archive, min_age_days=365, now=NOW, guard=None)
             assert _live(pool) == 2
             assert PostgresAuditSink(pool).verify_chain()["archived_events"] == 0
         finally:

@@ -18,7 +18,7 @@ import docx
 import pandas as pd
 
 from backend.document_limits import clean_text, text_encoding
-from backend.legal_hold import refuse_deleting_held, refuse_replacing_held
+from backend.legal_hold import committing_under_holds, refuse_replacing_held
 from backend.metrics import stage, timed
 # NOTE: sentence_transformers/torch are imported lazily inside EmbeddingEngine
 # and RerankingEngine so that the pure-numpy SQLiteVectorStore (and document
@@ -709,6 +709,9 @@ class VectorStore(ABC):
 
 class SQLiteVectorStore(VectorStore):
     def __init__(self, db_path=DB_PATH, storage_dir=STORED_DOCUMENTS_DIR, blob_store=None):
+        from backend.hold_records import sqlite_holds_path
+
+        sqlite_holds_path(db_path)  # refuses a name that belongs to another store's holds file
         self.db_path = db_path
         # Directory for physical copies of source documents. Defaults to the
         # repo-root-anchored stored_documents/; tests pass an explicit temp
@@ -1193,8 +1196,10 @@ class SQLiteVectorStore(VectorStore):
                     )
 
             if existing:
-                refuse_replacing_held(self, filename, claim_id)  # a hold can arrive during the writes
-            conn.commit()
+                with committing_under_holds(self, claim_id, f"replacing {filename!r}"):
+                    conn.commit()
+            else:
+                conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
             conn.rollback()
@@ -1268,8 +1273,8 @@ class SQLiteVectorStore(VectorStore):
                 keep_legacy_file = cursor.fetchone() is not None
 
             # Last, so that a hold placed during the delete still stops it. Raises; the delete rolls back.
-            refuse_deleting_held(self, claim_id)
-            conn.commit()
+            with committing_under_holds(self, claim_id, "delete"):
+                conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
             conn.rollback()

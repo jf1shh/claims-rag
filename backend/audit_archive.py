@@ -26,9 +26,10 @@ import hashlib
 import json
 import os
 import re
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, ContextManager
 
 from backend.pg_state import AUDIT_GENESIS_HASH, PgStatePool, audit_event_hash, chain_start
 
@@ -259,16 +260,24 @@ def _check_live_matches(conn, manifest: dict[str, Any]) -> None:
         raise AuditArchiveError("the live log does not hold the events the archive holds; nothing was deleted")
 
 
-def prune(pool: PgStatePool, archive: Path, *, min_age_days: int, now: datetime | None = None) -> dict[str, Any]:
+def prune(pool: PgStatePool, archive: Path, *, min_age_days: int, now: datetime | None = None,
+          guard: Callable[[Any], ContextManager] | None) -> dict[str, Any]:
     """Deletes the events one verified archive holds and records the checkpoint. Returns the manifest.
+
+    `guard` gets the transaction's connection and returns a context manager that raises when a legal
+    hold forbids the delete (`LegalHolds.guarding`). It is entered before the audit lock, which is
+    the lock order `backend/hold_records.py` sets, and left after the commit. It has no default: a caller
+    without holds says so with None.
 
     Needs the role that owns `audit_events` (it disables and re-enables the append-only trigger
     inside the transaction). Appends wait for the commit; nothing else can delete meanwhile.
     """
     manifest = plan_prune(pool, archive, min_age_days=min_age_days, now=now)
     tenant_id = manifest["tenant_id"]
-    with pool.transaction() as conn:
+    with ExitStack() as held, pool.transaction() as conn:
         conn.execute("SET LOCAL statement_timeout = 0")
+        if guard is not None:
+            held.enter_context(guard(conn))
         # The lock every append takes: no event can land between the check and the delete.
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"audit:{tenant_id}",))
         _check_live_matches(conn, manifest)

@@ -27,7 +27,7 @@ _BYPASS_SQL = "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = cur
 
 # The tables that hold tenants' rows (alembic/versions). Ones not yet migrated are not found.
 _TENANT_TABLES = ("documents", "parent_chunks", "child_chunks", "ingestion_jobs", "rate_limit_hits",
-                  "audit_events", "audit_checkpoints")
+                  "audit_events", "audit_checkpoints", "legal_holds")
 
 # A table without row-level security protects nothing. Without FORCE, neither does one the role
 # owns, directly or through membership in the owning role. Resolving via to_regclass() follows

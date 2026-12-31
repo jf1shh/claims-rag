@@ -44,7 +44,30 @@ Without `--require-status`, age alone decides. That is only right if no claim st
 
 ## Legal holds
 
-A hold means: preserve everything for this claim until told otherwise. Set `LEGAL_HOLDS_FILE` to a JSON file that counsel or records management controls:
+A hold means: preserve everything for this claim until told otherwise. There are two places to put one, and a claim is held when either says so:
+
+- **Hold records** in the database, placed with `scripts/legal_holds.py`. Use these.
+- **A holds file**, `LEGAL_HOLDS_FILE`, that counsel or records management controls.
+
+### Placing and releasing a hold
+
+Run the command with the application's configuration. With `TENANTS_FILE`, set `TENANT_ID` to the tenant you mean.
+
+```bash
+python scripts/legal_holds.py place CLM-2024-0193 --reason "Litigation, matter 24-0871" --by counsel
+python scripts/legal_holds.py place --everything --reason "Regulator request 24-11" --by counsel
+python scripts/legal_holds.py release CLM-2024-0193 --reason "Matter closed" --by counsel
+python scripts/legal_holds.py list          # active holds; --all adds the released ones
+python scripts/legal_holds.py import-file   # records the holds of LEGAL_HOLDS_FILE
+```
+
+**A hold is accepted when `place` or `import-file` exits 0.** From then on no replica can delete or replace a document of the claim. A change that was already under way either committed before the hold was accepted or sees the hold and rolls back. Any other exit means the hold may not have been accepted: run the command again, which never records the same hold twice. A document deleted before the hold was accepted is gone, so `place` prints how many documents the claim has. Check that number and the printed `tenant_id`: a hold on a mistyped claim or the wrong tenant also exits 0.
+
+`import-file` exiting 0 does not show that a given claim is recorded. It also exits 0 for a file with no holds, and with `--if-configured` when there is no file at all. It covers one tenant. After it, run `list` and check that the claims you expect are there.
+
+One claim can have several holds, for separate matters, and releasing one of them needs its `--hold-id`. A release stamps who released the hold, when and why. The record itself is never edited or deleted. `place` and `release` each write a `legal_hold_change` audit event that names the person given in `--by` and the system user. `import-file` writes one event for the whole run, listing up to 50 claims. If the audit event cannot be written, the change stands and the command says so: record it by hand.
+
+### The holds file
 
 ```json
 {
@@ -56,6 +79,10 @@ A hold means: preserve everything for this claim until told otherwise. Set `LEGA
 ```
 
 Only `claim_id` is required. `hold_everything` freezes every delete and replacement in the tenant, global documents included.
+
+**A hold that is only in the file can still be missed** by a delete or replacement that is between its last check and its commit, because saving a file takes no lock. Run `import-file` after every edit to close that gap. `import-file` only adds: it lists recorded holds whose entry has left the file and does not release them, so that an old copy of the file cannot release a hold. A hold that is both in the file and in the records takes two steps to release: remove the entry and run `release`.
+
+### What a hold stops
 
 While a claim is held, the application refuses to:
 
@@ -70,9 +97,9 @@ Each refusal is an audit event with outcome `held`.
 
 A hold does not stop a held claim's document from being retired or brought back ([document-currency.md](document-currency.md)): that changes whether answers use it and destroys nothing.
 
-**How it fails.** Towards preserving. A file that cannot be read at startup stops the application. Once running, the file is re-read within a few seconds of a change; if the new copy is unreadable or the file is gone, the last good copy stays in force and an error is logged. Deleting or replacing a document reads the file again just before it commits and is refused while the file cannot be read, since a new hold could be missed. A hold is released by removing its entry, never by removing the file.
+**How it fails.** Towards preserving. A file that cannot be read at startup stops the application. Once running, the file is re-read within a few seconds of a change; if the new copy is unreadable or the file is gone, the last good copy stays in force and an error is logged. Deleting or replacing a document reads the file again just before it commits and is refused while the file cannot be read, since a new hold could be missed. A hold in the file is released by removing its entry, never by removing the file. The records fail the same way: when they cannot be read (the migration has not run, or the SQLite holds file is missing), every delete and replacement is refused.
 
-**Who changed it.** A change picked up by a running replica is recorded as a `legal_hold_change` audit event listing the claims added and released (each replica records it, so expect one event per process). The application cannot know who edited the file, and a change made while nothing is running is not recorded. Keep the file in version control with review, and mount it read-only.
+**Who changed the file.** A change picked up by a running replica is recorded as a `legal_hold_change` audit event listing the claims added and released, up to 50 of each (each replica records it, so expect one event per process). The application cannot know who edited the file, and a change made while nothing is running is not recorded. Keep the file in version control with review, and mount it read-only.
 
 **What a hold does not cover.** It governs what this application does. It does not stop:
 
@@ -86,9 +113,21 @@ When a hold is placed, also suspend the lifecycle rules and backup expiry that c
 
 **Mounting the file.** The Compose stack (`deploy/stack/docker-compose.yml`) mounts `deploy/stack/legal_holds.json` read-only into both replicas. The Kubernetes base does not include a holds file: mount one from a ConfigMap or a Secret and point `LEGAL_HOLDS_FILE` at it. The kind overlay shows how ([`deploy/k8s/overlays/kind/legal-holds-patch.yaml` `name: legal-holds`](../../deploy/k8s/overlays/kind/legal-holds-patch.yaml)): the same file, read-only in every replica, and the `image` workflow runs the hold checks of the end-to-end test against it in the kind cluster.
 
+## Where the records live, and upgrading
+
+On Postgres the records are the `legal_holds` table, made by Alembic revision `0008`. Every tenant sees only its own rows. On SQLite they are a second file beside the store, `rag_store.holds.db` for `rag_store.db`. The store remembers that the file exists, so a missing file is an error and not an empty list. Back it up with the store ([backup-restore.md](../operations/backup-restore.md)).
+
+To upgrade a deployment:
+
+1. Run `alembic upgrade head` (Postgres). Until revision `0008` is applied, the new version refuses every delete and replacement.
+2. Start the new version on every replica and worker before you rely on `place`. An older one does not read the records.
+3. Run `scripts/legal_holds.py import-file` once, and again after every edit of the holds file.
+
+`pg_migrate.py` copies the SQLite hold records into Postgres together with the documents. It stops if a hold is still active in SQLite but was released in Postgres. After the cutover, place holds in Postgres only.
+
 ## Limits
 
-- The holds file is per tenant: `LEGAL_HOLDS_FILE` for a deployment with one tenant, `legal_holds_file` in [`TENANTS_FILE`](../operations/multi-tenant.md) for several. There is no API to place a hold; that is deliberate, since a hold placed through the application could be released through it.
+- Holds are per tenant: the records, and `LEGAL_HOLDS_FILE` for a deployment with one tenant or `legal_holds_file` in [`TENANTS_FILE`](../operations/multi-tenant.md) for several. There is no API to place a hold; that is deliberate, since a hold placed through the application could be released through it.
 - The retention run has been exercised in CI against SQLite and Postgres with an S3 emulator, not against a production corpus. Run it without `--apply` first and read the report.
 - Nothing here is legal advice. The schedule is a template for the insurer's records policy to fill in.
 

@@ -10,6 +10,7 @@ What has to be backed up in a production deployment (`VECTOR_STORE=postgres`, `S
 |---|---|---|---|
 | Index: documents, parent and child chunks, embeddings | Postgres | Search and citations, until every document is uploaded again | Database backup |
 | Audit log (`audit_events`) | Postgres | The record of who asked, uploaded, downloaded and deleted what. It cannot be rebuilt | Database backup, plus the head hash you keep outside the database |
+| Legal hold records | Postgres (`legal_holds`). On SQLite, the file beside the store (`rag_store.holds.db`) | Who was held, by whom and when. Documents under a lost hold can be deleted again | Database backup. On SQLite, back the holds file up with the store |
 | Archived audit events | The files `scripts/archive_audit_log.py` wrote ([audit-retention.md](audit-retention.md)) | The events themselves: after a prune the archive is the only copy | Write-once storage of your choosing |
 | Ingestion job records, rate-limit window | Postgres | Job status for recent uploads; rate limits restart empty. Both recover on their own | Database backup (not worth a separate one) |
 | Source documents | S3 bucket, one prefix per tenant, SSE-KMS | Downloads of the original file. Indexed text and citations keep working | Bucket versioning, and replication if you need a second region |
@@ -70,6 +71,19 @@ With `--allow-older` the row-for-row comparison is replaced by the check that ma
 
 **How often.** Run the drill on a schedule (monthly is a reasonable start, and after every Postgres or pgvector upgrade) and keep the JSON output. Its `timings` are your measured restore time at your data size: use them, not a guess, when you state a recovery time objective. The recovery point objective is set by the backup you chose: seconds to minutes for point-in-time recovery, the dump interval for dumps.
 
+## SQLite hold records
+
+Back up `rag_store.holds.db` whenever you back up `rag_store.db` (a store whose name does not end in `.db` has its holds in the full name plus `.holds`). If the holds file is lost and there is no backup, the store refuses every delete and replacement, because it remembers that the file existed. **Removing that memory removes the protection until the holds are back.** Stop the application, every worker and every maintenance script first, and keep them stopped until the last step:
+
+1. Remove the memory:
+
+   ```bash
+   sqlite3 rag_store.db "DELETE FROM store_meta WHERE key = 'legal_holds_file';"
+   ```
+
+2. Place every hold again from counsel's record with `scripts/legal_holds.py place`.
+3. Check `scripts/legal_holds.py list` against that record, then start the application.
+
 ## Source documents
 
 1. **Turn on bucket versioning.** A delete or overwrite made outside the application then leaves the older version in place.
@@ -96,10 +110,11 @@ python scripts/collect_source_garbage.py               # objects no document poi
 2. Restore the database to a new instance. Create the roles first if it is a new server.
 3. Run the drill against it (`--restored-dsn`, with `--allow-older` if the old database is still readable; otherwise run `python scripts/verify_audit_chain.py --expect-events N --expect-head HASH` with the head you recorded outside the database).
 4. Run `alembic upgrade head` if the application is newer than the backup.
-5. Point `POSTGRES_DSN` at the restored instance and start one replica.
-6. Run `scripts/reconcile_storage.py` for each tenant and resolve what it reports.
-7. Start the remaining replicas. Tell users which period of uploads has to be repeated: everything after the restore point.
-8. Record the incident: what was lost, the restore point, the drill output. The audit events between the restore point and the failure are gone; say so in the record instead of leaving a silent gap.
+5. Point `POSTGRES_DSN` at the restored instance. **Before you start any replica, worker or maintenance job**, bring the legal holds up to date for every tenant: a restore brings back the holds of the restore point, and a worker would carry out queued deletes without the newer ones. Run `scripts/legal_holds.py list --all`, apply the placements and releases made since in the order they were made, then check that the active holds match counsel's record.
+6. Start one replica.
+7. Run `scripts/reconcile_storage.py` for each tenant and resolve what it reports.
+8. Start the remaining replicas. Tell users which period of uploads has to be repeated: everything after the restore point.
+9. Record the incident: what was lost, the restore point, the drill output. The audit events between the restore point and the failure are gone; say so in the record instead of leaving a silent gap.
 
 ## What CI proves
 

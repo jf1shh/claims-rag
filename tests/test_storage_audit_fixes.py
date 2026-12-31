@@ -380,6 +380,9 @@ class _Result:
     def fetchone(self):
         return self.row
 
+    def fetchall(self):
+        return [] if self.row is None else [self.row]
+
 
 class _ScriptedConn:
     """A Postgres connection that answers from `rows`, keyed by how a statement starts."""
@@ -391,6 +394,9 @@ class _ScriptedConn:
         statement = " ".join(str(sql).split())
         self.statements.append(statement)
         return _Result(next((row for start, row in self.rows.items() if statement.startswith(start)), None))
+
+    def cursor(self, row_factory=None):
+        return self
 
     def commit(self):
         self.finished.append("commit")
@@ -626,6 +632,7 @@ class _MigrationConn(_ScriptedConn):
             "SELECT count(*) FROM documents": (1,), "SELECT count(*) FROM parent_chunks": (1,),
             "SELECT count(*) FROM child_chunks c WHERE c.tenant_id = %s AND": (0,),
             "SELECT count(*) FROM child_chunks": (1,),
+            "SELECT current_setting('transaction_isolation')": ("read committed",),
         })
 
 
@@ -1401,30 +1408,6 @@ def test_given_a_claim_then_its_blob_keys_are_the_ones_each_document_has(store):
     store.add_document("a.txt", "txt", 10, "other", _Embedder(), claim_id="CLM-2")
     assert store.claim_blob_keys("CLM-1") == {n: store.get_blob_key(n, "CLM-1") for n in ("a.txt", "b.txt")}
     assert store.claim_blob_keys("CLM-3") == {}
-
-
-@pytest.mark.parametrize("action", ["replace", "delete"])
-def test_given_a_hold_that_arrives_during_the_writes_then_the_document_stays(store, tmp_path, monkeypatch, action):
-    """The hold is there only for the last check before the commit."""
-    from backend import postgres_store, rag_engine
-
-    store.add_document("r.txt", "txt", 10, "evidence", _Embedder(), claim_id="CLM-1")
-    checks = []
-
-    def last_check_refuses(*_args):
-        checks.append(1)
-        if action == "delete" or len(checks) == 2:
-            raise LegalHoldError("held")
-
-    for module in (rag_engine, postgres_store):
-        monkeypatch.setattr(module, "refuse_replacing_held", last_check_refuses)
-        monkeypatch.setattr(module, "refuse_deleting_held", last_check_refuses)
-    with pytest.raises(LegalHoldError):
-        if action == "delete":
-            store.delete_document("r.txt", "CLM-1")
-        else:
-            store.add_document("r.txt", "txt", 10, "changed", _Embedder(), claim_id="CLM-1")
-    assert [chunk["content"] for chunk in store.get_claim_chunks("CLM-1")] == ["evidence"]
 
 
 def test_given_a_file_replaced_after_its_delete_was_requested_then_the_new_version_stays(tmp_path):

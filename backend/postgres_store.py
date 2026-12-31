@@ -43,7 +43,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
-from backend.legal_hold import refuse_deleting_held, refuse_replacing_held
+from backend.legal_hold import committing_under_holds, refuse_replacing_held
 from backend.metrics import stage, timed
 
 logger = logging.getLogger(__name__)
@@ -353,7 +353,7 @@ class PostgresVectorStore:
                 (self.tenant_id, filename, claim_id),
             ).fetchone()
             if replaced:
-                refuse_replacing_held(self, filename, claim_id)  # raises; the delete rolls back
+                refuse_replacing_held(self, filename, claim_id, conn)  # raises; the delete rolls back
             replaced_storage_key = replaced[0] if replaced else None
             # A re-upload replaces the content, not the decision about when the document is in
             # force: a retired document stays retired until someone clears its dates.
@@ -392,8 +392,10 @@ class PostgresVectorStore:
                     )
 
             if replaced:
-                refuse_replacing_held(self, filename, claim_id)  # a hold can arrive during the writes
-            conn.commit()
+                with committing_under_holds(self, claim_id, f"replacing {filename!r}", conn):
+                    conn.commit()
+            else:
+                conn.commit()
         except Exception as e:
             conn.rollback()
             discard_staged(self, storage_key, "staged-source")
@@ -552,8 +554,8 @@ class PostgresVectorStore:
                 ).fetchone() is None:
                     storage_key = filename
             # Last, because both the delete and the lock above can wait. Raises; the delete rolls back.
-            refuse_deleting_held(self, claim_id)
-            conn.commit()
+            with committing_under_holds(self, claim_id, "delete", conn):
+                conn.commit()
         except Exception as e:
             conn.rollback()
             raise e
