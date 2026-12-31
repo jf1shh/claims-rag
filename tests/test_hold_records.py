@@ -716,6 +716,30 @@ def test_given_a_store_name_with_a_percent_sign_then_that_store_is_migrated(migr
 
 
 @needs_postgres
+def test_given_a_store_link_that_moves_during_the_run_then_one_store_is_migrated(migration, monkeypatch, tmp_path):
+    """The holds and the documents must come from the same store."""
+    import pg_migrate
+
+    source, target, _ = migration
+    other = SQLiteVectorStore(db_path=str(tmp_path / "other.db"), storage_dir=str(tmp_path / "docs-other"))
+    _add(source, text="the store the holds were read from", claim_id="CLM-NEW")
+    _add(other, text="another store", claim_id="CLM-NEW")
+    link = tmp_path / "link.db"
+    link.symlink_to(source.db_path)
+    copy_holds = pg_migrate._copy_holds
+
+    def copy_then_move(records, target_records):
+        copy_holds(records, target_records)
+        link.unlink()
+        link.symlink_to(other.db_path)
+
+    monkeypatch.setattr(pg_migrate, "_copy_holds", copy_then_move)
+    assert pg_migrate._migrate(POSTGRES_DSN, target.tenant_id, str(link), 384) in (0, 1)
+    assert Path(link).resolve() == Path(other.db_path)
+    assert _texts(target, "CLM-NEW") == ["the store the holds were read from"]
+
+
+@needs_postgres
 def test_given_a_missing_sqlite_holds_file_then_the_migration_does_not_start(migration):
     source, target, run = migration
     records_for(source).path.unlink()
