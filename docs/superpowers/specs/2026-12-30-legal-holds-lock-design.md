@@ -1,6 +1,6 @@
 # Legal holds: closing the gap before the commit
 
-Status: **proposed, waiting for the owner's OK**. No code has been written.
+Status: **approved by the owner and built** (2026-12-30). The sections below are the design as built.
 
 ## The problem
 
@@ -42,8 +42,8 @@ python scripts/legal_holds.py list
 python scripts/legal_holds.py import-file
 ```
 
-A hold is accepted when `place` or `import-file` exits 0. It prints the time and how many documents
-the claim has at that point. Any other exit means the hold was not accepted. There is still no web
+A hold is accepted when `place` or `import-file` exits 0. `place` also prints how many documents
+the claim has, when they can be counted. Any other exit means the hold may not have been accepted. There is still no web
 API for this, for the reason the retention schedule gives.
 
 Release never deletes a record; it stamps who released it, when and why. Each change writes a
@@ -87,8 +87,8 @@ rather than for a long upload.
 |---|---|
 | Delete, replacement, queued worker jobs | Covered by the two stores |
 | Claim purge, retention run | Each document is covered by the store. A hold accepted part way keeps the rest, and the result is `held`, as today |
-| `pg_migrate.py` | One check of every replaced claim, under the lock, right before its single commit. It also copies hold records from the SQLite side to Postgres first, or a cutover would drop them |
-| Audit prune, `collect_source_garbage.py`, `ingest_all.py` | Also read the hold records. Prune checks under the lock. The collector checks before each file |
+| `pg_migrate.py` | Copies the SQLite hold records to Postgres first, then again in the transaction that commits the documents, under both locks, after checking every replaced claim. It stops if a hold is active in SQLite and released in Postgres |
+| Audit prune, `collect_source_garbage.py`, `ingest_all.py`, rebuild and load-test scripts | Also read the hold records. Prune checks under the lock. The collector checks before each file |
 
 ### Several tenants
 
@@ -127,6 +127,5 @@ because a claim id names a different claim in each tenant.
 - The first case again for purge, the retention run and `pg_migrate.py` with several claims.
 - Two tenants: a hold in one neither blocks nor protects the other.
 - File only, records only, both, a missing table, a missing SQLite holds file, `import-file` twice.
-- The lock order was tried on scratch SQLite files and behaved as described. It has not been tried
-  on Postgres yet: the Postgres tests need the `pgvector/pgvector:pg16` image, which is not on this
-  machine. CI runs them on the pull request.
+- `tests/test_hold_records.py` covers these on SQLite and, with `POSTGRES_DSN` set, on Postgres
+  (`pgvector/pgvector:pg16`).

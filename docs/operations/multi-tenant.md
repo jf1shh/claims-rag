@@ -54,7 +54,7 @@ Every claim record from an HTTP claims system must carry `tenant_id`, and a reco
 |---|---|
 | Documents, chunks, search | A store per tenant, a tenant filter in the queries, and row-level security bound each time a pooled connection is taken |
 | Source files | One S3 prefix per tenant |
-| Claims, assignments, legal holds | One source, one cache and one holds file per tenant |
+| Claims, assignments, legal holds | One source, one cache, one holds file and one set of hold records per tenant |
 | Audit log | One hash chain per tenant |
 | Job records, rate limits | Keyed by tenant |
 | Queue | Shared, unless a tenant sets `sqs_queue_url`. Each message carries its tenant; a worker gives it to that tenant's stores, and sends a message for an unlisted tenant to the dead-letter queue. On the shared queue, the worker reads up to `WORKER_FAIR_BATCH_SIZE` messages (default 10) and tenants take turns within that batch |
@@ -71,7 +71,10 @@ One tenant can hold at most `MAX_TENANT_CONCURRENCY_SHARE` (default 0.75) of the
 python scripts/for_each_tenant.py verify_audit_chain.py
 python scripts/for_each_tenant.py reconcile_storage.py
 python scripts/for_each_tenant.py expire_documents.py --older-than-days 2555
+python scripts/for_each_tenant.py legal_holds.py import-file --if-configured
 ```
+
+`--if-configured` skips a tenant that has no holds file instead of failing. `for_each_tenant.py` runs `legal_holds.py` only with `import-file` or `list`: place and release a hold one tenant at a time, with `TENANT_ID` set.
 
 To work on one tenant, set `TENANT_ID`: `TENANT_ID=harbor-mutual python scripts/purge_claim.py --claim-id ...`. Purging a claim is always run this way, because two tenants can use the same claim number.
 
