@@ -1852,9 +1852,10 @@ Audited the storage, ingestion, API, answer, page, evaluation and operations cod
 - **A tracked move holds the text twice.** Word keeps moved text under `w:moveFrom` and `w:moveTo`, both as ordinary `w:t`. The parser skips the first.
 - **`w:tab` means two things.** Inside a run it is a typed tab; inside `w:pPr/w:tabs` it is a tab stop's position. Reading every `w:tab` put extra tabs in front of the text. Found in the second red-team round.
 - **A queued delete named only the file.** An upload between the request and the worker lost its new version. The message now carries the storage key.
+- **A key in the message was not enough.** The dedupe key still named only the file, so a request to delete the newer version was answered with the older version's job. `delete_dedupe_key` now includes the storage key. Found in the third red-team round.
 
 ### Session Log
 
-- `ruff check .` clean, `pytest tests/ -q` 2,677 passed (210 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
+- `ruff check .` clean, `pytest tests/ -q` 2,679 passed (210 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
 - CI on PR #137: the `postgres` job passed 2,847 tests (1 skipped, 1 xfailed). CodeQL's seven notes on the new code were cleared: `clean_text` and `text_encoding` moved to `backend/document_limits.py`, which ends an import cycle.
 - Not run: the golden evaluation with a live model.

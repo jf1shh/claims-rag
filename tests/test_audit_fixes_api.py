@@ -427,7 +427,16 @@ def test_given_the_queue_accepted_a_message_then_raised_then_the_worker_acks_it_
     assert (queue.pending_count, queue.in_flight_count, queue.dead_letter_count) == (0, 0, 0)
     job = runtime.ingestion_job_store.get(message.payload["job_id"], runtime.settings.tenant_id)
     assert (job.status, job.error_code) == (IngestionStatus.failed, "ENQUEUE_FAILED")
+    assert [d["filename"] for d in runtime.vector_store.get_all_documents()] == ["g.txt"]
     assert runtime.vector_store.get_document_content("g.txt") == "text"
+
+
+def test_given_a_file_gone_before_its_delete_is_queued_then_nothing_is_queued(build, monkeypatch):
+    client, runtime, queue = build("async")
+    runtime.vector_store.add_document("g.txt", "txt", 4, "text", _Embedder())
+    monkeypatch.setattr(runtime.vector_store, "get_blob_key", lambda *a, **k: None)
+    assert client.post("/api/delete", json={"filename": "g.txt"}).status_code == 404
+    assert queue.pending_count == 0
 
 
 # --------------------------------------------------------------------------- #

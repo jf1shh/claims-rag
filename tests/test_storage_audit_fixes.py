@@ -1324,6 +1324,7 @@ def test_given_a_folder_with_no_text_then_batch_import_keeps_the_existing_record
     import ingest_all
 
     monkeypatch.delenv("LEGAL_HOLDS_FILE", raising=False)
+    monkeypatch.delenv("TENANTS_FILE", raising=False)
     folder = tmp_path / "sample_guidelines"
     folder.mkdir()
     (folder / "empty.txt").write_text(" ", encoding="utf-8")
@@ -1377,12 +1378,17 @@ def test_given_an_amount_with_a_scale_the_tool_does_not_read_then_it_is_not_take
 # --- Second red-team review of the pull request --------------------------------------
 
 
-def test_given_one_unreadable_sample_then_batch_import_keeps_the_existing_records(ingest_script, monkeypatch, tmp_path):
+@pytest.mark.parametrize("broken", ["file", "link"])
+def test_given_one_unreadable_sample_then_batch_import_keeps_the_existing_records(
+        ingest_script, monkeypatch, tmp_path, broken):
     script, store = ingest_script
     folder = tmp_path / "sample_guidelines"
     folder.mkdir()
     (folder / "good.txt").write_text("Windshield claims", encoding="utf-8")
-    (folder / "broken.pdf").write_bytes(b"not a pdf")
+    if broken == "file":
+        (folder / "broken.pdf").write_bytes(b"not a pdf")
+    else:
+        (folder / "broken.pdf").symlink_to(tmp_path / "gone.pdf")
     monkeypatch.setattr(script, "__file__", str(tmp_path / "ingest_all.py"))
     with pytest.raises(SystemExit, match="Nothing was changed"):
         script.ingest_all()
@@ -1438,11 +1444,15 @@ def test_given_a_file_replaced_after_its_delete_was_requested_then_the_new_versi
                                      storage_key=built.get_blob_key("a.txt", "CLM-1"))
 
     late = request_delete()
+    assert request_delete().job_id == late.job_id
     built.add_document("a.txt", "txt", 10, "new", _Embedder(), claim_id="CLM-1")
     worker.run_once()
     assert jobs.get(late.job_id, "t").status.value == "failed"
     assert [chunk["content"] for chunk in built.get_claim_chunks("CLM-1")] == ["new"]
-    request_delete()
+    # Asked again while a job for a version since replaced is still queued: that is another delete.
+    waiting = request_delete()
+    built.add_document("a.txt", "txt", 10, "newest", _Embedder(), claim_id="CLM-1")
+    assert request_delete().job_id != waiting.job_id
     worker.run_once()
     assert built.get_claim_documents("CLM-1") == []
 
@@ -1476,9 +1486,10 @@ def test_given_a_new_run_with_none_of_the_scored_questions_then_the_loss_is_repo
     import compare_runs
 
     unscored = [{"id": f"u{i}"} for i in range(3)]
-    scored = [{"id": f"q{i}", "faithfulness": 0.9} for i in range(5)]
-    old, new = ({"summary": {"model": "m"}, "results": rows} for rows in (scored + unscored, unscored))
-    assert compare_runs.compare(old, new)["unscored"] == ["faithfulness"]
+    for count in (4, 5):
+        scored = [{"id": f"q{i}", "faithfulness": 0.9} for i in range(count)]
+        old, new = ({"summary": {"model": "m"}, "results": rows} for rows in (scored + unscored, unscored))
+        assert compare_runs.compare(old, new)["unscored"] == ["faithfulness"]
 
 
 def test_given_a_score_of_true_then_it_is_not_a_score():

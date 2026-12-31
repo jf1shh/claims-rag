@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping
 
 from backend import metrics as metrics_module
 from backend import tracing as tracing_module
-from backend.ingestion import IngestionJob, IngestionStatus
+from backend.ingestion import IngestionJob, IngestionStatus, delete_dedupe_key
 from backend.queue import Queue, QueueMessage
 from backend.source_storage import SourceCleanupError
 
@@ -607,7 +607,7 @@ class IngestionWorker(_PollingWorker):
                 logger.info("delete job %s was reported as not queued; acking", job.job_id)
                 self.queue.ack(message)
                 return DUPLICATE
-            expected_key = f"delete:{filename}:{claim_id or ''}"
+            expected_key = delete_dedupe_key(filename, claim_id, payload.get("storage_key"))
             if (
                 job.status is not IngestionStatus.queued
                 or job.filename != filename

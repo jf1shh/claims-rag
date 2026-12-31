@@ -24,7 +24,7 @@ def ingest_all():
     if not os.path.isdir(folder_path):
         sys.exit(f"Error: Folder '{folder_path}' not found. Nothing was changed.")
     files = [f for f in os.listdir(folder_path) if f.split('.')[-1].lower() in ["pdf", "docx", "xlsx", "xls", "txt"]
-             and os.path.isfile(os.path.join(folder_path, f))]
+             and not os.path.isdir(os.path.join(folder_path, f))]  # a broken link is kept, and stops the run below
     if not files:
         sys.exit(f"Error: No PDF, DOCX, XLSX or TXT file in '{folder_path}'. Nothing was changed.")
     texts, sizes, unreadable = {}, {}, []

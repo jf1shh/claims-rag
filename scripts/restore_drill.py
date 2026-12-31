@@ -84,7 +84,7 @@ def _dsn_parameters(dsn: str) -> dict:
 
 
 # What a client tool gets from the DSN through its environment.
-_DSN_ENVIRONMENT = {"password": "PGPASSWORD", "hostaddr": "PGHOSTADDR", "sslmode": "PGSSLMODE",
+_DSN_ENVIRONMENT = {"password": "PGPASSWORD", "service": "PGSERVICE", "hostaddr": "PGHOSTADDR", "sslmode": "PGSSLMODE",
                     "sslrootcert": "PGSSLROOTCERT",
                     "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY", "sslcrl": "PGSSLCRL"}
 

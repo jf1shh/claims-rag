@@ -1042,9 +1042,12 @@ def register_routes(app, runtime):
             raise HTTPException(status_code=409, detail=_LEGAL_HOLD_DETAIL)
 
         if runtime.settings.ingestion_mode == "async":
+            storage_key = scope_of(principal).vector_store.get_blob_key(filename, req.claim_id)
+            if storage_key is None:  # gone since the check above; without a key the worker deletes by name
+                _audit(request, principal, "delete", outcome="not_found", filename=filename, claim_id=req.claim_id)
+                raise HTTPException(status_code=404, detail="Document not found.")
             job = scope_of(principal).ingestion_service.submit_delete(
-                tenant_id=principal.tenant_id, filename=filename, claim_id=req.claim_id,
-                storage_key=scope_of(principal).vector_store.get_blob_key(filename, req.claim_id))
+                tenant_id=principal.tenant_id, filename=filename, claim_id=req.claim_id, storage_key=storage_key)
             _audit(request, principal, "delete", outcome="queued", filename=filename, claim_id=req.claim_id, job_id=job.job_id)
             return JSONResponse(
                 status_code=202,

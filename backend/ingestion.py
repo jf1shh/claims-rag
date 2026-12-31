@@ -47,6 +47,12 @@ class IngestionJob(BaseModel):
     updated_at: datetime
 
 
+def delete_dedupe_key(filename: str, claim_id: str | None, storage_key: str | None) -> str:
+    """One key per version: a request to delete a newer upload must not be answered with the job
+    for the version it replaced."""
+    return f"delete:{filename}:{claim_id or ''}" + (f":{storage_key}" if storage_key else "")
+
+
 class IngestionService:
     """Ingestion job lifecycle: idempotent submission, durable records, and
     (in async mode) queue handoff to the ingestion worker.
@@ -212,13 +218,13 @@ class IngestionService:
     ) -> IngestionJob:
         """Async delete: creates a queued delete job and enqueues a delete
         message for the worker. Dedupes only while a delete for this
-        (claim_id, filename) scope is still in flight -- a completed delete
+        version of the (claim_id, filename) document is still in flight -- a completed delete
         job must not suppress a later delete request (content-independent, so
         a naive checksum dedupe would be wrong here).
 
         ``storage_key`` names the version to delete. One uploaded before the worker gets to the
         message stays, and the job fails as not found."""
-        dedupe_key = f"delete:{filename}:{claim_id or ''}"
+        dedupe_key = delete_dedupe_key(filename, claim_id, storage_key)
         key = (tenant_id, dedupe_key)
         existing = self._find_existing(key)
         if existing is not None and existing.status in (
