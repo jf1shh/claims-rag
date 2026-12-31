@@ -45,7 +45,7 @@ def detect_kind(data: dict) -> str:
 
 def _is_score(value) -> bool:
     """A finite number. NaN compares false with everything, so it would pass every check."""
-    return isinstance(value, (int, float)) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _finding(rule: str, metric: str, id_, baseline, current) -> dict:

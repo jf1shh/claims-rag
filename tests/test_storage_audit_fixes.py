@@ -303,13 +303,15 @@ def ingest_script(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest_all, "SQLiteVectorStore", lambda: store)
     monkeypatch.setattr(ingest_all, "EmbeddingEngine", lambda *a, **k: _Embedder())
     monkeypatch.delenv("LEGAL_HOLDS_FILE", raising=False)
+    monkeypatch.delenv("TENANTS_FILE", raising=False)
     return ingest_all, store
 
 
-def test_given_a_holds_file_then_the_demo_ingest_refuses_to_clear_anything(ingest_script, monkeypatch):
+@pytest.mark.parametrize("setting", ["LEGAL_HOLDS_FILE", "TENANTS_FILE"])
+def test_given_a_holds_file_then_the_demo_ingest_refuses_to_clear_anything(ingest_script, monkeypatch, setting):
     script, store = ingest_script
-    monkeypatch.setenv("LEGAL_HOLDS_FILE", "/some/holds.json")
-    with pytest.raises(SystemExit, match="LEGAL_HOLDS_FILE"):
+    monkeypatch.setenv(setting, "/some/holds.json")
+    with pytest.raises(SystemExit, match=setting):
         script.ingest_all()
     assert len(store.get_claim_documents("CLM-1")) == 1
 
@@ -323,7 +325,6 @@ def test_given_no_sample_folder_then_the_demo_ingest_clears_nothing(ingest_scrip
 
 
 def test_given_an_upload_after_the_plan_then_the_claim_is_not_expired(tmp_path):
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     store = SQLiteVectorStore(db_path=str(tmp_path / "rag.db"), storage_dir=str(tmp_path / "docs"))
     store.add_document("old.txt", "txt", 10, "old", _Embedder(), claim_id="CLM-1")
@@ -475,7 +476,6 @@ class _Audit:
 def _expiry(tmp_path):
     from backend.job_store import SqliteJobStore
 
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     store = _sqlite(tmp_path)
     store.add_document("old.txt", "txt", 10, "old", _Embedder(), claim_id="CLM-1")
@@ -851,7 +851,6 @@ def test_given_source_bytes_that_stay_then_the_purge_carries_on_and_says_so(tmp_
 
 
 def test_given_source_bytes_that_stay_then_the_retention_run_records_it(tmp_path, monkeypatch):
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     store, jobs = _stuck_sources(tmp_path, monkeypatch)
     newest = store.claim_document_summary()[0]["newest_uploaded_at"]
@@ -881,15 +880,14 @@ def test_given_source_bytes_that_stay_then_the_purge_command_records_it(tmp_path
 
 
 def test_given_a_document_gone_while_the_expiry_is_planned_then_no_upload_in_its_place_is_deleted(tmp_path, monkeypatch):
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     from backend.job_store import SqliteJobStore
 
     store = _sqlite(tmp_path)
     store.add_document("a.txt", "txt", 10, "old", _Embedder(), claim_id="CLM-1")
     newest = store.claim_document_summary()[0]["newest_uploaded_at"]
-    # Listed, then gone before its key was read: whatever has the name at delete time is new.
-    monkeypatch.setattr(store, "get_blob_key", lambda filename, claim_id=None: None)
+    # Gone when the claim is listed: whatever has the name at delete time is new.
+    monkeypatch.setattr(store, "claim_blob_keys", lambda claim_id: {})
     decision = expire.apply([{"claim_id": "CLM-1", "decision": "expire", "newest_uploaded_at": newest}],
                             vector_store=store, job_store=SqliteJobStore(str(tmp_path / "jobs.db")),
                             legal_holds=None, audit_sink=_Audit(), tenant_id="t", older_than_days=1,
@@ -950,7 +948,6 @@ def test_given_a_hold_that_stops_a_purge_part_way_then_the_result_says_what_is_g
 
 
 def test_given_a_hold_that_stops_a_retention_purge_part_way_then_the_deletion_is_recorded(tmp_path):
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     built, jobs, holds = _purge_with_a_hold_after_the_first_delete(tmp_path)
     newest, audit = built.claim_document_summary()[0]["newest_uploaded_at"], _Audit()
@@ -1099,11 +1096,10 @@ def test_given_an_upload_that_finishes_during_the_purge_command_then_it_is_not_r
     assert [(e["outcome"], e["document_count"]) for e in audit.events] == [("partial", 1)]
 
 
-@pytest.mark.parametrize("lookup", ["get_blob_key", "claim_document_summary"])
+@pytest.mark.parametrize("lookup", ["claim_blob_keys", "claim_document_summary"])
 def test_given_a_claim_that_cannot_be_read_then_the_other_claims_still_expire(tmp_path, monkeypatch, lookup):
     from backend.job_store import SqliteJobStore
 
-    sys.path.insert(0, str(REPO_ROOT))
     expire = importlib.import_module("scripts.expire_documents")
     built = _sqlite(tmp_path)
     for claim in ("CLM-1", "CLM-2"):
@@ -1173,7 +1169,6 @@ def test_given_a_sample_folder_that_holds_only_a_directory_then_nothing_is_clear
 
 
 def test_given_a_log_line_about_a_python_file_then_it_is_not_a_failed_test():
-    sys.path.insert(0, str(REPO_ROOT))
     check_flake = importlib.import_module("scripts.check_flake")
     assert check_flake.extract_failed_nodeids("ERROR while loading config.py - missing file") == []
 
@@ -1377,3 +1372,154 @@ def test_given_an_amount_with_a_scale_the_tool_does_not_read_then_it_is_not_take
     from backend.agentic_router import AgenticRAGRouter
 
     assert AgenticRAGRouter._amount_after(f"ACV {amount}", "ACV") is None
+
+
+# --- Second red-team review of the pull request --------------------------------------
+
+
+def test_given_one_unreadable_sample_then_batch_import_keeps_the_existing_records(ingest_script, monkeypatch, tmp_path):
+    script, store = ingest_script
+    folder = tmp_path / "sample_guidelines"
+    folder.mkdir()
+    (folder / "good.txt").write_text("Windshield claims", encoding="utf-8")
+    (folder / "broken.pdf").write_bytes(b"not a pdf")
+    monkeypatch.setattr(script, "__file__", str(tmp_path / "ingest_all.py"))
+    with pytest.raises(SystemExit, match="Nothing was changed"):
+        script.ingest_all()
+    assert len(store.get_claim_documents("CLM-1")) == 1
+
+
+def test_given_a_claim_then_its_blob_keys_are_the_ones_each_document_has(store):
+    for name in ("a.txt", "b.txt"):
+        store.add_document(name, "txt", 10, name, _Embedder(), claim_id="CLM-1")
+    store.add_document("a.txt", "txt", 10, "other", _Embedder(), claim_id="CLM-2")
+    assert store.claim_blob_keys("CLM-1") == {n: store.get_blob_key(n, "CLM-1") for n in ("a.txt", "b.txt")}
+    assert store.claim_blob_keys("CLM-3") == {}
+
+
+@pytest.mark.parametrize("action", ["replace", "delete"])
+def test_given_a_hold_that_arrives_during_the_writes_then_the_document_stays(store, tmp_path, monkeypatch, action):
+    """The hold is there only for the last check before the commit."""
+    from backend import postgres_store, rag_engine
+
+    store.add_document("r.txt", "txt", 10, "evidence", _Embedder(), claim_id="CLM-1")
+    checks = []
+
+    def last_check_refuses(*_args):
+        checks.append(1)
+        if action == "delete" or len(checks) == 2:
+            raise LegalHoldError("held")
+
+    for module in (rag_engine, postgres_store):
+        monkeypatch.setattr(module, "refuse_replacing_held", last_check_refuses)
+        monkeypatch.setattr(module, "refuse_deleting_held", last_check_refuses)
+    with pytest.raises(LegalHoldError):
+        if action == "delete":
+            store.delete_document("r.txt", "CLM-1")
+        else:
+            store.add_document("r.txt", "txt", 10, "changed", _Embedder(), claim_id="CLM-1")
+    assert [chunk["content"] for chunk in store.get_claim_chunks("CLM-1")] == ["evidence"]
+
+
+def test_given_a_file_replaced_after_its_delete_was_requested_then_the_new_version_stays(tmp_path):
+    from backend.ingestion import IngestionService
+    from backend.ingestion_worker import IngestionWorker
+    from backend.queue import InProcessQueue
+    from backend.job_store import SqliteJobStore
+
+    built, jobs, queue = _sqlite(tmp_path), SqliteJobStore(str(tmp_path / "jobs.db")), InProcessQueue()
+    built.add_document("a.txt", "txt", 10, "old", _Embedder(), claim_id="CLM-1")
+    service = IngestionService(queue=queue, job_store=jobs)
+    worker = IngestionWorker(queue=queue, vector_store=built, blob_store=object(), embedding_engine_factory=_Embedder,
+                             job_store=jobs)
+
+    def request_delete():
+        return service.submit_delete(tenant_id="t", filename="a.txt", claim_id="CLM-1",
+                                     storage_key=built.get_blob_key("a.txt", "CLM-1"))
+
+    late = request_delete()
+    built.add_document("a.txt", "txt", 10, "new", _Embedder(), claim_id="CLM-1")
+    worker.run_once()
+    assert jobs.get(late.job_id, "t").status.value == "failed"
+    assert [chunk["content"] for chunk in built.get_claim_chunks("CLM-1")] == ["new"]
+    request_delete()
+    worker.run_once()
+    assert built.get_claim_documents("CLM-1") == []
+
+
+def test_given_a_document_copied_in_with_an_old_date_then_the_claim_is_not_expired(tmp_path):
+    expire, built = importlib.import_module("scripts.expire_documents"), _sqlite(tmp_path)
+    from backend.job_store import SqliteJobStore
+
+    built.add_document("a.txt", "txt", 10, "old", _Embedder(), claim_id="CLM-1")
+    row = built.claim_document_summary()[0]
+    built.add_document("b.txt", "txt", 10, "copied in", _Embedder(), claim_id="CLM-1")
+    with sqlite3.connect(tmp_path / "rag.db") as conn:
+        conn.execute("UPDATE documents SET uploaded_at = ?", (row["newest_uploaded_at"],))
+    decision = expire.apply([{**row, "decision": "expire"}], vector_store=built,
+                            job_store=SqliteJobStore(str(tmp_path / "jobs.db")), legal_holds=None, audit_sink=_Audit(),
+                            tenant_id="t", older_than_days=1, subject="test")[0]
+    assert decision["decision"] == "changed" and len(built.get_claim_documents("CLM-1")) == 2
+
+
+def test_given_a_paragraph_with_a_tab_stop_then_only_typed_tabs_are_read(tmp_path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    paragraph = document.add_paragraph("Rate\t$62")
+    paragraph.paragraph_format.tab_stops.add_tab_stop(914400)
+    document.save(tmp_path / "a.docx")
+    assert DocumentParser.parse(str(tmp_path / "a.docx"), "docx").strip("\n") == "Rate\t$62"
+
+
+def test_given_a_new_run_with_none_of_the_scored_questions_then_the_loss_is_reported(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "eval"))
+    import compare_runs
+
+    unscored = [{"id": f"u{i}"} for i in range(3)]
+    scored = [{"id": f"q{i}", "faithfulness": 0.9} for i in range(5)]
+    old, new = ({"summary": {"model": "m"}, "results": rows} for rows in (scored + unscored, unscored))
+    assert compare_runs.compare(old, new)["unscored"] == ["faithfulness"]
+
+
+def test_given_a_score_of_true_then_it_is_not_a_score():
+    from eval import drift_monitor
+
+    assert not drift_monitor._is_score(True) and drift_monitor._is_score(1)
+
+
+def test_given_a_failed_doctest_file_then_it_counts_as_a_failed_test():
+    from scripts import check_flake
+
+    assert check_flake.extract_failed_nodeids("FAILED docs/guide.txt::guide.txt - DocTestFailure") == [
+        "docs/guide.txt::guide.txt"]
+
+
+def test_given_a_dsn_without_a_host_then_the_tools_use_the_defaults_psycopg_uses():
+    pytest.importorskip("psycopg")
+    from scripts import restore_drill
+
+    assert restore_drill._connection_args("postgresql:///claims") == []
+
+
+@pytest.mark.parametrize("text, found", [
+    ("The deductible is paid by the insured in full as of today.", True),
+    ("The deductible is paid by the insured, in full, already.", True),
+    ("The deductible is paid by the insured directly to the shop.", False),
+])
+def test_given_words_before_the_completion_then_a_payment_claim_is_still_found(text, found):
+    from backend.answer_guard import _POLICY_STATEMENT_RE
+
+    assert (_POLICY_STATEMENT_RE.search(text) is None) is found
+
+
+def test_given_a_loop_with_its_own_event_then_stop_ends_it_too(tmp_path):
+    from backend.ingestion_worker import IngestionWorker
+    from backend.queue import InProcessQueue
+
+    worker = IngestionWorker(queue=InProcessQueue(), vector_store=None, blob_store=object(), embedding_engine_factory=_Embedder,
+                             poll_interval_seconds=0.01)
+    thread = threading.Thread(target=worker.run_forever, args=(threading.Event(),), daemon=True)
+    thread.start()
+    worker.stop()
+    thread.join(5)
+    assert not thread.is_alive()

@@ -107,10 +107,11 @@ def apply(decisions: list[dict], *, vector_store, job_store, legal_holds, audit_
         # is not among them.
         # A document already gone has no key, and is left out: no key would mean "delete whatever is there".
         try:
-            planned = {row["filename"]: key for row in vector_store.get_claim_documents(claim_id)
-                       if (key := vector_store.get_blob_key(row["filename"], claim_id))}
+            planned = vector_store.claim_blob_keys(claim_id)
             current = next((row for row in vector_store.claim_document_summary() if row["claim_id"] == claim_id), None)
-            if current is None or current["newest_uploaded_at"] != decision["newest_uploaded_at"]:
+            # The count too: a document copied in with its old date does not change the newest one.
+            if (current is None or current["newest_uploaded_at"] != decision["newest_uploaded_at"]
+                    or current["documents"] != decision.get("documents", current["documents"])):
                 decision["decision"] = "changed"
                 continue
             result = purge_claim(vector_store=vector_store, job_store=job_store, tenant_id=tenant_id,

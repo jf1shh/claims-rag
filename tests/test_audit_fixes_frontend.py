@@ -199,7 +199,7 @@ const scenarios = {
     run('setupBrowseButton()');
     const target = picked('g1.pdf', 'g2.pdf');
     await Promise.all(document.getElementById('file-input').l.change.map(f => f({ target })));
-    return { left: target.value };
+    return { left: target.value, hiding: timers.filter(t => t.ms === 1500 && t.on).length };
   },
   async guideline_drop() {
     run('setupDragAndDrop()');
@@ -338,7 +338,7 @@ def test_given_several_guidelines_at_once_then_every_file_is_uploaded(page, scen
     seen = page(scenario)
 
     assert seen["calls"] == [["upload", "g1.pdf"], ["upload", "g2.pdf"]]
-    assert seen.get("hiding", 1) == 1
+    assert seen["hiding"] == 1
 
 
 def test_given_two_drops_that_overlap_then_only_the_last_upload_hides_the_progress_bar(page):
@@ -356,7 +356,7 @@ def test_given_picked_files_then_the_input_is_cleared_so_the_same_file_can_be_pi
 
 def test_the_guideline_file_picker_accepts_several_files():
     html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert re.search(r'<input type="file" id="file-input"[^>]*\bmultiple\b', html)
+    assert re.search(r'<input type="file" id="file-input"[^>]*\smultiple(?=[\s>])', html)
 
 
 def test_given_two_streams_in_one_millisecond_then_each_answer_keeps_its_own_bubble(page):

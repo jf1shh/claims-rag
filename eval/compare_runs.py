@@ -74,7 +74,7 @@ def compare(old: dict, new: dict, *, min_move: float = 0.2, allow_judge_change: 
         # Counted over every old question: leaving questions out must not hide a lost verdict.
         scored_in_old = sum(bool(eval_stats.numbers([row.get(metric)])) for row in old_rows)
         lost_verdict = scored_in_old >= 5 and report["metrics"][metric]["verdict"] == "too_few"
-        if scored_before and (not pairs or lost_verdict):
+        if (scored_before and not pairs) or lost_verdict:
             report["unscored"].append(metric)
             report["notes"].append(f"{metric}: the old run scored {scored_in_old} question(s), "
                                    f"the new run only {len(pairs)} of them")

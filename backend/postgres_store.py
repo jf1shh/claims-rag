@@ -391,6 +391,8 @@ class PostgresVectorStore:
                         (self.tenant_id, p_id, c_text, vec),
                     )
 
+            if replaced:
+                refuse_replacing_held(self, filename, claim_id)  # a hold can arrive during the writes
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -621,6 +623,18 @@ class PostgresVectorStore:
         from backend.rag_engine import document_row
 
         return [document_row(*r) for r in rows]
+
+    def claim_blob_keys(self, claim_id) -> dict:
+        from backend.rag_engine import _blob_key
+
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT filename, storage_key FROM documents WHERE tenant_id = %s AND claim_id = %s "
+                "ORDER BY uploaded_at DESC", (self.tenant_id, claim_id)).fetchall()
+        finally:
+            conn.close()
+        return {filename: key or _blob_key(claim_id, filename) for filename, key in rows}
 
     def get_claim_chunks(self, claim_id, as_of=None):
         """Every parent chunk of this tenant's claim-scoped documents in force on `as_of`

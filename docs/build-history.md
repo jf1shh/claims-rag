@@ -1850,9 +1850,11 @@ Audited the storage, ingestion, API, answer, page, evaluation and operations cod
 - **A fresh read that fails is not a "no".** The check inside the write transaction read the holds file again, but kept the old answer when the read failed, so a hold placed just before the file became unreachable was missed. It now refuses. The red-team review of PR #137 found this.
 - **A purge without a plan deleted by name.** A file replaced after the purge listed it lost its new version. The purge now notes each version first, and leaves the job rows alone while a job is running.
 - **A tracked move holds the text twice.** Word keeps moved text under `w:moveFrom` and `w:moveTo`, both as ordinary `w:t`. The parser skips the first.
+- **`w:tab` means two things.** Inside a run it is a typed tab; inside `w:pPr/w:tabs` it is a tab stop's position. Reading every `w:tab` put extra tabs in front of the text. Found in the second red-team round.
+- **A queued delete named only the file.** An upload between the request and the worker lost its new version. The message now carries the storage key.
 
 ### Session Log
 
-- `ruff check .` clean, `pytest tests/ -q` 2,661 passed (207 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
+- `ruff check .` clean, `pytest tests/ -q` 2,677 passed (210 skipped, 1 xfailed), foundation gates 0 blocking, parity 1.0, adversarial fixtures valid.
 - CI on PR #137: the `postgres` job passed 2,847 tests (1 skipped, 1 xfailed). CodeQL's seven notes on the new code were cleared: `clean_text` and `text_encoding` moved to `backend/document_limits.py`, which ends an import cycle.
 - Not run: the golden evaluation with a live model.

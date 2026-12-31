@@ -55,7 +55,7 @@ def purge_claim(*, vector_store, job_store, tenant_id: str, claim_id: str, legal
     purge there, and the result says ``held``. Idempotent: a claim with no documents
     and no jobs returns zeros rather than erroring.
 
-    ``planned`` (filename to storage key, as ``get_blob_key`` gave it) limits the purge to those
+    ``planned`` (filename to storage key, as ``claim_blob_keys`` gave it) limits the purge to those
     versions: a document that is new or was replaced since stays, the job rows stay with it, and
     the result says ``changed``. Without it, everything in the claim goes, except what is uploaded
     while the purge runs, a new version of a listed file included: that keeps its job row, and the
@@ -71,12 +71,11 @@ def purge_claim(*, vector_store, job_store, tenant_id: str, claim_id: str, legal
         raise ClaimPurgeConflict(f"claim {claim_id!r} has ingestion jobs in progress")
 
     documents_deleted = cleanup_failed = 0
-    listed = [document["filename"] for document in vector_store.get_claim_documents(claim_id)]
-    if planned is None:
-        # Noted before the first delete. A document that is already gone has no key and is left out.
-        versions = {name: key for name in listed if (key := vector_store.get_blob_key(name, claim_id))}
-    else:
-        versions = {name: planned[name] for name in listed if name in planned}
+    # Noted before the first delete, names and versions in one read: a version looked up later could
+    # be one that was uploaded meanwhile.
+    versions = vector_store.claim_blob_keys(claim_id)
+    if planned is not None:
+        versions = {name: planned[name] for name in versions if name in planned}
     for filename, key in versions.items():
         try:
             documents_deleted += bool(vector_store.delete_document(filename, claim_id, only_key=key))

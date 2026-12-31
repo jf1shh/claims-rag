@@ -217,7 +217,7 @@ def test_given_an_encoded_password_and_tls_options_then_client_tools_get_what_ps
     assert seen["env"]["PGPASSWORD"] == "p@ss/w"
     assert seen["env"]["PGSSLMODE"] == "verify-full"
     assert seen["env"]["PGSSLROOTCERT"] == "/etc/ssl/db.pem"
-    assert seen["command"][1:] == ["--host", "db.internal", "--port", "5432", "--username", "backup@ops"]
+    assert seen["command"][1:] == ["--host", "db.internal", "--username", "backup@ops"]
 
 
 @pytest.mark.parametrize("sent, filename", [
@@ -244,8 +244,8 @@ def test_given_a_form_encoded_s3_event_key_then_the_real_object_name_is_queued(s
 def _delete_then_fail_cleanup(monkeypatch, store):
     real = store.delete_document
 
-    def delete(filename, claim_id=None):
-        assert real(filename, claim_id=claim_id)
+    def delete(filename, claim_id=None, only_key=None):
+        assert real(filename, claim_id=claim_id, only_key=only_key)
         raise SourceCleanupError("source file not removed")
 
     monkeypatch.setattr(store, "delete_document", delete)

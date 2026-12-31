@@ -208,12 +208,16 @@ class IngestionService:
         tenant_id: str,
         filename: str,
         claim_id: str | None = None,
+        storage_key: str | None = None,
     ) -> IngestionJob:
         """Async delete: creates a queued delete job and enqueues a delete
         message for the worker. Dedupes only while a delete for this
         (claim_id, filename) scope is still in flight -- a completed delete
         job must not suppress a later delete request (content-independent, so
-        a naive checksum dedupe would be wrong here)."""
+        a naive checksum dedupe would be wrong here).
+
+        ``storage_key`` names the version to delete. One uploaded before the worker gets to the
+        message stays, and the job fails as not found."""
         dedupe_key = f"delete:{filename}:{claim_id or ''}"
         key = (tenant_id, dedupe_key)
         existing = self._find_existing(key)
@@ -246,6 +250,7 @@ class IngestionService:
             "tenant_id": tenant_id,
             "filename": filename,
             "claim_id": claim_id,
+            "storage_key": storage_key,
         })
         return job
 

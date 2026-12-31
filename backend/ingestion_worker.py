@@ -229,7 +229,7 @@ class _PollingWorker:
         stop = stop_event or self._stop_event
         self._run_stop = stop
         failures = 0
-        while not stop.is_set():
+        while not self._stopping():  # stop() ends the loop too when the caller passed its own event
             delay = self.poll_interval_seconds
             try:
                 self.run_once()
@@ -644,7 +644,9 @@ class IngestionWorker(_PollingWorker):
             return DUPLICATE
         try:
             with metrics_module.stage("ingest_delete"):
-                deleted = self.vector_store.delete_document(filename, claim_id=claim_id)
+                # Without a key (a message queued before 2026-12-30) the document is deleted by name.
+                version = {"only_key": payload["storage_key"]} if payload.get("storage_key") else {}
+                deleted = self.vector_store.delete_document(filename, claim_id=claim_id, **version)
         except SourceCleanupError as exc:
             # The row is gone. A retry would delete whatever is uploaded under this name meanwhile.
             logger.error("delete job %s removed the document but not its source file (%s); operator cleanup required",
@@ -657,7 +659,8 @@ class IngestionWorker(_PollingWorker):
         except Exception as exc:
             return self._retry_or_dead_letter(message, filename, exc, job)
         if not deleted:
-            self._mark_failed(job, "DOCUMENT_NOT_FOUND", "document not found")
+            self._mark_failed(job, "DOCUMENT_NOT_FOUND",
+                              "document not found, or replaced since the delete was requested")
             self.queue.dead_letter(message)
             return DEAD_LETTERED
         self._set_job(job, status=IngestionStatus.deleted, progress=100)

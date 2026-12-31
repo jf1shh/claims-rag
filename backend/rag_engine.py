@@ -79,6 +79,8 @@ def _docx_paragraph_text(paragraph):
     for node in paragraph.iter(f"{_W}t", f"{_W}tab", f"{_W}br", f"{_W}cr", f"{_W}noBreakHyphen"):
         if _nearest(node, f"{_W}p") is not paragraph or _nearest(node, f"{_W}moveFrom") is not None:
             continue
+        if node.getparent().tag == f"{_W}tabs":  # a tab stop's position, not a typed tab
+            continue
         if node.tag == f"{_W}t":
             parts.append(node.text or "")
         elif node.tag == f"{_W}noBreakHyphen":
@@ -650,6 +652,11 @@ class VectorStore(ABC):
     def get_claim_documents(self, claim_id):
         """Documents attached to one claim, newest first."""
 
+    def claim_blob_keys(self, claim_id) -> dict:
+        """Filename to storage key (as `get_blob_key` gives it) for every document of one claim,
+        in a single read, so that no key belongs to a version uploaded after the listing."""
+        raise NotImplementedError
+
     def claim_document_summary(self):
         """One row per claim that has documents: ``claim_id``, ``documents`` and
         ``newest_uploaded_at`` (the stored text timestamp). Used by the retention run."""
@@ -1185,6 +1192,8 @@ class SQLiteVectorStore(VectorStore):
                         (p_id, c_text, emb_bytes)
                     )
 
+            if existing:
+                refuse_replacing_held(self, filename, claim_id)  # a hold can arrive during the writes
             conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
@@ -1235,7 +1244,6 @@ class SQLiteVectorStore(VectorStore):
             if only_key is not None and source_key != only_key:
                 conn.rollback()
                 return False
-            refuse_deleting_held(self, claim_id)
             # Delete FTS index first
             cursor.execute("""
                 DELETE FROM parent_chunks_fts
@@ -1259,6 +1267,8 @@ class SQLiteVectorStore(VectorStore):
                 )
                 keep_legacy_file = cursor.fetchone() is not None
 
+            # Last, so that a hold placed during the delete still stops it. Raises; the delete rolls back.
+            refuse_deleting_held(self, claim_id)
             conn.commit()
             self._invalidate_vector_cache()
         except Exception as e:
@@ -1411,6 +1421,15 @@ class SQLiteVectorStore(VectorStore):
         rows = cursor.fetchall()
         conn.close()
         return [document_row(*r) for r in rows]
+
+    def claim_blob_keys(self, claim_id) -> dict:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT filename, storage_key FROM documents WHERE claim_id = ? "
+                                "ORDER BY uploaded_at DESC", (claim_id,)).fetchall()
+        finally:
+            conn.close()
+        return {filename: key or _blob_key(claim_id, filename) for filename, key in rows}
 
     def get_claim_chunks(self, claim_id, as_of=None):
         """Returns every parent chunk of a claim's own documents in force on `as_of` (a YYYY-MM-DD

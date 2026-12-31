@@ -51,7 +51,7 @@ DEFAULT_REGISTRY = ROOT / "tests" / "known_flakes.json"
 # that prefix's own length/shape varies by job name and step. One space and a .py path: a
 # captured log record ("ERROR    logger:file.py:12 ...") is not a summary line. A path with
 # spaces counts when it starts with a folder and what follows it is what pytest writes there.
-SUMMARY_LINE_RE = re.compile(r"\b(?:FAILED|ERROR) ([^\s:]+\.py\b.*|[^\s:/]+/[^:]*?\.py(?:::| - |\s*$).*)")
+SUMMARY_LINE_RE = re.compile(r"\b(?:FAILED|ERROR) ([^\s:]+\.py\b.*|[^\s:]+\.\w+::\S.*|[^\s:/]+/[^:]*?\.py(?:::| - |\s*$).*)")
 # A parametrized id may hold spaces inside its brackets.
 NODEID_RE = re.compile(r"([^\s:][^:]*::[^\s\[]+(?:\[.*?\])?)(?=\s+-|\s*$)")
 

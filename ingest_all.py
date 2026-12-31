@@ -16,9 +16,10 @@ def ingest_all():
     print("=== Local RAG Batch Ingestion Script ===")
 
     # Everything that can stop the run is checked before the existing records are cleared.
-    if os.environ.get("LEGAL_HOLDS_FILE"):
-        sys.exit("Refusing to run: this script clears every document, and LEGAL_HOLDS_FILE is set. "
-                 "It is for the demo corpus only.")
+    for setting in ("LEGAL_HOLDS_FILE", "TENANTS_FILE"):  # a tenant's holds file is named in TENANTS_FILE
+        if (os.environ.get(setting) or "").strip():
+            sys.exit(f"Refusing to run: this script clears every document, and {setting} is set. "
+                     "It is for the demo corpus only.")
     folder_path = os.path.join(os.path.abspath(os.path.dirname(__file__)), "sample_guidelines")
     if not os.path.isdir(folder_path):
         sys.exit(f"Error: Folder '{folder_path}' not found. Nothing was changed.")
@@ -26,14 +27,19 @@ def ingest_all():
              and os.path.isfile(os.path.join(folder_path, f))]
     if not files:
         sys.exit(f"Error: No PDF, DOCX, XLSX or TXT file in '{folder_path}'. Nothing was changed.")
-    texts = {}
+    texts, sizes, unreadable = {}, {}, []
     for filename in files:
+        file_path = os.path.join(folder_path, filename)
         try:
-            texts[filename] = DocumentParser.parse(os.path.join(folder_path, filename), filename.split('.')[-1].lower())
+            texts[filename] = DocumentParser.parse(file_path, filename.split('.')[-1].lower())
+            sizes[filename] = os.path.getsize(file_path)
+            if not texts[filename].strip():
+                raise ValueError("no text in it")
         except Exception as e:
-            print(f"   ❌ Error processing '{filename}': {str(e)}")
-    if not any(text.strip() for text in texts.values()):
-        sys.exit(f"Error: No file in '{folder_path}' has any text. Nothing was changed.")
+            print(f"   ❌ Error reading '{filename}': {str(e)}")
+            unreadable.append(filename)
+    if unreadable:  # its indexed copy would be cleared and not come back
+        sys.exit(f"Error: {len(unreadable)} file(s) in '{folder_path}' could not be read. Nothing was changed.")
 
     # 1. Initialize Engines
     print("Initializing engines...")
@@ -71,16 +77,12 @@ def ingest_all():
     for idx, (filename, text) in enumerate(texts.items()):
         file_path = os.path.join(folder_path, filename)
         file_ext = filename.split('.')[-1].lower()
-        file_size = os.path.getsize(file_path)
+        file_size = sizes[filename]
         print(f"[{idx+1}/{len(texts)}] Processing {filename} ({file_size / 1024:.1f} KB)...")
 
         start = time.time()
 
         try:
-            if not text.strip():
-                print(f"   ⚠️ Warning: Document '{filename}' is empty, skipping.")
-                continue
-
             # Save to SQLite Vector Store. file_path must be passed so the real
             # generated binary gets copied into stored_documents/ -- without
             # it, add_document() falls back to writing the extracted text as

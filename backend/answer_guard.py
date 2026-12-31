@@ -115,7 +115,8 @@ _COMPLETED = (
     r"(?:as\s+of|today|yesterday|already|"
     rf"on\s+(?:\d+[/.-]\d|\d+(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}|{_MONTH}\.?\s+\d))"
 )
-_NOT_COMPLETED = rf"(?!\s+{_COMPLETED})"
+# "... by the insured in full as of today": a few words may stand in between.
+_NOT_COMPLETED = rf"(?!(?:,?\s+[\w'-]+){{0,5}},?\s+{_COMPLETED})"
 # "As of today, the deductible is paid by the insured": the same words in front.
 _COMPLETED_LEAD_RE = re.compile(rf"^\W*{_COMPLETED}", re.IGNORECASE)
 _POLICY_STATEMENT_RE = re.compile(

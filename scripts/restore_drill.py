@@ -134,8 +134,13 @@ def _require_matching_tools(server_dsn: str) -> None:
 
 def _connection_args(dsn: str) -> list[str]:
     parameters = _dsn_parameters(dsn)
-    host = parameters.get("host") or parameters.get("hostaddr") or "localhost"
-    args = ["--host", str(host), "--port", str(parameters.get("port") or 5432)]
+    # What the DSN leaves out is left out here too: psycopg and the tools then read the same
+    # PGHOST and PGPORT, and fall back to the same defaults.
+    args = []
+    if parameters.get("host") or parameters.get("hostaddr"):
+        args += ["--host", str(parameters.get("host") or parameters["hostaddr"])]
+    if parameters.get("port"):
+        args += ["--port", str(parameters["port"])]
     if parameters.get("user"):
         args += ["--username", str(parameters["user"])]
     return args
