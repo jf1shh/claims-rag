@@ -23,7 +23,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION_REF = re.compile(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?", re.ASCII)
+VERSION_REF = re.compile(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?", re.ASCII)
 MAX_TAG_LENGTH = 128  # Docker's limit for an image tag
 GUIDE = "docs/release-checklist.md, \"The container image\""
 
@@ -72,9 +72,10 @@ def package_state(repo: str, login: str, get=_get) -> str:
 
 def problem(ref: str, wanted: str, state: str, repository_private: bool) -> str | None:
     """Why this run must not publish, or None when it may."""
+    tag = ref.removeprefix("refs/tags/")
     if not VERSION_REF.fullmatch(ref):
         return f"{ref} is not a version tag like v2.3.0. Start this workflow with --ref vX.Y.Z."
-    if len(ref.removeprefix("refs/tags/")) > MAX_TAG_LENGTH:
+    if len(tag) > MAX_TAG_LENGTH:
         return f"the version tag is longer than {MAX_TAG_LENGTH} characters, Docker's limit."
     if wanted not in ("private", "public"):
         return f"RELEASE_IMAGE_VISIBILITY is {wanted!r}; it must be private or public."

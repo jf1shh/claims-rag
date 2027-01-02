@@ -1,0 +1,37 @@
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+      - skip-changelog
+  categories:
+    - title: Features
+      labels:
+        - enhancement
+        - feature
+        - feat
+    - title: Fixes
+      labels:
+        - bug
+        - fix
+        - bugfix
+    - title: Security & Compliance
+      labels:
+        - security
+        - compliance
+    - title: Documentation
+      labels:
+        - documentation
+        - docs
+    - title: Maintenance
+      labels:
+        - dependencies
+        - chore
+        - ci
+        - maintenance
+        - refactor
+        - tests
+    - title: Other Changes
+      labels:
+        - "*"
