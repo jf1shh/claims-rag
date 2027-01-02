@@ -1,3 +1,10 @@
+[project]
+name = "claims-rag"
+version = "2.2.0"
+
+[tool.uv]
+managed = false
+
 [tool.ruff]
 # Lint settings for the ClaimsRAG repo. Keep deliberately small: we want
 # lightweight, deterministic gates (unused imports, undefined names, bare

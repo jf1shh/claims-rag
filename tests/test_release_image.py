@@ -48,13 +48,43 @@ def test_given_a_published_release_then_only_the_publish_job_can_push_or_sign():
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
     assert jobs["publish"]["permissions"] == {"contents": "read", "packages": "write", "id-token": "write"}
+    assert jobs["publish"]["outputs"] == {"digest": "${{ steps.publish.outputs.digest }}"}
+    assert jobs["attach-release-assets"]["permissions"] == {"contents": "write"}
     for name, job in jobs.items():
         if name != "publish":
+            perms = job.get("permissions", {})
+            assert perms.get("packages") != "write", name
+            assert perms.get("id-token") != "write", name
+        if name not in ("publish", "attach-release-assets"):
             assert "write" not in job.get("permissions", {}).values(), name
     assert jobs["test"]["needs"] == "gate" and jobs["publish"]["needs"] == "test"
+    assert jobs["attach-release-assets"]["needs"] == ["test", "publish"]
     for step in jobs["publish"]["steps"]:
         if "uses" in step:
             assert re.search(r"@[0-9a-f]{40}$", step["uses"]), f"{step['uses']} is not pinned to a commit"
+
+
+def test_given_a_published_release_then_attach_release_assets_verifies_sbom_and_uploads_assets():
+    workflow = _workflow("release-image.yml")
+    attach = workflow["jobs"]["attach-release-assets"]
+    assert attach["needs"] == ["test", "publish"]
+    assert attach["permissions"] == {"contents": "write"}
+    steps = attach["steps"]
+    (download,) = [s for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
+    isolated = "${{ runner.temp }}/release-image"
+    assert download["with"]["name"] == "release-image"
+    assert download["with"]["path"] == isolated
+    verify_step = next(s for s in steps if s.get("name") == "Verify SBOM and write image digest record")
+    assert verify_step["env"]["TESTED_SBOM_SHA256"] == "${{ needs.test.outputs.sbom-sha256 }}"
+    assert verify_step["env"]["DIGEST"] == "${{ needs.publish.outputs.digest }}"
+    assert verify_step["env"]["TAG"] == "${{ github.ref_name }}"
+    assert "release-image-digest.txt" in verify_step["run"]
+    assert "cosign verify" in verify_step["run"]
+    upload_step = next(s for s in steps if s.get("name") == "Upload SBOM and image digest to GitHub Release")
+    assert upload_step["env"]["TAG"] == "${{ github.ref_name }}"
+    assert "${{" not in upload_step["run"]
+    assert 'gh release upload "$TAG"' in upload_step["run"]
+    assert "--clobber" in upload_step["run"]
 
 
 def test_given_a_release_then_the_published_image_is_the_one_the_image_workflow_tested():

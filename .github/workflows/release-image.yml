@@ -63,6 +63,8 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     permissions:
       contents: read
       packages: write # push to ghcr.io
@@ -143,3 +145,69 @@ jobs:
             echo
             echo "[How to verify it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$VERSION/docs/operations/verify-release-image.md)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  attach-release-assets:
+    needs: [test, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-image
+          # Outside any workspace checkout, keeping the downloaded files isolated.
+          path: ${{ runner.temp }}/release-image
+
+      - name: Verify SBOM and write image digest record
+        env:
+          DOWNLOAD: ${{ runner.temp }}/release-image
+          TESTED_SBOM_SHA256: ${{ needs.test.outputs.sbom-sha256 }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          files="$(find "$DOWNLOAD" -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort)"
+          if [ "$files" != "$(printf 'f image.tar\nf sbom.spdx.json')" ]; then
+            echo "::error::Unexpected files in the artifact: $files"; exit 1
+          fi
+          sbom_sha="$(sha256sum "$DOWNLOAD/sbom.spdx.json" | awk '{print $1}')"
+          if [ -z "$TESTED_SBOM_SHA256" ] || [ "$sbom_sha" != "$TESTED_SBOM_SHA256" ]; then
+            echo "::error::Downloaded SBOM digest $sbom_sha does not match tested $TESTED_SBOM_SHA256."; exit 1
+          fi
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid or missing published digest: $DIGEST"; exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [ "${#TAG}" -gt 128 ]; then
+            echo "::error::Invalid release tag: $TAG"; exit 1
+          fi
+          repo="${IMAGE_REPO,,}"
+          printf '%s\n' \
+            "Image: $repo:$TAG" \
+            "Digest: $repo@$DIGEST" \
+            "SBOM SHA-256: $sbom_sha" \
+            "" \
+            "Verify signature:" \
+            "cosign verify \"$repo@$DIGEST\" \\" \
+            "  --certificate-identity \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-image.yml@refs/tags/$TAG\" \\" \
+            "  --certificate-oidc-issuer https://token.actions.githubusercontent.com" \
+            > "$DOWNLOAD/release-image-digest.txt"
+
+      - name: Upload SBOM and image digest to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          DOWNLOAD: ${{ runner.temp }}/release-image
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [ "${#TAG}" -gt 128 ]; then
+            echo "::error::Invalid release tag: $TAG"; exit 1
+          fi
+          gh release upload "$TAG" \
+            "$DOWNLOAD/sbom.spdx.json" \
+            "$DOWNLOAD/release-image-digest.txt" \
+            --repo "$GH_REPO" \
+            --clobber
