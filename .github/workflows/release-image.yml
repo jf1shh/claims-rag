@@ -180,7 +180,7 @@ jobs:
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Invalid or missing published digest: $DIGEST"; exit 1
           fi
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [ "${#TAG}" -gt 128 ]; then
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || [ "${#TAG}" -gt 128 ]; then
             echo "::error::Invalid release tag: $TAG"; exit 1
           fi
           repo="${IMAGE_REPO,,}"
@@ -203,11 +203,36 @@ jobs:
           DOWNLOAD: ${{ runner.temp }}/release-image
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [ "${#TAG}" -gt 128 ]; then
+          : "${GH_REPO:?}" "${DOWNLOAD:?}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || [ "${#TAG}" -gt 128 ]; then
             echo "::error::Invalid release tag: $TAG"; exit 1
           fi
-          gh release upload "$TAG" \
-            "$DOWNLOAD/sbom.spdx.json" \
-            "$DOWNLOAD/release-image-digest.txt" \
-            --repo "$GH_REPO" \
-            --clobber
+          EXISTING_DIR="$(mktemp -d)"
+          trap 'rm -rf "$EXISTING_DIR"' EXIT
+          assets_json="$(gh release view "$TAG" --repo "$GH_REPO" --json assets)"
+          jq -e '(.assets | type == "array") and all(.assets[]; type == "object" and (.name | type == "string"))' <<< "$assets_json" > /dev/null
+          TO_UPLOAD=()
+          for name in sbom.spdx.json release-image-digest.txt; do
+            if [ ! -f "$DOWNLOAD/$name" ] || [ -L "$DOWNLOAD/$name" ]; then
+              echo "::error::Missing expected release asset file: $DOWNLOAD/$name"; exit 1
+            fi
+            if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$assets_json" > /dev/null; then
+              gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$EXISTING_DIR"
+              if [ ! -f "$EXISTING_DIR/$name" ] || [ -L "$EXISTING_DIR/$name" ]; then
+                echo "::error::Failed to download existing release asset $name for $TAG"; exit 1
+              fi
+              local_sha="$(sha256sum "$DOWNLOAD/$name" | awk '{print $1}')"
+              existing_sha="$(sha256sum "$EXISTING_DIR/$name" | awk '{print $1}')"
+              if [ -n "$local_sha" ] && [ "$local_sha" = "$existing_sha" ]; then
+                echo "$name is already attached to $TAG with matching SHA-256 ($local_sha); skipping upload."
+              else
+                echo "::error::Release $TAG already has a different $name; refusing to overwrite published asset"
+                exit 1
+              fi
+            else
+              TO_UPLOAD+=("$DOWNLOAD/$name")
+            fi
+          done
+          if [ "${#TO_UPLOAD[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${TO_UPLOAD[@]}" --repo "$GH_REPO"
+          fi

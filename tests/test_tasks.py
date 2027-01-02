@@ -13,6 +13,9 @@ _spec.loader.exec_module(tasks)
 
 @pytest.mark.parametrize("raw,expected", [
     ("v2.2.0", "v2.2.0"), ("2.2.0", "v2.2.0"), (" v3.0.0-rc.1 ", "v3.0.0-rc.1"),
+    ("v2.3.0-rc-1", "v2.3.0-rc-1"), ("2.3.0-rc-1", "v2.3.0-rc-1"),
+    ("v2.3.0-alpha-1.2", "v2.3.0-alpha-1.2"),
+    ("v2.3.0-rc..1", None), ("v2.3.0-.rc-1", None), ("v2.3.0-rc.1.", None), ("v2.3.0-", None),
     ("v2.2", None), ("latest", None), ("v2.2.0; rm -rf /", None),
     ("v\u0662.2.0", None),  # a non-ASCII digit
     ("v2.2.0-" + "a" * 121, "v2.2.0-" + "a" * 121), ("v2.2.0-" + "a" * 122, None),  # 128 is Docker's limit
@@ -122,3 +125,48 @@ def test_release_blocks_wrong_title_and_duplicate_topics():
     errors = tasks.release_doc_errors("v2.3.0", invalid, {})
     assert any("title" in e for e in errors)
     assert any("topics" in e for e in errors)
+
+
+def test_release_docs_handle_hyphenated_prereleases_without_truncation():
+    files = {
+        "README.md": "Current v2.3.0-rc-1. Older benchmark v2.2.0.",
+        "docs/current-state.md": "Release v2.3.0-rc-1 is in preview.",
+        "docs/releases/v2.3.0-rc-1.md": "# Release v2.3.0-rc-1",
+        "docs/build-history.md": "## Release v2.3.0-rc-1\n",
+    }
+    metadata = dict(
+        version="v2.3.0-rc-1",
+        title="ClaimsRAG v2.3.0-rc-1 preview",
+        description="Sample",
+        homepage="https://example.org",
+        topics=["claims", "python"],
+    )
+    assert tasks.release_doc_errors("v2.3.0-rc-1", metadata, files) == []
+
+    # Must not truncate v2.3.0-rc-1 to v2.3.0-rc or v2.3.0-.rc-1 to v2.3.0.
+    truncated_meta = dict(metadata, version="v2.3.0-rc", title="ClaimsRAG v2.3.0-rc preview")
+    truncated_files = {**files, "docs/releases/v2.3.0-rc.md": "# Release v2.3.0-rc-1",
+                       "docs/build-history.md": "## Release v2.3.0-rc\n"}
+    errors = tasks.release_doc_errors("v2.3.0-rc", truncated_meta, truncated_files)
+    assert len(errors) == 3
+
+    malformed_meta = dict(metadata, version="v2.3.0", title="ClaimsRAG v2.3.0 release")
+    malformed_files = {
+        "README.md": "Current v2.3.0-.rc-1.",
+        "docs/current-state.md": "v2.3.0",
+        "docs/releases/v2.3.0.md": "v2.3.0",
+        "docs/build-history.md": "## Release v2.3.0\n",
+    }
+    assert tasks.release_doc_errors("v2.3.0", malformed_meta, malformed_files) == [
+        "Make v2.3.0 the first release mentioned in README.md."
+    ]
+    dotdot_meta = dict(metadata, version="v2.3.0-rc", title="ClaimsRAG v2.3.0-rc preview")
+    dotdot_files = {
+        "README.md": "Current v2.3.0-rc..1.",
+        "docs/current-state.md": "v2.3.0-rc",
+        "docs/releases/v2.3.0-rc.md": "v2.3.0-rc",
+        "docs/build-history.md": "## Release v2.3.0-rc\n",
+    }
+    assert tasks.release_doc_errors("v2.3.0-rc", dotdot_meta, dotdot_files) == [
+        "Make v2.3.0-rc the first release mentioned in README.md."
+    ]

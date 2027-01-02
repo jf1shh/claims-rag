@@ -6,6 +6,7 @@ who may publish, that a version tag only ever lands on a verified image, and tha
 customer's instructions name the identity the workflow signs with."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,8 +85,19 @@ def test_given_a_published_release_then_attach_release_assets_verifies_sbom_and_
     upload_step = next(s for s in steps if s.get("name") == "Upload SBOM and image digest to GitHub Release")
     assert upload_step["env"]["TAG"] == "${{ github.ref_name }}"
     assert "${{" not in upload_step["run"]
+    assert 'gh release view "$TAG" --repo "$GH_REPO" --json assets' in upload_step["run"]
+    assert 'gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$EXISTING_DIR"' in upload_step["run"]
     assert 'gh release upload "$TAG"' in upload_step["run"]
-    assert "--clobber" in upload_step["run"]
+    assert "--clobber" not in upload_step["run"]
+    assert "delete-asset" not in upload_step["run"]
+
+
+def test_given_release_please_workflow_then_it_uses_optional_pat_and_is_sha_pinned():
+    workflow = _workflow("release-please.yml")
+    steps = workflow["jobs"]["release-please"]["steps"]
+    (rp,) = [s for s in steps if s.get("uses", "").startswith("googleapis/release-please-action@")]
+    assert re.search(r"@[0-9a-f]{40}$", rp["uses"]), f"{rp['uses']} is not pinned to a commit"
+    assert rp["with"]["token"] == "${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}"
 
 
 def test_given_a_release_then_the_published_image_is_the_one_the_image_workflow_tested():
@@ -103,7 +116,7 @@ def test_given_a_release_then_the_published_image_is_the_one_the_image_workflow_
     assert not any("docker build" in step.get("run", "") for step in publish)
 
 
-@pytest.mark.parametrize("name", ["release-image.yml", "image.yml"])
+@pytest.mark.parametrize("name", ["release-image.yml", "image.yml", "release-please.yml"])
 def test_given_a_release_workflow_then_every_action_is_pinned_to_a_commit(name):
     used = [step["uses"] for job in _workflow(name)["jobs"].values()
             for step in job.get("steps", []) if "uses" in step]
@@ -217,6 +230,12 @@ TAG = "refs/tags/v2.3.0"
     (TAG, "public", "missing", False, True),
     (TAG, "private", "missing", True, True),
     ("refs/tags/v2.3.0-rc.1", "private", "private", True, True),
+    ("refs/tags/v2.3.0-rc-1", "public", "public", False, True),
+    ("refs/tags/v2.3.0-alpha-1.2", "public", "public", False, True),
+    ("refs/tags/v2.3.0-rc..1", "public", "public", False, False),
+    ("refs/tags/v2.3.0-.rc-1", "public", "public", False, False),
+    ("refs/tags/v2.3.0-rc.1.", "public", "public", False, False),
+    ("refs/tags/v2.3.0-", "public", "public", False, False),
     (TAG, "private", "private", False, False),  # anyone signed in could download the artifact
     (TAG, "private", "missing", False, False),
     (TAG, "private", "public", False, False),
@@ -450,3 +469,218 @@ def test_given_a_version_that_exists_or_cannot_be_checked_then_nothing_is_signed
     code, calls = publish(registry=registry)
     assert code != 0 and VERSION_PUSH not in calls
     assert not any(call.startswith("cosign") for call in calls)
+
+
+# ---------------------------------------------------------------- attach-release-assets
+
+DEFAULT_SBOM = '{"spdxVersion": "SPDX-2.3", "name": "claims-rag"}\n'
+DEFAULT_DIGEST_RECORD = f"Image: ghcr.io/o/r:v2.3.0\nDigest: ghcr.io/o/r@{DIGEST}\n"
+
+
+def _attach_step_run(step_name: str) -> str:
+    steps = _workflow("release-image.yml")["jobs"]["attach-release-assets"]["steps"]
+    return next(s["run"] for s in steps if s.get("name") == step_name)
+
+
+@pytest.fixture
+def attach_upload(tmp_path):
+    """Run the release-image.yml attach upload script against a mock `gh` CLI."""
+    if os.name == "nt" or any(shutil.which(cmd) is None for cmd in ("bash", "jq", "sha256sum")):
+        pytest.skip("needs bash, jq, and sha256sum")
+
+    run_counter = 0
+
+    def run(*, existing: dict[str, str] | None = None, local: dict[str, str] | None = None, tag: str = "v2.3.0"):
+        nonlocal run_counter
+        run_counter += 1
+        case_dir = tmp_path / f"case-{run_counter}"
+        bin_dir = case_dir / "bin"
+        download_dir = case_dir / "download"
+        remote_dir = case_dir / "remote"
+        scratch_tmp = case_dir / "tmp"
+        for directory in (bin_dir, download_dir, remote_dir, scratch_tmp):
+            directory.mkdir(parents=True)
+
+        local_files = (
+            {
+                "sbom.spdx.json": DEFAULT_SBOM,
+                "release-image-digest.txt": DEFAULT_DIGEST_RECORD,
+            }
+            if local is None
+            else local
+        )
+        for name, content in local_files.items():
+            (download_dir / name).write_text(content, encoding="utf-8")
+
+        for name, content in (existing or {}).items():
+            (remote_dir / name).write_text(content, encoding="utf-8")
+
+        calls_log = case_dir / "calls.jsonl"
+        mock_py = case_dir / "mock_gh.py"
+        mock_py.write_text(
+            "import json, shutil, sys\n"
+            "from pathlib import Path\n"
+            f"remote = Path({str(remote_dir)!r})\n"
+            f"log = Path({str(calls_log)!r})\n"
+            "args = sys.argv[1:]\n"
+            "with log.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(args) + '\\n')\n"
+            "if args[:2] == ['release', 'view']:\n"
+            "    names = sorted(p.name for p in remote.iterdir() if p.is_file())\n"
+            "    print(json.dumps({'assets': [{'name': n} for n in names]}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['release', 'download']:\n"
+            "    pattern = args[args.index('--pattern') + 1]\n"
+            "    dest = Path(args[args.index('--dir') + 1])\n"
+            "    src = remote / pattern\n"
+            "    if not src.is_file():\n"
+            "        sys.stderr.write(f'asset not found: {pattern}\\n')\n"
+            "        sys.exit(1)\n"
+            "    shutil.copyfile(src, dest / pattern)\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['release', 'upload']:\n"
+            "    clobber = '--clobber' in args\n"
+            "    files = []\n"
+            "    i = 3\n"
+            "    while i < len(args):\n"
+            "        if args[i] == '--repo':\n"
+            "            i += 2\n"
+            "            continue\n"
+            "        if args[i].startswith('-'):\n"
+            "            i += 1\n"
+            "            continue\n"
+            "        files.append(Path(args[i]))\n"
+            "        i += 1\n"
+            "    for src in files:\n"
+            "        target = remote / src.name\n"
+            "        if target.exists() and not clobber:\n"
+            "            sys.stderr.write(f'asset already exists: {src.name}\\n')\n"
+            "            sys.exit(1)\n"
+            "        shutil.copyfile(src, target)\n"
+            "    sys.exit(0)\n"
+            "sys.stderr.write(f'unexpected gh call: {args}\\n')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        gh_bin = bin_dir / "gh"
+        gh_bin.write_text(
+            f"#!/usr/bin/env bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(mock_py))} \"$@\"\n",
+            encoding="utf-8",
+        )
+        gh_bin.chmod(gh_bin.stat().st_mode | stat.S_IXUSR)
+
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "TMPDIR": str(scratch_tmp),
+            "GH_TOKEN": "test-token",
+            "GH_REPO": "o/r",
+            "TAG": tag,
+            "DOWNLOAD": str(download_dir),
+        }
+        result = subprocess.run(
+            ["bash", "-c", _attach_step_run("Upload SBOM and image digest to GitHub Release")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert list(scratch_tmp.iterdir()) == [], "temporary download dir was not cleaned up by EXIT trap"
+        calls = (
+            [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
+            if calls_log.exists()
+            else []
+        )
+        return result, calls, remote_dir
+
+    return run
+
+
+def test_given_a_fresh_release_then_attach_assets_uploads_both_files_without_clobber(attach_upload):
+    result, calls, remote = attach_upload()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any("--clobber" in call for call in calls)
+    assert not any("delete" in " ".join(call) for call in calls)
+    (upload_call,) = [call for call in calls if call[:2] == ["release", "upload"]]
+    assert upload_call[2] == "v2.3.0"
+    assert any(arg.endswith("/sbom.spdx.json") for arg in upload_call)
+    assert any(arg.endswith("/release-image-digest.txt") for arg in upload_call)
+    assert (remote / "sbom.spdx.json").read_text(encoding="utf-8") == DEFAULT_SBOM
+    assert (remote / "release-image-digest.txt").read_text(encoding="utf-8") == DEFAULT_DIGEST_RECORD
+
+
+def test_given_identical_existing_assets_then_attach_assets_skips_upload_and_deletes_nothing(attach_upload):
+    existing = {"sbom.spdx.json": DEFAULT_SBOM, "release-image-digest.txt": DEFAULT_DIGEST_RECORD}
+    result, calls, remote = attach_upload(existing=existing)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [call[:2] for call in calls] == [["release", "view"], ["release", "download"], ["release", "download"]]
+    assert not any(call[:2] == ["release", "upload"] or "delete" in " ".join(call) for call in calls)
+    assert {p.name: p.read_text(encoding="utf-8") for p in remote.iterdir()} == existing
+
+
+@pytest.mark.parametrize("existing", [
+    {"sbom.spdx.json": "tampered\n", "release-image-digest.txt": DEFAULT_DIGEST_RECORD},
+    {"release-image-digest.txt": "tampered\n"},
+])
+def test_given_a_differing_existing_asset_then_attach_assets_fails_without_modifying_release(attach_upload, existing):
+    result, calls, remote = attach_upload(existing=existing)
+    assert result.returncode != 0
+    assert "refusing to overwrite published asset" in result.stdout
+    assert not any(call[:2] == ["release", "upload"] for call in calls)
+    assert not any("delete" in " ".join(call) for call in calls)
+    assert {p.name: p.read_text(encoding="utf-8") for p in remote.iterdir()} == existing
+
+
+def test_given_one_matching_existing_asset_then_attach_assets_uploads_only_the_missing_one(attach_upload):
+    result, calls, remote = attach_upload(existing={"sbom.spdx.json": DEFAULT_SBOM})
+    assert result.returncode == 0, result.stdout + result.stderr
+    (upload_call,) = [call for call in calls if call[:2] == ["release", "upload"]]
+    assert "--clobber" not in upload_call
+    assert not any(arg.endswith("/sbom.spdx.json") for arg in upload_call)
+    assert any(arg.endswith("/release-image-digest.txt") for arg in upload_call)
+    assert (remote / "release-image-digest.txt").read_text(encoding="utf-8") == DEFAULT_DIGEST_RECORD
+
+
+def test_given_prerelease_tags_then_attach_assets_matches_gate(gate, attach_upload, tmp_path):
+    cases = (
+        ("v2.3.0-rc-1", True),
+        ("v2.3.0-alpha-1.2", True),
+        ("v2.3.0-rc..1", False),
+        ("v2.3.0-.rc-1", False),
+        ("v2.3.0-rc.1.", False),
+        ("v2.3.0-", False),
+    )
+    verify_run = _attach_step_run("Verify SBOM and write image digest record")
+    sbom_sha = hashlib.sha256(DEFAULT_SBOM.encode("utf-8")).hexdigest()
+
+    for idx, (tag, expected_ok) in enumerate(cases):
+        assert (gate.problem(f"refs/tags/{tag}", "public", "public", False) is None) is expected_ok, tag
+
+        dl = tmp_path / f"verify-{idx}"
+        dl.mkdir()
+        (dl / "image.tar").write_bytes(b"tar")
+        (dl / "sbom.spdx.json").write_text(DEFAULT_SBOM, encoding="utf-8")
+        verify_env = {
+            **os.environ,
+            "DOWNLOAD": str(dl),
+            "TESTED_SBOM_SHA256": sbom_sha,
+            "DIGEST": DIGEST,
+            "TAG": tag,
+            "IMAGE_REPO": "ghcr.io/O/R",
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_SERVER_URL": "https://github.com",
+        }
+        verify_result = subprocess.run(["bash", "-c", verify_run], env=verify_env, capture_output=True, text=True)
+        digest_file = dl / "release-image-digest.txt"
+        upload_result, upload_calls, _ = attach_upload(tag=tag)
+        if expected_ok:
+            assert verify_result.returncode == 0, verify_result.stdout + verify_result.stderr
+            assert f"ghcr.io/o/r:{tag}" in digest_file.read_text(encoding="utf-8")
+            assert upload_result.returncode == 0, upload_result.stdout + upload_result.stderr
+            assert any(call[:3] == ["release", "upload", tag] for call in upload_calls)
+        else:
+            assert verify_result.returncode != 0, tag
+            assert "Invalid release tag" in verify_result.stdout
+            assert not digest_file.exists()
+            assert upload_result.returncode != 0, tag
+            assert "Invalid release tag" in upload_result.stdout
+            assert upload_calls == []

@@ -388,8 +388,11 @@ def cmd_eval_entry(args) -> int:
 
 # ---------------------------------------------------------------- release
 
+SEMVER_BODY = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+
+
 def normalise_version(raw: str) -> str | None:
-    match = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)", raw.strip())
+    match = re.fullmatch(rf"v?({SEMVER_BODY})", raw.strip(), re.ASCII)
     version = f"v{match.group(1)}" if match else None
     return version if version and len(version) <= 128 else None  # the version is also an image tag
 
@@ -435,7 +438,7 @@ def release_doc_errors(version, metadata, files):
             errors.append(f"Set {key} in docs/release.json.")
     for path in ("README.md", "docs/current-state.md", f"docs/releases/{version}.md"):
         text = files.get(path, "")
-        marker = re.search(r"\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\b", text)
+        marker = re.search(rf"\bv{SEMVER_BODY}(?![0-9A-Za-z_-]|\.\.)", text, re.ASCII)
         if not marker or marker.group() != version:
             errors.append(f"Make {version} the first release mentioned in {path}.")
     releases = re.findall(r"^## Release (v\S+)", files.get("docs/build-history.md", ""), re.MULTILINE)
