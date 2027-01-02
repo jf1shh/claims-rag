@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1](https://github.com/jf1shh/claims-rag/compare/v2.2.0...v2.2.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* harden conflict checks, provenance guards, and eval tooling ([#133](https://github.com/jf1shh/claims-rag/issues/133)) ([88356f7](https://github.com/jf1shh/claims-rag/commit/88356f79ab9c2a3c89f5fe6a04433ee2fd920b54))
+
+
+### Documentation
+
+* add principles and verification contract under _config ([bf45b83](https://github.com/jf1shh/claims-rag/commit/bf45b835318c0e7c70b77975fd09150a384385bc))
+* describe past employer generically ([#132](https://github.com/jf1shh/claims-rag/issues/132)) ([c8cc018](https://github.com/jf1shh/claims-rag/commit/c8cc018ae4c345a6581a2fd001d4c99a9cc0b6f5))
+* record PR [#136](https://github.com/jf1shh/claims-rag/issues/136) merge, green Postgres CI, and 0 CodeQL alerts on main ([1cb8322](https://github.com/jf1shh/claims-rag/commit/1cb8322244619ae1fffd09fe77c62b7333ff17df))
+
 ## [2.2.0] - 2026-12-16
 
 ### Added
